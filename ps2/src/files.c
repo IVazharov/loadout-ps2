@@ -24,6 +24,9 @@
 
 // 1 while OPL's partition is mounted, 2 while files_mount_partition's is.
 static int mounted;
+// The partition files_mount_partition mounted, and whether read-write.
+static char other[PARTITION_NAME_MAX + 1];
+static int other_writable;
 // Where OPL's folders are: "pfs0:" for a partition named +..., else "pfs0:OPL/".
 static const char *prefix;
 static u8 conf[CONF_HDD_BYTES] __attribute__((aligned(64)));
@@ -398,6 +401,19 @@ int files_runs(u32 folder, const char *name, u32 *runs)
 }
 
 // PFS counts its space in zones: the free ones times the zone size, as wLaunchELF reads it.
+static int mounted_space(u64 *free_bytes)
+{
+    int zone = fileXioDevctl(MOUNT_POINT, PDIOC_ZONESZ, NULL, 0, NULL, 0);
+    int zones = fileXioDevctl(MOUNT_POINT, PDIOC_ZONEFREE, NULL, 0, NULL, 0);
+    if (zone < 0 || zones < 0)
+    {
+        return zone < 0 ? zone : zones;
+    }
+
+    *free_bytes = (u64)zone * (u64)zones;
+    return 0;
+}
+
 int files_space(u64 *free_bytes)
 {
     *free_bytes = 0;
@@ -412,15 +428,21 @@ int files_space(u64 *free_bytes)
         return status;
     }
 
-    int zone = fileXioDevctl(MOUNT_POINT, PDIOC_ZONESZ, NULL, 0, NULL, 0);
-    int zones = fileXioDevctl(MOUNT_POINT, PDIOC_ZONEFREE, NULL, 0, NULL, 0);
-    if (zone < 0 || zones < 0)
+    return mounted_space(free_bytes);
+}
+
+int files_partition_space(const char *partition, u64 *free_bytes)
+{
+    *free_bytes = 0;
+    int status = files_mount_partition(partition, 0);
+    if (status < 0)
     {
-        return zone < 0 ? zone : zones;
+        return status;
     }
 
-    *free_bytes = (u64)zone * (u64)zones;
-    return 0;
+    status = mounted_space(free_bytes);
+    files_close();
+    return status;
 }
 
 void files_close(void)
@@ -490,6 +512,26 @@ void files_show_space(void)
     files_close();
 }
 
+int files_opl_partition(char *name)
+{
+    // opl_partition mounts __common at pfs0:, so nothing else may be mounted there.
+    files_close();
+    name[0] = '\0';
+    if (install_busy())
+    {
+        return -EBUSY;
+    }
+
+    char partition[PARTITION_NAME_MAX + 1];
+    int status = opl_partition(partition);
+    if (status == 0)
+    {
+        memcpy(name, partition, sizeof(partition));
+    }
+
+    return status;
+}
+
 int files_mount_partition(const char *partition, int writable)
 {
     if (install_busy())
@@ -497,7 +539,19 @@ int files_mount_partition(const char *partition, int writable)
         return -EBUSY;
     }
 
+    // The path commands ask for the same partition at each request: it stays mounted between them.
+    writable = writable != 0;
+    if (mounted == 2 && strcmp(other, partition) == 0 && other_writable == writable)
+    {
+        return 0;
+    }
+
     files_close();
+    if (strlen(partition) > PARTITION_NAME_MAX)
+    {
+        return -EINVAL;
+    }
+
     char device[48];
     snprintf(device, sizeof(device), "hdd0:%s", partition);
     int status = fileXioMount(MOUNT_POINT, device, writable ? FIO_MT_RDWR : FIO_MT_RDONLY);
@@ -507,6 +561,8 @@ int files_mount_partition(const char *partition, int writable)
     }
 
     // 2 marks a partition other than OPL's, so the next file command mounts OPL's again.
+    strcpy(other, partition);
+    other_writable = writable;
     mounted = 2;
     return 0;
 }

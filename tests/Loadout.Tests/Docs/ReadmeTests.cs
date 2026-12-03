@@ -15,11 +15,16 @@ public partial class ReadmeTests
         "Loadout Bay for PS2",
         "A fat PS2",
         "A hard disk formatted for the PS2.",
+        "On a hard disk that Sony's HDD Browser or the original PSBBN reads, room in its first 128 GB.",
         "A way to start homebrew and run an ELF from a USB drive",
         "[Open PS2 Loader](https://github.com/ps2homebrew/Open-PS2-Loader)",
         "A USB drive formatted as FAT32",
+        "A way to read the drive",
+        "A loader that plays games from it",
+        "A way to start homebrew",
         "Settings → HDD Device Start Mode",
         "Settings → Applications Start Mode",
+        "Settings → BDM Start Mode",
     ];
 
     private static readonly string[] Counts = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
@@ -59,9 +64,28 @@ public partial class ReadmeTests
     }
 
     [Fact]
+    public void WhatLoadoutDownloadsNamesTheAppsCheckedAgainstASha256LoadoutCarries()
+    {
+        var section = Section("What Loadout downloads");
+        var pinned = Loadout.Apps.KnownApps.All.Where(app => app.Pinned is not null).ToList();
+
+        Assert.NotEmpty(pinned);
+        Assert.Contains("the SHA-256 Loadout carries", section, StringComparison.Ordinal);
+        Assert.DoesNotContain("takes none that GitHub gives no SHA-256 for", section, StringComparison.Ordinal);
+        foreach (var app in pinned)
+        {
+            Assert.True(section.Contains(app.Title, StringComparison.Ordinal), $"Loadout carries the SHA-256 of {app.Title}'s file, but README's \"What Loadout downloads\" doesn't name {app.Title}.");
+        }
+    }
+
+    [Fact]
     public void EveryLabelTheReadmeNamesIsInTheApp()
     {
+        // The Apps page's labels that depend on what is on the PS2, such as "Put on the hard disk…", are in Core's AppsPage;
+        // the plain words OPL's settings tab names the start modes with, such as "USB games", in Core's OplForm.
         var app = Directory.EnumerateFiles(Path.Combine(Root, "src", "Loadout.App"), "*.*", SearchOption.AllDirectories)
+            .Append(Path.Combine(Root, "src", "Loadout.Core", "Apps", "AppsPage.cs"))
+            .Append(Path.Combine(Root, "src", "Loadout.Core", "Setup", "OplForm.cs"))
             .Where(path => !IsBuildOutput(path) && (path.EndsWith(".xaml", StringComparison.Ordinal) || path.EndsWith(".cs", StringComparison.Ordinal)))
             .SelectMany(path => Quoted().Matches(File.ReadAllText(path)).Select(m => m.Groups[1].Value.Replace("_", string.Empty, StringComparison.Ordinal)))
             .ToHashSet(StringComparer.Ordinal);

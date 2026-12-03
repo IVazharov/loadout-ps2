@@ -33,9 +33,14 @@ public sealed class InstalledGamesViewModel : ObservableObject
     private readonly IDiscTitleCatalog _titles;
     private readonly Func<byte[]?> _bundledBay;
     private readonly Func<bool> _sendOlderBay;
+
+    // Where new partitions must end on each PS2's disk, asked at each Connect until its Loadout Bay tells it, then kept:
+    // the free-space line says why it counts only part of the disk, and partitions already past it are told once.
+    private readonly BayDiskLimits _limits = new();
     private InstalledGameRow? _selected;
     private InstalledGameRow[] _selection = [];
     private bool _connecting;
+    private int _connectRuns;
     private bool _connected;
     private bool _finding;
     private string _emptyNote = "";
@@ -81,7 +86,6 @@ public sealed class InstalledGamesViewModel : ObservableObject
         CancelSearchCommand = new RelayCommand(() => _searchRun?.Cancel());
         RemoveCommand = new AsyncRelayCommand(RemoveAsync);
         GiveCardsCommand = new AsyncRelayCommand(GiveCardsAsync);
-        PutBayOnDiskCommand = new AsyncRelayCommand(PutBayOnDiskAsync);
         SaveEditCommand = new AsyncRelayCommand(SaveEditAsync);
         RevertCommand = new RelayCommand(Revert);
         for (var mode = 1; mode <= 8; mode++)
@@ -109,8 +113,6 @@ public sealed class InstalledGamesViewModel : ObservableObject
 
     /// <summary>Gives the selected games that have no memory card, or a missing one, a new card in OPL's VMC folder.</summary>
     public ICommand GiveCardsCommand { get; }
-
-    public ICommand PutBayOnDiskCommand { get; }
 
     public ICommand SaveEditCommand { get; }
 
@@ -161,6 +163,12 @@ public sealed class InstalledGamesViewModel : ObservableObject
     public string EmptyDetail => NoGamesOnPs2
         ? "Install sends disc images to Loadout Bay, and they show here."
         : _emptyNote.Length > 0 ? _emptyNote : "Start Loadout Bay on the PS2, then Connect.";
+
+    /// <summary>
+    /// True from a Connect's start to its end, Loadout Bay's update and the Connect after it included: the Apps page
+    /// waits for it, as Loadout Bay serves one connection at a time.
+    /// </summary>
+    public bool IsConnectRunning => _connectRuns > 0;
 
     /// <summary>False while a Connect is running, so the button cannot start a second one.</summary>
     public bool CanConnect => !_connecting && !_finding;
@@ -380,8 +388,30 @@ public sealed class InstalledGamesViewModel : ObservableObject
 
     private Task ConnectAsync() => ConnectAsync(searchIfUnreachable: true);
 
+    /// <summary>
+    /// Connect, for the Apps page's card about a Loadout Bay too old to list apps: reads the game list and offers to
+    /// update Loadout Bay, or with the update check on sends the update, as Connect here does.
+    /// </summary>
+    public Task ConnectAndOfferUpdateAsync() => CanConnect ? ConnectAsync(searchIfUnreachable: true) : Task.CompletedTask;
+
     // Without an answer at the address, Find Bay's search runs once for this click.
+    // The whole of a Connect, the update of Loadout Bay it may send and the Connect after it included.
     private async Task ConnectAsync(bool searchIfUnreachable)
+    {
+        _connectRuns++;
+        OnPropertyChanged(nameof(IsConnectRunning));
+        try
+        {
+            await ConnectOnceAsync(searchIfUnreachable);
+        }
+        finally
+        {
+            _connectRuns--;
+            OnPropertyChanged(nameof(IsConnectRunning));
+        }
+    }
+
+    private async Task ConnectOnceAsync(bool searchIfUnreachable)
     {
         var host = _hostFor().Trim();
         if (host.Length == 0)
@@ -400,7 +430,8 @@ public sealed class InstalledGamesViewModel : ObservableObject
         {
             var reading = new Progress<BayHello>(hello =>
                 Status = PageStatus.Busy("Reading the game list", "Connected to Loadout Bay " + hello.Version + " at " + host + "."));
-            var library = await TitleIncompleteAsync(await BayLibrary.ReadAsync(host, connected: reading));
+            var library = await TitleIncompleteAsync(await BayLibrary.ReadAsync(host, connected: reading, readLimit: _limits.ShouldAsk(host)));
+            _limits.Learn(host, library);
             ShowRead(library, host);
             _onRead(library);
             otherVersion = library.Hello.Version != ProductInfo.Version;
@@ -428,6 +459,13 @@ public sealed class InstalledGamesViewModel : ObservableObject
         _log.Add(Status.LogLine);
         if (unreachable && searchIfUnreachable)
         {
+            // With the search off for testing, no answer stays no answer, as when the search finds nothing.
+            if (StartOptions.Current.Search.Off)
+            {
+                _log.Add(NetworkSearch.OffLine);
+                return;
+            }
+
             await SearchAfterNoAnswerAsync(host);
             return;
         }
@@ -580,7 +618,8 @@ public sealed class InstalledGamesViewModel : ObservableObject
         }
 
         SetEmptyNote(
-            result.NoNetwork ? BaySearch.NoNetwork
+            result.Off ? NetworkSearch.OffLine
+            : result.NoNetwork ? BaySearch.NoNetwork
             : chosen is not null ? "Found Loadout Bay " + chosen.Version + " at " + chosen.Address + ". Connect reads its games."
             : result.Found.Count > 0 ? "Start Loadout Bay on the PS2, then Connect."
             : Join(
@@ -655,58 +694,6 @@ public sealed class InstalledGamesViewModel : ObservableObject
                 Status = notSaved;
             }
         }
-    }
-
-    private static Question PutBayOnDiskQuestion() =>
-        new("Put Loadout Bay on the hard disk?",
-            "This Loadout's Loadout Bay (version " + ProductInfo.Version + ") goes in APPS/Loadout-Bay in OPL's partition, replacing a copy already there. "
-            + "OPL lists it under Apps once its Applications start mode is on, so it starts without the USB drive. "
-            + "Without a loadout-bay.cfg beside it, it takes its address over DHCP.",
-            "_Put it on the hard disk",
-            "_Cancel");
-
-    private async Task PutBayOnDiskAsync()
-    {
-        var host = _hostFor().Trim();
-        if (host.Length == 0)
-        {
-            Status = PageStatus.NoAddress;
-            return;
-        }
-
-        if (_connecting)
-        {
-            return;
-        }
-
-        if (_bundledBay() is not { } elf)
-        {
-            Status = PageStatus.Warn("This build doesn't include Loadout Bay", "Build ps2/ first and then this app, or use a release download.");
-            return;
-        }
-
-        if (!_confirm(PutBayOnDiskQuestion()))
-        {
-            return;
-        }
-
-        SetConnecting(true);
-        Status = PageStatus.Busy("Putting Loadout Bay on the hard disk", "Version " + ProductInfo.Version + " goes in APPS/Loadout-Bay.");
-        try
-        {
-            await BayUpgrade.PutOnHardDiskAsync(host, elf);
-            Status = PageStatus.Ok("Loadout Bay " + ProductInfo.Version + " is on the hard disk", "Start it from OPL's Apps menu. It is in APPS/Loadout-Bay.");
-        }
-        catch (LoadoutBayException ex)
-        {
-            Status = PageStatus.Error("Loadout Bay wasn't put on the hard disk", ex.Message);
-        }
-        finally
-        {
-            SetConnecting(false);
-        }
-
-        _log.Add(Status.LogLine);
     }
 
     private async Task RemoveAsync()
@@ -1231,14 +1218,46 @@ public sealed class InstalledGamesViewModel : ObservableObject
         ShowGames(library.Games);
         var free = Gb(library.Space.FreeBytes);
         var total = Gb(library.Space.TotalBytes);
+        // On a disk with a limit the space counts only the part within it, and the line says so.
+        var limit = library.Limit ?? _limits.For(host);
         Status = PageStatus.Ok(
             Count(library.Games.Count) + " on the PS2",
-            "Loadout Bay " + library.Hello.Version + " at " + host + " · " + free + " of " + total + " GB free");
+            "Loadout Bay " + library.Hello.Version + " at " + host + " · " + free + " of " + total + " GB free"
+                + (limit is not null ? ": " + limit.SpaceNote : string.Empty));
+        // Partitions already past where new ones must end (from Loadout 0.11 or another tool): told once, moved never.
+        if (library.Limit?.PastNotice is { } past)
+        {
+            Status = PageStatus.Warn(Count(library.Games.Count) + " on the PS2", past);
+        }
         Summary = Count(library.Games.Count).ToUpper(CultureInfo.CurrentCulture) + " · " + free + " GB FREE OF " + total + " GB";
         if (library.MemoryCardError is { } error)
         {
             _log.Add("Memory cards weren't read from the PS2: " + error);
         }
+    }
+
+    /// <summary>
+    /// A save of PS2 Setup that was cut short, found after this page's Connect (P12 on another page): the status says so,
+    /// with the link "Open PS2 Setup", where it can be restored.
+    /// </summary>
+    public void ShowCutShort(Loadout.Setup.CutShortFind find)
+    {
+        ArgumentNullException.ThrowIfNull(find);
+        var (headline, detail) = Loadout.Setup.SetupTexts.CutShortElsewhere(find);
+        Status = PageStatus.Warn(headline, detail) with { Link = Loadout.Setup.SetupTexts.CutShortLink };
+        _log.AddOnce(Status.LogLine);
+    }
+
+    /// <summary>
+    /// A save of PS2 Setup once cut short, found whole after all after this page's Connect: the status says so, once
+    /// (<see cref="Loadout.Setup.SetupTexts.SavedWhole"/>), so the check the save promised is never silent.
+    /// </summary>
+    public void ShowSavedWhole(string headline, string detail)
+    {
+        ArgumentNullException.ThrowIfNull(headline);
+        ArgumentNullException.ThrowIfNull(detail);
+        Status = PageStatus.Ok(headline, detail);
+        _log.AddOnce(Status.LogLine);
     }
 
     private void SetConnecting(bool value)
@@ -1303,6 +1322,9 @@ public sealed class CompatibilityModeChoice : ObservableObject
     /// <summary>"Mode 3", for its tooltip and for UI Automation.</summary>
     public string Name { get; }
 
+    // What a screen reader names the item: its words, not the class's.
+    public override string ToString() => Label;
+
     public bool IsSet
     {
         get => _isSet;
@@ -1310,4 +1332,8 @@ public sealed class CompatibilityModeChoice : ObservableObject
     }
 }
 
-public sealed record DiscTypeChoice(byte Value, string Label);
+public sealed record DiscTypeChoice(byte Value, string Label)
+{
+    // What a screen reader names the item: its words, not the record's.
+    public override string ToString() => Label;
+}

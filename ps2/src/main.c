@@ -9,6 +9,7 @@
 #include <delaythread.h>
 #include <iopheap.h>
 #include <kernel.h>
+#include <libcdvd.h>
 #include <loadfile.h>
 #include <netman.h>
 #include <ps2ip.h>
@@ -31,6 +32,7 @@
 #include "files.h"
 #include "install.h"
 #include "pad.h"
+#include "setup.h"
 #include "ui.h"
 #include "upgrade.h"
 
@@ -386,6 +388,36 @@ static int wait_for_address(t_ip_info *info)
     return -1;
 }
 
+// The console's ID and the PS2 clock's time now, which CONSOLE_INFO tells as console_id= and bay_started=: read once, as
+// Loadout Bay starts (after NetManInit, for the MAC). The ID is the drive controller's i.LINK ID, which every PS2 has, else
+// the network adapter's MAC (setup_console_id).
+static void read_console(void)
+{
+    unsigned char ilink[8] = {0};
+    unsigned char clock[8] = {0};
+    unsigned char mac[6] = {0};
+    int ilink_read = 0;
+    int clock_read = 0;
+    if (sceCdInit(SCECdINoD) == 1)
+    {
+        u32 result = 1;
+        ilink_read = sceCdRI(ilink, &result) == 1 && result == 0;
+        sceCdCLOCK now;
+        memset(&now, 0, sizeof(now));
+        clock_read = sceCdReadClock(&now) == 1;
+        if (clock_read)
+        {
+            const unsigned char fields[8] = {now.stat, now.second, now.minute, now.hour, now.pad, now.day, now.month, now.year};
+            memcpy(clock, fields, sizeof(clock));
+        }
+    }
+
+    int mac_read = NetManIoctl(NETMAN_NETIF_IOCTL_ETH_GET_MAC, NULL, 0, mac, sizeof(mac)) == 0;
+    char id[SETUP_CONSOLE_ID_BYTES + 1];
+    setup_console_id(ilink, ilink_read, mac, mac_read, id);
+    setup_set_console(id, clock_read ? setup_clock_seconds(clock) : 0);
+}
+
 // Applies the settings and waits for the address. Returns 0 once there is one.
 static int bring_up_address(const struct net_config *config)
 {
@@ -539,6 +571,7 @@ int main(int argc, char *argv[])
     current = config;
 
     NetManInit();
+    read_console();
     struct ip4_addr none;
     IP4_ADDR(&none, 0, 0, 0, 0);
     ps2ipInit(config.use_dhcp ? &none : &config.ip,

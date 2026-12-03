@@ -20,6 +20,15 @@
 
   <ItemGroup>
     <None Include="Images\ChdFixtures\**\*.chd;Images\ChdFixtures\**\*.cue;Images\ChdFixtures\expected.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Archives\SevenZipFixtures\*.7z" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Apps\OplElfFixtures\*.elf" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Apps\ReleaseFixtures\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Apps\LauncherFixtures\*" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\ps2\tests\fixtures\*" Link="Setup\LauncherFixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Setup\SetupFixtures\*" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Cards\CardFixtures\*;Cards\CardFixtures\SaveFiles\*" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Cards\CardFixtures\Icons\*.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Images\ZsoFixtures\*.bin;Images\ZsoFixtures\*.zso" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

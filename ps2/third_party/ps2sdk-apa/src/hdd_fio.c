@@ -1044,6 +1044,7 @@ static int devctlSwapTemp(s32 device, char *argp)
     return rv;
 }
 
+#ifndef APA_LOADOUT_NO_RAW_WRITES
 static int devctlSetOsdMBR(s32 device, hddSetOsdMBR_t *mbrInfo)
 {
     int rv;
@@ -1065,6 +1066,7 @@ static int devctlSetOsdMBR(s32 device, hddSetOsdMBR_t *mbrInfo)
     apaCacheFree(clink);
     return rv;
 }
+#endif
 
 int hddDevctl(iomanX_iop_file_t *f, const char *devname, int cmd, void *arg,
               unsigned int arglen, void *bufp, unsigned int buflen)
@@ -1139,7 +1141,12 @@ int hddDevctl(iomanX_iop_file_t *f, const char *devname, int cmd, void *arg,
             break;
 
         case HDIOC_SETOSDMBR:
+#ifdef APA_LOADOUT_NO_RAW_WRITES
+            // Loadout: Loadout Bay never changes where the disk's boot program is.
+            rv = -EPERM;
+#else
             rv = devctlSetOsdMBR(f->unit, (hddSetOsdMBR_t *)arg);
+#endif
             break;
 
         case HDIOC_GETSECTORERROR:
@@ -1156,9 +1163,14 @@ int hddDevctl(iomanX_iop_file_t *f, const char *devname, int cmd, void *arg,
             break;
 
         case HDIOC_WRITESECTOR:
+#ifdef APA_LOADOUT_NO_RAW_WRITES
+            // Loadout: Loadout Bay never writes raw sectors; partitions and files go through the driver.
+            rv = -EPERM;
+#else
             rv = blkIoDmaTransfer(f->unit, ((hddAtaTransfer_t *)arg)->data,
                                       ((hddAtaTransfer_t *)arg)->lba, ((hddAtaTransfer_t *)arg)->size,
                                       BLKIO_DIR_WRITE);
+#endif
             break;
 
         case HDIOC_SCEIDENTIFY:

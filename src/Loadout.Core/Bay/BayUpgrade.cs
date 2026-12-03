@@ -15,8 +15,9 @@ public enum BayUpgradeStage
 /// <param name="Version">The version the new copy names in its greeting.</param>
 /// <param name="Saved">
 /// Whether the new copy saved itself over the file it was started from. False when saving was not asked
-/// for, or when it failed, such as for a copy not started from a USB drive or the hard disk, or for want of
-/// room there; the new copy runs either way, and the old file stays whole.
+/// for, or when it failed, such as for a copy not started from its own file (loadout-bay.elf, or OPL's
+/// APPS/Loadout-Bay) on a USB drive or the hard disk, or for want of room there; the new copy runs either way,
+/// and the old file stays whole.
 /// </param>
 /// <param name="NotSaved">Why a save that was asked for failed, in a sentence; null otherwise.</param>
 public sealed record BayUpgradeResult(string Version, bool Saved, string? NotSaved = null);
@@ -69,8 +70,10 @@ public static class BayUpgrade
         }
         catch (LoadoutBayException ex) when (ex.Status == BayWire.StatusNotPermitted)
         {
-            // Started from somewhere other than a USB drive or the hard disk: the new copy runs, and the old file stays.
-            return new BayUpgradeResult(started.Hello.Version, Saved: false, "It wasn't started from a USB drive or the hard disk.");
+            // Not started from its own file on a USB drive or the hard disk, or from one the guard never lets it
+            // change: the new copy runs, and the old file stays.
+            return new BayUpgradeResult(
+                started.Hello.Version, Saved: false, "It saves its update only over its own file, loadout-bay.elf, on the hard disk or a USB stick.");
         }
         catch (LoadoutBayException ex)
         {

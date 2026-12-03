@@ -5,7 +5,11 @@ using Loadout.Updates;
 namespace Loadout.App;
 
 /// <summary>One release's notes in the update dialog.</summary>
-public sealed record NotesSection(string Version, IReadOnlyList<NoteLine> Lines);
+public sealed record NotesSection(string Version, IReadOnlyList<NoteLine> Lines)
+{
+    // What a screen reader names the item: its words, not the record's.
+    public override string ToString() => Version;
+}
 
 public enum UpdatePhase
 {
@@ -42,6 +46,12 @@ public sealed class UpdateViewModel : ObservableObject, IDisposable
         Notes = offer.Newer.Select(release => new NotesSection(release.Version.ToString(), ReleaseNotesText.Lines(release.Notes))).ToList();
         _status = _cannotUpdate ?? string.Empty;
     }
+
+    /// <summary>
+    /// Asked before the download, once nothing stops the update: false keeps Loadout as it is, as when PS2 Setup's changes
+    /// not saved would be dropped by the restart and the user keeps them. Null asks nothing.
+    /// </summary>
+    public Func<bool>? MayRestart { get; init; }
 
     public UpdateOffer Offer { get; }
 
@@ -141,6 +151,11 @@ public sealed class UpdateViewModel : ObservableObject, IDisposable
             Phase = UpdatePhase.Failed;
             Status = "Loadout can't write to its folder (" + _installer.AppFolder + "), so it can't replace itself. Get the new version from its release page.";
             _log.Add("Update to " + Offer.Version + " stopped: Loadout's folder is read-only.");
+            return false;
+        }
+
+        if (MayRestart?.Invoke() == false)
+        {
             return false;
         }
 

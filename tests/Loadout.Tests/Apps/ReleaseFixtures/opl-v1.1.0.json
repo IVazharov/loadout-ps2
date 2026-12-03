@@ -1,0 +1,46 @@
+{
+  "html_url": "https://github.com/ps2homebrew/Open-PS2-Loader/releases/tag/v1.1.0",
+  "tag_name": "v1.1.0",
+  "name": "v1.1.0",
+  "draft": false,
+  "prerelease": false,
+  "created_at": "2021-09-09T18:59:41Z",
+  "published_at": "2021-09-09T19:08:06Z",
+  "assets": [
+    {
+      "name": "OPNPS2LD-LANGUAGES-AND-FONTS-v1.1.0.7z",
+      "content_type": "application/octet-stream",
+      "size": 2511479,
+      "digest": null,
+      "browser_download_url": "https://github.com/ps2homebrew/Open-PS2-Loader/releases/download/v1.1.0/OPNPS2LD-LANGUAGES-AND-FONTS-v1.1.0.7z"
+    },
+    {
+      "name": "OPNPS2LD-v1.1.0.7z",
+      "content_type": "application/octet-stream",
+      "size": 1238940,
+      "digest": null,
+      "browser_download_url": "https://github.com/ps2homebrew/Open-PS2-Loader/releases/download/v1.1.0/OPNPS2LD-v1.1.0.7z"
+    },
+    {
+      "name": "OPNPS2LD-VARIANTS-v1.1.0.7z",
+      "content_type": "application/octet-stream",
+      "size": 1473070,
+      "digest": null,
+      "browser_download_url": "https://github.com/ps2homebrew/Open-PS2-Loader/releases/download/v1.1.0/OPNPS2LD-VARIANTS-v1.1.0.7z"
+    },
+    {
+      "name": "OPNPS2LD-VARIANTS.7z",
+      "content_type": "application/octet-stream",
+      "size": 1473070,
+      "digest": null,
+      "browser_download_url": "https://github.com/ps2homebrew/Open-PS2-Loader/releases/download/v1.1.0/OPNPS2LD-VARIANTS.7z"
+    },
+    {
+      "name": "OPNPS2LD.7z",
+      "content_type": "application/octet-stream",
+      "size": 1238940,
+      "digest": null,
+      "browser_download_url": "https://github.com/ps2homebrew/Open-PS2-Loader/releases/download/v1.1.0/OPNPS2LD.7z"
+    }
+  ]
+}

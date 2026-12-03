@@ -26,6 +26,10 @@ public sealed class AboutViewModel : ObservableObject, IDisposable
 
     /// <summary>Redump, whose list of verified PS2 discs Back up discs checks each copy against. It has no https.</summary>
     public const string RedumpUrl = "http://redump.org/discs/system/ps2/";
+    public const string NhddlUrl = "https://github.com/pcm720/nhddl";
+    public const string NeutrinoUrl = "https://github.com/rickgaiser/neutrino";
+    public const string WLaunchElfUrl = "https://github.com/ps2homebrew/wLaunchELF";
+    public const string OplUrl = "https://github.com/ps2homebrew/Open-PS2-Loader";
 
     private readonly GitHubReleaseFeed _releases;
     private readonly OperationLog _log;

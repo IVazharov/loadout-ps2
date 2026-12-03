@@ -1,0 +1,332 @@
+[
+  {
+    "tag_name": "latest",
+    "name": "Latest automated build",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-01-14T03:21:46Z",
+    "html_url": "https://github.com/israpps/wLaunchELF_ISR/releases/tag/latest",
+    "assets": [
+      {
+        "id": 340265090,
+        "name": "BOOT-EXFAT.ELF",
+        "size": 356052,
+        "updated_at": "2026-01-14T03:22:06Z",
+        "digest": "sha256:2254d5684904d42088421fc6ef6cf46299faa8c85e5764a3789de7108180a6d7",
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/latest/BOOT-EXFAT.ELF"
+      },
+      {
+        "id": 340265098,
+        "name": "BOOT-MMCE.ELF",
+        "size": 371892,
+        "updated_at": "2026-01-14T03:22:08Z",
+        "digest": "sha256:9105dd42427b043544d5838307a74795b3cb11f818d2708cbfb8bbddd4e8d9f9",
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/latest/BOOT-MMCE.ELF"
+      },
+      {
+        "id": 340265111,
+        "name": "BOOT-NO_NETWORK.ELF",
+        "size": 290452,
+        "updated_at": "2026-01-14T03:22:10Z",
+        "digest": "sha256:5f5868f916f534e5b8dc4da7f5b02af9158d7dcd5c59b0fc7de8caeeda1e0593",
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/latest/BOOT-NO_NETWORK.ELF"
+      },
+      {
+        "id": 340265114,
+        "name": "BOOT.ELF",
+        "size": 351876,
+        "updated_at": "2026-01-14T03:22:11Z",
+        "digest": "sha256:f8ffb9fc99cb836a5491803034524e072e10d354f7e8a287637a7981984a7dd6",
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/latest/BOOT.ELF"
+      }
+    ]
+  },
+  {
+    "tag_name": "language-files",
+    "name": "Translations",
+    "draft": false,
+    "prerelease": true,
+    "published_at": "2026-01-14T03:22:16Z",
+    "html_url": "https://github.com/israpps/wLaunchELF_ISR/releases/tag/language-files",
+    "assets": [
+      {
+        "id": 340265143,
+        "name": "ENG.LNG",
+        "size": 12821,
+        "updated_at": "2026-01-14T03:22:17Z",
+        "digest": "sha256:867d5b493533f196e12afb084aad2fb13735fef1af3c797d5c56b95f6c950847",
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/language-files/ENG.LNG"
+      },
+      {
+        "id": 340265144,
+        "name": "ITA.LNG",
+        "size": 14184,
+        "updated_at": "2026-01-14T03:22:18Z",
+        "digest": "sha256:792b88afda26857775f0b117d7bcd028a7cfc17b85a221abd9d6f3d5504b5882",
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/language-files/ITA.LNG"
+      },
+      {
+        "id": 340265145,
+        "name": "SPA.LNG",
+        "size": 14570,
+        "updated_at": "2026-01-14T03:22:18Z",
+        "digest": "sha256:8c20c269062774cbac3cda84756aaaf89d91891fdd395f9c4831338b021a4021",
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/language-files/SPA.LNG"
+      }
+    ]
+  },
+  {
+    "tag_name": "arcade",
+    "name": "wLaunchELF 4.43x_isr_coh (for ARCADE PS2)",
+    "draft": false,
+    "prerelease": true,
+    "published_at": "2025-10-21T17:47:57Z",
+    "html_url": "https://github.com/israpps/wLaunchELF_ISR/releases/tag/arcade",
+    "assets": [
+      {
+        "id": 306985731,
+        "name": "BOOT-COH-DS34-NO_NETWORK-MMCE.ELF",
+        "size": 319316,
+        "updated_at": "2025-10-21T17:47:58Z",
+        "digest": "sha256:87f6f286612c25fb69dbf36cbc55b2704f827c19400e80896dd25dee3635d5f9",
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/arcade/BOOT-COH-DS34-NO_NETWORK-MMCE.ELF"
+      },
+      {
+        "id": 306985732,
+        "name": "BOOT-COH-DS34-NO_NETWORK.ELF",
+        "size": 314628,
+        "updated_at": "2025-10-21T17:47:59Z",
+        "digest": "sha256:2692128d874ec18c097e4b18c68364a7aeca16029d61ea1c3d26b55d8bcdfc63",
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/arcade/BOOT-COH-DS34-NO_NETWORK.ELF"
+      },
+      {
+        "id": 306985737,
+        "name": "BOOT-COH-EXFAT-DS34-NO_NETWORK-MMCE.ELF",
+        "size": 323300,
+        "updated_at": "2025-10-21T17:47:59Z",
+        "digest": "sha256:9983190bd10ba564d16b7fa6287507208712ca8659670659e4e4acf90fc8d807",
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/arcade/BOOT-COH-EXFAT-DS34-NO_NETWORK-MMCE.ELF"
+      },
+      {
+        "id": 306985740,
+        "name": "BOOT-COH-EXFAT-DS34-NO_NETWORK.ELF",
+        "size": 318564,
+        "updated_at": "2025-10-21T17:47:59Z",
+        "digest": "sha256:0044d16798e0a42fe9692771284cc883e3b24b629a24f3b9a8ccd8e8e6cec5ab",
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/arcade/BOOT-COH-EXFAT-DS34-NO_NETWORK.ELF"
+      },
+      {
+        "id": 306985743,
+        "name": "BOOT-COH-EXFAT-NO_NETWORK-MMCE.ELF",
+        "size": 307844,
+        "updated_at": "2025-10-21T17:48:00Z",
+        "digest": "sha256:8ed602be2966c193bca3fb6cba0109f845757956bff3640773eab49e91aee57a",
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/arcade/BOOT-COH-EXFAT-NO_NETWORK-MMCE.ELF"
+      },
+      {
+        "id": 306985744,
+        "name": "BOOT-COH-EXFAT-NO_NETWORK.ELF",
+        "size": 303060,
+        "updated_at": "2025-10-21T17:48:01Z",
+        "digest": "sha256:0c2491020bfd036dfc5bd8a7f5b5a24ab22c5296e219ba8309d821a28f0db150",
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/arcade/BOOT-COH-EXFAT-NO_NETWORK.ELF"
+      },
+      {
+        "id": 306985754,
+        "name": "BOOT-COH-NO_NETWORK-MMCE.ELF",
+        "size": 303956,
+        "updated_at": "2025-10-21T17:48:03Z",
+        "digest": "sha256:fbcbc7e3b2bb6641063c39ab9226bc610b59dffd232bc8740757a6ded76b8b81",
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/arcade/BOOT-COH-NO_NETWORK-MMCE.ELF"
+      },
+      {
+        "id": 306985759,
+        "name": "BOOT-COH-NO_NETWORK.ELF",
+        "size": 299124,
+        "updated_at": "2025-10-21T17:48:03Z",
+        "digest": "sha256:956ffba0da9a7b42a36a397d2dc100e25d6025831984885456536e73ec116661",
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/arcade/BOOT-COH-NO_NETWORK.ELF"
+      }
+    ]
+  },
+  {
+    "tag_name": "ilink",
+    "name": "iLink draft build",
+    "draft": false,
+    "prerelease": true,
+    "published_at": "2023-03-28T11:52:29Z",
+    "html_url": "https://github.com/israpps/wLaunchELF_ISR/releases/tag/ilink",
+    "assets": [
+      {
+        "id": 101289962,
+        "name": "BOOT-EXFAT-DS34-ILINK.ELF",
+        "size": 374692,
+        "updated_at": "2023-03-28T11:46:03Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/ilink/BOOT-EXFAT-DS34-ILINK.ELF"
+      },
+      {
+        "id": 101289989,
+        "name": "BOOT-EXFAT-DS34-MX4SIO-ILINK.ELF",
+        "size": 395460,
+        "updated_at": "2023-03-28T11:46:11Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/ilink/BOOT-EXFAT-DS34-MX4SIO-ILINK.ELF"
+      },
+      {
+        "id": 101289977,
+        "name": "BOOT-EXFAT-DS34-NO_NETWORK-ILINK.ELF",
+        "size": 313380,
+        "updated_at": "2023-03-28T11:46:08Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/ilink/BOOT-EXFAT-DS34-NO_NETWORK-ILINK.ELF"
+      },
+      {
+        "id": 101289972,
+        "name": "BOOT-EXFAT-DS34-NO_NETWORK-MX4SIO-ILINK.ELF",
+        "size": 333812,
+        "updated_at": "2023-03-28T11:46:06Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/ilink/BOOT-EXFAT-DS34-NO_NETWORK-MX4SIO-ILINK.ELF"
+      },
+      {
+        "id": 101289986,
+        "name": "BOOT-EXFAT-DS34-NO_NETWORK-XFROM-ILINK.ELF",
+        "size": 313492,
+        "updated_at": "2023-03-28T11:46:09Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/ilink/BOOT-EXFAT-DS34-NO_NETWORK-XFROM-ILINK.ELF"
+      },
+      {
+        "id": 101289971,
+        "name": "BOOT-EXFAT-DS34-NO_NETWORK-XFROM-MX4SIO-ILINK.ELF",
+        "size": 334052,
+        "updated_at": "2023-03-28T11:46:06Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/ilink/BOOT-EXFAT-DS34-NO_NETWORK-XFROM-MX4SIO-ILINK.ELF"
+      },
+      {
+        "id": 101289994,
+        "name": "BOOT-EXFAT-DS34-XFROM-ILINK.ELF",
+        "size": 374900,
+        "updated_at": "2023-03-28T11:46:12Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/ilink/BOOT-EXFAT-DS34-XFROM-ILINK.ELF"
+      },
+      {
+        "id": 101289965,
+        "name": "BOOT-EXFAT-DS34-XFROM-MX4SIO-ILINK.ELF",
+        "size": 395524,
+        "updated_at": "2023-03-28T11:46:04Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/ilink/BOOT-EXFAT-DS34-XFROM-MX4SIO-ILINK.ELF"
+      },
+      {
+        "id": 101289992,
+        "name": "BOOT-EXFAT-ILINK.ELF",
+        "size": 364388,
+        "updated_at": "2023-03-28T11:46:11Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/ilink/BOOT-EXFAT-ILINK.ELF"
+      },
+      {
+        "id": 101289958,
+        "name": "BOOT-EXFAT-MX4SIO-ILINK.ELF",
+        "size": 384964,
+        "updated_at": "2023-03-28T11:46:03Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/ilink/BOOT-EXFAT-MX4SIO-ILINK.ELF"
+      },
+      {
+        "id": 101289974,
+        "name": "BOOT-EXFAT-NO_NETWORK-ILINK.ELF",
+        "size": 302900,
+        "updated_at": "2023-03-28T11:46:07Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/ilink/BOOT-EXFAT-NO_NETWORK-ILINK.ELF"
+      },
+      {
+        "id": 101289983,
+        "name": "BOOT-EXFAT-NO_NETWORK-MX4SIO-ILINK.ELF",
+        "size": 323332,
+        "updated_at": "2023-03-28T11:46:09Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/ilink/BOOT-EXFAT-NO_NETWORK-MX4SIO-ILINK.ELF"
+      },
+      {
+        "id": 101289988,
+        "name": "BOOT-EXFAT-NO_NETWORK-XFROM-ILINK.ELF",
+        "size": 302932,
+        "updated_at": "2023-03-28T11:46:10Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/ilink/BOOT-EXFAT-NO_NETWORK-XFROM-ILINK.ELF"
+      },
+      {
+        "id": 101289975,
+        "name": "BOOT-EXFAT-NO_NETWORK-XFROM-MX4SIO-ILINK.ELF",
+        "size": 323556,
+        "updated_at": "2023-03-28T11:46:07Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/ilink/BOOT-EXFAT-NO_NETWORK-XFROM-MX4SIO-ILINK.ELF"
+      },
+      {
+        "id": 101289969,
+        "name": "BOOT-EXFAT-XFROM-ILINK.ELF",
+        "size": 364532,
+        "updated_at": "2023-03-28T11:46:05Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/ilink/BOOT-EXFAT-XFROM-ILINK.ELF"
+      },
+      {
+        "id": 101289968,
+        "name": "BOOT-EXFAT-XFROM-MX4SIO-ILINK.ELF",
+        "size": 384916,
+        "updated_at": "2023-03-28T11:46:05Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/ilink/BOOT-EXFAT-XFROM-MX4SIO-ILINK.ELF"
+      }
+    ]
+  },
+  {
+    "tag_name": "preds34",
+    "name": "Pre DS3/4",
+    "draft": false,
+    "prerelease": true,
+    "published_at": "2022-07-06T19:18:06Z",
+    "html_url": "https://github.com/israpps/wLaunchELF_ISR/releases/tag/preds34",
+    "assets": [
+      {
+        "id": 70771686,
+        "name": "BOOT-NO_NETWORK.ELF",
+        "size": 291588,
+        "updated_at": "2022-07-06T19:17:05Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/preds34/BOOT-NO_NETWORK.ELF"
+      },
+      {
+        "id": 70771691,
+        "name": "BOOT-UNC-NO_NETWORK.ELF",
+        "size": 862112,
+        "updated_at": "2022-07-06T19:17:07Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/preds34/BOOT-UNC-NO_NETWORK.ELF"
+      },
+      {
+        "id": 70771690,
+        "name": "BOOT-UNC.ELF",
+        "size": 1072944,
+        "updated_at": "2022-07-06T19:17:06Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/preds34/BOOT-UNC.ELF"
+      },
+      {
+        "id": 70771683,
+        "name": "BOOT.ELF",
+        "size": 352948,
+        "updated_at": "2022-07-06T19:17:04Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/wLaunchELF_ISR/releases/download/preds34/BOOT.ELF"
+      }
+    ]
+  }
+]

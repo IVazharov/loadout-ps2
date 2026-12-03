@@ -7,7 +7,7 @@ using System.Text;
 namespace Loadout.Bay;
 
 /// <summary>A failure Loadout Bay reported, or a reply that was not Loadout Bay's.</summary>
-public sealed class LoadoutBayException : Exception
+public class LoadoutBayException : Exception
 {
     public LoadoutBayException(string message, int status = 0, Exception? inner = null)
         : base(message, inner)
@@ -26,7 +26,30 @@ public sealed class LoadoutBayException : Exception
 
     /// <summary>The greeting of a Loadout Bay that speaks another protocol: its version and protocol.</summary>
     public BayHello? Theirs { get; init; }
+
+    /// <summary>True when Loadout Bay doesn't know a command Loadout sent, as one older than 0.12.0 doesn't know the PATH commands.</summary>
+    public bool NeedsNewerBay { get; init; }
 }
+
+/// <summary>
+/// A change Loadout Bay's never-brick guard refused: <see cref="BayPathClass.Never"/> always, or
+/// <see cref="BayPathClass.Confirm"/> without the user's yes. <see cref="Reason"/> is the guard's, in plain English,
+/// for the warning that asks.
+/// </summary>
+public sealed class BayGuardException(BayPathClass pathClass, string reason, string message, int status)
+    : LoadoutBayException(message, status)
+{
+    public BayPathClass Class { get; } = pathClass;
+
+    public string Reason { get; } = reason;
+}
+
+/// <summary>
+/// A change to a memory card Loadout Bay refused (<see cref="BayWire.StatusStale"/>) because another card was put in its
+/// slot, or a card where there was none, since the connection's setup was found: what Loadout read may be another card's.
+/// Loadout reads the card again on a new connection.
+/// </summary>
+public sealed class BayCardSwappedException(string message, int status) : LoadoutBayException(message, status);
 
 /// <summary>An install cancelled after it began. Loadout Bay removes what it had copied, which <see cref="PartialCopyRemoved"/> says worked.</summary>
 public sealed class BayInstallCancelledException(bool partialCopyRemoved, CancellationToken token)
@@ -44,6 +67,10 @@ public sealed class LoadoutBayClient : IDisposable
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
 
     private static readonly TimeSpan ReplyTimeout = TimeSpan.FromSeconds(30);
+
+    // A memory card's format answers only once the card's driver has written the card's file system anew, more of it on a
+    // bigger card, so it may take longer than any other reply.
+    private static readonly TimeSpan CardFormatTimeout = TimeSpan.FromMinutes(5);
 
     // How often a running check is asked how far it is. Tests make it shorter.
     internal static TimeSpan CheckPollInterval { get; set; } = TimeSpan.FromSeconds(1);
@@ -399,6 +426,388 @@ public sealed class LoadoutBayClient : IDisposable
     {
         var (status, _) = await ExchangeAsync(_stream, BayWire.CommandFileDelete, BayWire.WriteFileRequest(folder, name, 0), cancellationToken).ConfigureAwait(false);
         ThrowIfFileFailed(status, folder, name);
+    }
+
+    // The PATH commands (new in 0.12.0) take a path such as hdd0:+OPL/APPS/wLaunchELF/BOOT.ELF, and since
+    // 0.12.0-dev.130 a name already on the console in its wire form (BayWire.EscapeName, BayPathEntry.Wire). Loadout Bay's
+    // never-brick guard judges every change: one it never allows, or one it allows only with the user's yes that
+    // the request doesn't carry, throws BayGuardException with the guard's reason. A Loadout Bay older than
+    // 0.12.0 doesn't know them: LoadoutBayException.NeedsNewerBay. Only paths on the hard disk are read or
+    // changed yet.
+
+    /// <summary>
+    /// How the console starts, as Loadout Bay finds it: ROMVER, OPL's partition and its free space, whether the disk
+    /// is APA-Jail, the launchers' settings files, and what they start.
+    /// </summary>
+    public async Task<BayConsoleInfo> GetConsoleInfoAsync(CancellationToken cancellationToken = default)
+    {
+        var (status, payload) = await ExchangeAsync(_stream, BayWire.CommandConsoleInfo, [], cancellationToken).ConfigureAwait(false);
+        ThrowIfPathFailed(status, payload, null);
+        return BayConsoleInfo.Parse(Encoding.UTF8.GetString(payload));
+    }
+
+    /// <summary>
+    /// Every file and folder in a folder on the console, or in a partition's root, read a page at a time, whose name a
+    /// path can carry as it is (<see cref="BayWire.IsPathName"/>).
+    /// </summary>
+    public Task<IReadOnlyList<BayPathEntry>> ListPathAsync(string folder, CancellationToken cancellationToken = default) =>
+        ListPathAsync(folder, allNames: false, cancellationToken);
+
+    /// <summary>
+    /// Every file and folder in a folder on the console, as the other overload lists them; with
+    /// <paramref name="allNames"/> also those whose names a path can't carry as they are
+    /// (<see cref="BayWire.PathFlagAllNames"/>: any name of 1 to 67 bytes), each with <see cref="BayPathEntry.OddName"/>
+    /// and its <see cref="BayPathEntry.Wire"/> form, which reads, renames away and deletes it. A Loadout Bay before
+    /// 0.12.0-dev.130 refuses the flag (<see cref="BayWire.StatusInvalid"/>).
+    /// </summary>
+    public async Task<IReadOnlyList<BayPathEntry>> ListPathAsync(string folder, bool allNames, CancellationToken cancellationToken = default)
+    {
+        var request = BayWire.WritePathRequest(folder, confirmed: false, 4);
+        BinaryPrimitives.WriteUInt32LittleEndian(request, allNames ? BayWire.PathFlagAllNames : 0);
+        var entries = new List<BayPathEntry>();
+        int? total = null;
+        while (total is null || entries.Count < total)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(request.AsSpan(BayWire.PathFieldsBytes), (uint)entries.Count);
+            var (status, payload) = await ExchangeAsync(_stream, BayWire.CommandPathList, request, cancellationToken).ConfigureAwait(false);
+            ThrowIfPathFailed(status, payload, folder);
+            (int Total, IReadOnlyList<BayPathEntry> Entries) page;
+            try
+            {
+                page = BayWire.ReadPathPage(payload);
+            }
+            catch (InvalidDataException ex)
+            {
+                throw new LoadoutBayException(ex.Message, inner: ex);
+            }
+
+            if ((total is not null && page.Total != total) || (page.Entries.Count == 0 && entries.Count < page.Total))
+            {
+                throw new LoadoutBayException("The files in " + folder + " changed while they were listed. Try again.");
+            }
+
+            total = page.Total;
+            entries.AddRange(page.Entries);
+        }
+
+        return entries;
+    }
+
+    /// <summary>
+    /// The class a write of <paramref name="path"/> gets, and the guard's reason, empty for Free. Any device's path
+    /// is judged. Deleting or renaming may be stricter, and those commands answer for themselves.
+    /// </summary>
+    public async Task<(BayPathClass Class, string Reason)> ClassifyPathAsync(string path, CancellationToken cancellationToken = default)
+    {
+        var request = BayWire.WritePathRequest(path, confirmed: false, 0);
+        var (status, payload) = await ExchangeAsync(_stream, BayWire.CommandPathClass, request, cancellationToken).ConfigureAwait(false);
+        ThrowIfPathFailed(status, payload, path);
+        try
+        {
+            return BayWire.ReadPathClass(payload);
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new LoadoutBayException(ex.Message, inner: ex);
+        }
+    }
+
+    /// <summary>A whole file on the console, read in chunks.</summary>
+    public async Task<byte[]> ReadPathAsync(string path, CancellationToken cancellationToken = default)
+    {
+        var request = BayWire.WritePathRequest(path, confirmed: false, 8);
+        BinaryPrimitives.WriteUInt32LittleEndian(request.AsSpan(BayWire.PathFieldsBytes + 4), BayWire.FileReadChunkBytes);
+        using var content = new MemoryStream();
+        while (true)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(request.AsSpan(BayWire.PathFieldsBytes), (uint)content.Length);
+            var (status, payload) = await ExchangeAsync(_stream, BayWire.CommandPathRead, request, cancellationToken).ConfigureAwait(false);
+            ThrowIfPathFailed(status, payload, path);
+            content.Write(payload);
+            if (payload.Length < BayWire.FileReadChunkBytes)
+            {
+                return content.ToArray();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Writes a whole file on the console, into a folder that is there (<see cref="MakeFolderAsync"/>).
+    /// <paramref name="confirmed"/> is the user's yes to the guard's warning, and only that. The chunks go into
+    /// <c>&lt;name&gt;.part</c>, which replaces the file only once all of it is there, and Loadout Bay keeps the old
+    /// file as <c>&lt;name&gt;.bak</c>. <paramref name="progress"/> gets the bytes sent so far. Cancelling takes effect
+    /// between chunks, so the connection stays in step, and throws <see cref="OperationCanceledException"/>.
+    /// A write cut short, cancelled or failed, leaves the file itself whole. After a cancel Loadout Bay is asked to
+    /// delete <c>&lt;name&gt;.part</c>, without the yes; since 0.12.0-dev.37 it deletes the <c>.part</c> its own write
+    /// started without one, and one a connection leaves when it ends. An older Loadout Bay refuses that delete outside
+    /// an app's folder in OPL's partition and in places it never changes, and keeps a <c>.part</c> a lost connection
+    /// leaves, until the next write of the same name replaces it.
+    /// </summary>
+    public Task WritePathAsync(
+        string path, ReadOnlyMemory<byte> content, bool confirmed, IProgress<long>? progress = null, CancellationToken cancellationToken = default) =>
+        WritePathAsync(path, content, confirmed, progress, null, cancellationToken);
+
+    /// <summary>
+    /// Writes a whole file on the console, as the other overload does. <paramref name="committing"/> is called right
+    /// before the last request, which makes the file the new one, is sent: from then on the file may be replaced even
+    /// when the call fails, as Loadout Bay may make it although its reply never comes.
+    /// </summary>
+    public async Task WritePathAsync(
+        string path, ReadOnlyMemory<byte> content, bool confirmed, IProgress<long>? progress, Action? committing, CancellationToken cancellationToken = default)
+    {
+        if (content.IsEmpty)
+        {
+            throw new ArgumentException("Loadout Bay does not write empty files.", nameof(content));
+        }
+
+        await SendFileAsync(path, content, confirmed ? BayWire.PathFlagConfirmed : 0, progress, committing, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Writes a new file on a memory card straight to its name (<see cref="BayWire.PathFlagNewCardFile"/>, Loadout Bay
+    /// 0.12.0-dev.136 and later), into a folder that is there: no <c>.part</c> and no <c>.bak</c>, so the name may have 31
+    /// bytes and the file needs its own room only. Since 0.12.0-dev.137 the name may also carry odd bytes as <c>%XX</c>
+    /// (<see cref="BayWire.EscapeName"/>) within the card's rules: no <c>? * : " &lt; &gt; | \</c>, no byte below 0x20, not
+    /// '.' or '..', as a save's own names may, and since 0.12.0-dev.142 end in '.' or a space, as GTA III's do. A file or
+    /// folder of that name gets <see cref="BayWire.StatusExists"/>, and
+    /// a place that isn't only the memory card's question (a launcher's or settings file, or one Loadout Bay never changes)
+    /// <see cref="BayWire.StatusInvalid"/>. <paramref name="confirmed"/> is the user's yes, which every change on a memory card
+    /// needs. <paramref name="progress"/> gets the bytes sent so far; an empty file is made by its commit alone. Cancelling
+    /// takes effect between chunks, so the connection stays in step, and throws <see cref="OperationCanceledException"/>
+    /// once Loadout Bay was asked to delete what was written of the file, which it does without the yes; Loadout Bay also
+    /// removes it when a chunk fails or the connection ends before the commit.
+    /// </summary>
+    public async Task WriteNewCardFileAsync(
+        string path, ReadOnlyMemory<byte> content, bool confirmed, IProgress<long>? progress, CancellationToken cancellationToken = default)
+    {
+        if (!path.StartsWith("mc0:/", StringComparison.OrdinalIgnoreCase) && !path.StartsWith("mc1:/", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("A new card file goes on memory card 1 (mc0:/) or memory card 2 (mc1:/).", nameof(path));
+        }
+
+        var flags = (confirmed ? BayWire.PathFlagConfirmed : 0) | BayWire.PathFlagNewCardFile;
+        await SendFileAsync(path, content, flags, progress, null, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Sets a file's or folder's times and permission bits on a memory card (PATH_SETINFO, Loadout Bay 0.12.0-dev.136 and
+    /// later), so a save copied there keeps its own: <paramref name="created"/> and <paramref name="modified"/> (null, or a
+    /// time a card can't hold, before 2000 or after 2136, leaves that one as it is), and the bits of <paramref name="mode"/>
+    /// in <see cref="BayWire.CardPermissionBits"/> (read, write, execute, protected, hidden; none of them leaves the mode as it
+    /// is), the others staying the card's. Judged as a write of the path, so <paramref name="confirmed"/> is the user's yes
+    /// every change on a memory card needs. Off a memory card Loadout Bay answers <see cref="BayWire.StatusNotSupported"/>.
+    /// </summary>
+    public async Task SetPathInfoAsync(
+        string path, DateTime? created, DateTime? modified, ushort mode, bool confirmed, CancellationToken cancellationToken = default)
+    {
+        var request = BayWire.WritePathRequest(path, confirmed, BayWire.PathSetInfoFieldsBytes);
+        BinaryPrimitives.WriteUInt32LittleEndian(request.AsSpan(BayWire.PathFieldsBytes), CardSeconds(created));
+        BinaryPrimitives.WriteUInt32LittleEndian(request.AsSpan(BayWire.PathFieldsBytes + 4), CardSeconds(modified));
+        BinaryPrimitives.WriteUInt32LittleEndian(request.AsSpan(BayWire.PathFieldsBytes + 8), mode & BayWire.CardPermissionBits);
+        var (status, payload) = await ExchangeAsync(_stream, BayWire.CommandPathSetInfo, request, cancellationToken).ConfigureAwait(false);
+        switch (status)
+        {
+            case BayWire.StatusNotImplemented:
+                throw new LoadoutBayException("This Loadout Bay is too old to set the dates of a memory card's files. Update Loadout Bay.", status)
+                {
+                    NeedsNewerBay = true,
+                };
+            case BayWire.StatusNotSupported:
+                throw new LoadoutBayException("Loadout Bay sets dates only on a memory card's files, and " + path + " isn't on one.", status);
+            default:
+                ThrowIfPathFailed(status, payload, path);
+                return;
+        }
+    }
+
+    // A PATH_WRITE's chunks and its PATH_COMMIT, with flags: the user's yes, and the new card file flag.
+    private async Task SendFileAsync(
+        string path, ReadOnlyMemory<byte> content, uint flags, IProgress<long>? progress, Action? committing, CancellationToken cancellationToken)
+    {
+        var newCardFile = (flags & BayWire.PathFlagNewCardFile) != 0;
+        var commit = PathRequest(path, flags, 4);
+        BinaryPrimitives.WriteUInt32LittleEndian(commit.AsSpan(BayWire.PathFieldsBytes), (uint)content.Length);
+        for (var offset = 0; offset < content.Length;)
+        {
+            await AbandonIfCancelledAsync(Leftover(path, newCardFile, offset), cancellationToken).ConfigureAwait(false);
+            var most = offset == 0 ? BayWire.PathFirstChunkMaxBytes : BayWire.FileChunkMaxBytes;
+            var chunk = content.Slice(offset, Math.Min(most, content.Length - offset));
+            var request = PathRequest(path, flags, 4 + chunk.Length);
+            BinaryPrimitives.WriteUInt32LittleEndian(request.AsSpan(BayWire.PathFieldsBytes), (uint)offset);
+            chunk.Span.CopyTo(request.AsSpan(BayWire.PathFieldsBytes + 4));
+            var (status, payload) = await ExchangeAsync(_stream, BayWire.CommandPathWrite, request, CancellationToken.None).ConfigureAwait(false);
+            ThrowIfPathFailed(status, payload, path, newCardFile: newCardFile);
+            offset += chunk.Length;
+            progress?.Report(offset);
+        }
+
+        await AbandonIfCancelledAsync(Leftover(path, newCardFile, content.Length), cancellationToken).ConfigureAwait(false);
+        committing?.Invoke();
+        var (commitStatus, commitPayload) = await ExchangeAsync(_stream, BayWire.CommandPathCommit, commit, CancellationToken.None).ConfigureAwait(false);
+        ThrowIfPathFailed(commitStatus, commitPayload, path, newCardFile: newCardFile);
+    }
+
+    // A PATH request with these flags (BayWire.WritePathRequest's checks).
+    private static byte[] PathRequest(string path, uint flags, int extraBytes)
+    {
+        var request = BayWire.WritePathRequest(path, confirmed: false, extraBytes);
+        BinaryPrimitives.WriteUInt32LittleEndian(request, flags);
+        return request;
+    }
+
+    // What a transfer cancelled after written bytes leaves on the console: its .part, or a new card file's name itself once a
+    // chunk made it.
+    private static string? Leftover(string path, bool newCardFile, int written) =>
+        !newCardFile ? path + ".part" : written > 0 ? path : null;
+
+    // Seconds since BayWire.PathEpoch, as a memory card holds a time: 0, which leaves the time as it is, for none, or one a
+    // card can't hold.
+    private static uint CardSeconds(DateTime? time)
+    {
+        if (time is not { } value)
+        {
+            return 0;
+        }
+
+        var seconds = Math.Floor((value.ToUniversalTime() - BayWire.PathEpoch).TotalSeconds);
+        return seconds >= 1 && seconds <= uint.MaxValue ? (uint)seconds : 0;
+    }
+
+    /// <summary>
+    /// Makes a folder, whose parent must be there. A folder already there is fine. On a memory card (Loadout Bay
+    /// 0.12.0-dev.137 and later) its name may carry odd bytes as <c>%XX</c> within the card's rules, at most 31 bytes, as a
+    /// save's folder may, and (0.12.0-dev.142 and later) end in '.' or a space; elsewhere a new name keeps to
+    /// <see cref="BayWire.IsPathName"/>.
+    /// </summary>
+    public async Task MakeFolderAsync(string path, bool confirmed, CancellationToken cancellationToken = default)
+    {
+        var request = BayWire.WritePathRequest(path, confirmed, 0);
+        var (status, payload) = await ExchangeAsync(_stream, BayWire.CommandPathMkdir, request, cancellationToken).ConfigureAwait(false);
+        ThrowIfPathFailed(status, payload, path);
+    }
+
+    /// <summary>
+    /// Deletes a file, or a folder with everything in it, which removes an app. A file a launcher or OPL depends on
+    /// is kept as <c>&lt;name&gt;.bak</c> instead (with the user's yes), and so are those in a folder.
+    /// </summary>
+    public async Task DeletePathAsync(string path, bool confirmed, CancellationToken cancellationToken = default)
+    {
+        var request = BayWire.WritePathRequest(path, confirmed, 0);
+        var (status, payload) = await ExchangeAsync(_stream, BayWire.CommandPathDelete, request, cancellationToken).ConfigureAwait(false);
+        ThrowIfPathFailed(status, payload, path);
+    }
+
+    /// <summary>
+    /// Counts what is under <paramref name="path"/> (a file, a folder, or a partition's or device's root) with PATH_TREE:
+    /// Loadout Bay answers after about a second with what it has counted so far, which <paramref name="progress"/> gets, and
+    /// is asked to go on until the count is done, which this returns. Cancelling stops between replies, so the connection
+    /// stays in step, and throws <see cref="OperationCanceledException"/>. A Loadout Bay before 0.12.0-dev.132 doesn't know
+    /// the command: <see cref="LoadoutBayException.NeedsNewerBay"/>.
+    /// </summary>
+    public async Task<BayTreeCount> CountTreeAsync(string path, IProgress<BayTreeCount>? progress, CancellationToken cancellationToken = default)
+    {
+        var request = BayWire.WritePathRequest(path, confirmed: false, 4);
+        for (var goOn = 0u; ; goOn = 1)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            BinaryPrimitives.WriteUInt32LittleEndian(request.AsSpan(BayWire.PathFieldsBytes), goOn);
+            var (status, payload) = await ExchangeAsync(_stream, BayWire.CommandPathTree, request, CancellationToken.None).ConfigureAwait(false);
+            ThrowIfPathFailed(status, payload, path);
+            BayTreeCount count;
+            try
+            {
+                count = BayWire.ReadPathTree(payload);
+            }
+            catch (InvalidDataException ex)
+            {
+                throw new LoadoutBayException(ex.Message, inner: ex);
+            }
+
+            progress?.Report(count);
+            if (count.Done)
+            {
+                return count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// What is in each memory card slot: memory card 1's, then memory card 2's (<see cref="BayCardSlot"/>). A Loadout Bay
+    /// before 0.12.0-dev.134 doesn't know the command: <see cref="LoadoutBayException.NeedsNewerBay"/>.
+    /// </summary>
+    public async Task<IReadOnlyList<BayCardSlot>> GetCardInfoAsync(CancellationToken cancellationToken = default)
+    {
+        var (status, payload) = await ExchangeAsync(_stream, BayWire.CommandCardInfo, [], cancellationToken).ConfigureAwait(false);
+        ThrowIfCardFailed(status, payload, null);
+        try
+        {
+            return BayWire.ReadCardInfo(payload);
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new LoadoutBayException(ex.Message, inner: ex);
+        }
+    }
+
+    /// <summary>
+    /// Formats the memory card in slot <paramref name="slot"/> (0 for memory card 1, 1 for memory card 2), which erases
+    /// everything on it. <paramref name="confirmed"/> is the user's yes, and only that. Loadout Bay lists the card's top
+    /// folder again and refuses a card the PS2 starts from (<see cref="BayGuardException"/>, Never, with its reason), and
+    /// one swapped since this connection's setup was found (<see cref="BayCardSwappedException"/>).
+    /// </summary>
+    public async Task FormatCardAsync(int slot, bool confirmed, CancellationToken cancellationToken = default)
+    {
+        var request = BayWire.WriteCardFormatRequest(slot, confirmed);
+        var (status, payload) = await ExchangeAsync(_stream, BayWire.CommandCardFormat, request, cancellationToken, CardFormatTimeout)
+            .ConfigureAwait(false);
+        ThrowIfCardFailed(status, payload, slot);
+    }
+
+    /// <summary>Renames a file or a folder within its folder; <paramref name="to"/> is the whole new path.</summary>
+    public async Task RenamePathAsync(string from, string to, bool confirmed, CancellationToken cancellationToken = default)
+    {
+        var request = BayWire.WritePathRequest(from, confirmed, BayWire.PathFieldBytes);
+        if (!BayWire.IsPath(to))
+        {
+            throw new ArgumentException("The new path breaks the rules every path keeps.", nameof(to));
+        }
+
+        Encoding.ASCII.GetBytes(to).CopyTo(request, BayWire.PathFieldsBytes);
+        var (status, payload) = await ExchangeAsync(_stream, BayWire.CommandPathRename, request, cancellationToken).ConfigureAwait(false);
+        ThrowIfPathFailed(status, payload, from, to);
+    }
+
+    // A transfer cancelled between chunks: Loadout Bay is asked, as a best effort, to delete what it left (its .part, or
+    // a new card file), which would only take room. The yes the user gave was for writing the file, so the delete goes
+    // without it: Loadout Bay takes the .part of its own write without one (since 0.12.0-dev.37), and the new card file
+    // its write is writing; an older one may refuse it (outside an app's folder in OPL's partition, or where it never
+    // changes anything) and keep the .part, as it does when the connection is lost meanwhile. The cancel is what the
+    // caller hears either way.
+    private async Task AbandonIfCancelledAsync(string? leftover, CancellationToken cancellationToken)
+    {
+        if (!cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        if (BayWire.IsPath(leftover))
+        {
+            try
+            {
+                var request = BayWire.WritePathRequest(leftover!, confirmed: false, 0);
+                await ExchangeAsync(_stream, BayWire.CommandPathDelete, request, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (LoadoutBayException)
+            {
+                // The connection was lost or the reply didn't come: the .part stays for the next write of that name.
+            }
+            catch (IOException)
+            {
+                // As above.
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
     /// <summary>
@@ -899,7 +1308,7 @@ public sealed class LoadoutBayClient : IDisposable
                 throw new LoadoutBayException("Loadout Bay has no room in memory for the new version.", status);
             case BayWire.StatusNotPermitted:
                 throw new LoadoutBayException(
-                    "Loadout Bay was not started from a USB drive or the hard disk, so it cannot save the new version where it was started.",
+                    "Loadout Bay saves its update only over its own file, loadout-bay.elf, on the hard disk or a USB stick, so the new version wasn't saved.",
                     status);
             case BayWire.StatusNoSpace:
                 throw new LoadoutBayException(
@@ -910,6 +1319,119 @@ public sealed class LoadoutBayClient : IDisposable
                 return;
         }
     }
+
+    // PATH commands give their own statuses a path's meaning, to the path and, for a rename, the new path; newCardFile for a
+    // write with BayWire.PathFlagNewCardFile, whose name has no .part to keep room for. The guard's refusals carry its reason.
+    private static void ThrowIfPathFailed(int status, byte[] payload, string? path, string? to = null, bool newCardFile = false)
+    {
+        if (status == 0)
+        {
+            return;
+        }
+
+        if (status == BayWire.StatusNotImplemented)
+        {
+            throw new LoadoutBayException(
+                "This Loadout Bay is older than 0.12.0 and can't read or change the PS2's files by path. Update Loadout Bay.", status)
+            {
+                NeedsNewerBay = true,
+            };
+        }
+
+        if (path is null)
+        {
+            ThrowIfFailed(status);
+        }
+
+        if (status is BayWire.StatusAccessDenied or BayWire.StatusCancelled)
+        {
+            var reason = BayWire.NulText(payload);
+            var never = status == BayWire.StatusAccessDenied;
+            var change = to is null ? "changes " + path : "renames " + path + " to " + to;
+            var refusal = never ? "Loadout Bay never " + change + "." : "Loadout Bay " + change + " only after a yes.";
+            throw new BayGuardException(
+                never ? BayPathClass.Never : BayPathClass.Confirm, reason, reason.Length > 0 ? refusal + " " + reason : refusal, status);
+        }
+
+        var card = path?.StartsWith("mc", StringComparison.OrdinalIgnoreCase) == true;
+        var stick = path?.StartsWith("mass", StringComparison.OrdinalIgnoreCase) == true;
+        if (status == BayWire.StatusStale)
+        {
+            throw new BayCardSwappedException(card ? Swapped(path![2] == '1' ? 1 : 0) : BayWire.DescribeStatus(status), status);
+        }
+
+        var message = status switch
+        {
+            BayWire.StatusNoDevice when card => "Loadout Bay found no formatted PS2 memory card in slot " + (path![2] == '1' ? "2." : "1."),
+            BayWire.StatusNoDevice when stick => "Loadout Bay found no USB stick in the PS2.",
+            BayWire.StatusNoDevice => "Loadout Bay found no usable hard disk.",
+            BayWire.StatusNotSupported when to is not null =>
+                "Loadout Bay renames only files on a memory card, and " + path + " is a folder.",
+            BayWire.StatusNotFound => "Loadout Bay found nothing at " + path + ", or its folder isn't there.",
+            BayWire.StatusBadOplPartition => "Part of " + path + " is a file where a folder should be.",
+            BayWire.StatusExists => "Something named " + (to ?? path) + " is already on the PS2.",
+            BayWire.StatusOtherFolder => "Loadout Bay renames only within one folder, and " + to + " is in another.",
+            BayWire.StatusIsFolder => path + " is a folder.",
+            BayWire.StatusNameTooLong when card && newCardFile =>
+                "A name in " + path + " is too long for a memory card: a name there has at most 31 letters.",
+            BayWire.StatusNameTooLong when card =>
+                "A name in " + path + " is too long for a memory card: a name there has at most 31 letters, and a file Loadout Bay writes at most 26.",
+            BayWire.StatusNameTooLong => "A name in " + path + " is too long for the PS2: a file Loadout Bay writes has at most 59 letters in its name.",
+            BayWire.StatusBusy => "Loadout Bay is installing a game, so " + path + " has to wait.",
+            BayWire.StatusNoSpace when card => "There isn't room for " + path + " on the memory card.",
+            BayWire.StatusNoSpace when stick => "There isn't room for " + path + " on the USB stick.",
+            BayWire.StatusNoSpace => "There isn't room for " + path + " in its partition on the PS2.",
+            BayWire.StatusBrokenPipe => "Part of " + path + " did not arrive, so the file on the PS2 was left as it was.",
+            BayWire.StatusInvalid => "Loadout Bay can't do that with " + path + ".",
+            _ => BayWire.DescribeStatus(status),
+        };
+        throw new LoadoutBayException(message, status);
+    }
+
+    // CARD_INFO (slot null) and CARD_FORMAT give their statuses a memory card's meaning. The guard's refusals carry its reason.
+    private static void ThrowIfCardFailed(int status, byte[] payload, int? slot)
+    {
+        if (status == 0)
+        {
+            return;
+        }
+
+        var card = slot is { } index ? "memory card " + (index + 1).ToString(CultureInfo.InvariantCulture) : "the memory cards";
+        switch (status)
+        {
+            case BayWire.StatusNotImplemented:
+                throw new LoadoutBayException(
+                    "This Loadout Bay is too old to read the PS2's memory card slots or format a card. Update Loadout Bay.", status)
+                {
+                    NeedsNewerBay = true,
+                };
+            case BayWire.StatusAccessDenied or BayWire.StatusCancelled:
+                var reason = BayWire.NulText(payload);
+                var never = status == BayWire.StatusAccessDenied;
+                var refusal = never ? "Loadout Bay never formats " + card + "." : "Loadout Bay formats " + card + " only after a yes.";
+                throw new BayGuardException(
+                    never ? BayPathClass.Never : BayPathClass.Confirm, reason, reason.Length > 0 ? refusal + " " + reason : refusal, status);
+            case BayWire.StatusStale:
+                throw new BayCardSwappedException(slot is { } swapped ? Swapped(swapped) : BayWire.DescribeStatus(status), status);
+            case BayWire.StatusNoDevice:
+                throw new LoadoutBayException(
+                    slot is { } empty
+                        ? "Loadout Bay found no PS2 memory card in slot " + (empty + 1).ToString(CultureInfo.InvariantCulture) + "."
+                        : "Loadout Bay couldn't use the PS2's memory card slots.",
+                    status);
+            case BayWire.StatusBusy:
+                throw new LoadoutBayException("Loadout Bay is installing a game, so " + card + " has to wait.", status);
+            case BayWire.StatusIo:
+                throw new LoadoutBayException("The PS2's memory card driver reported an error with " + card + ".", status);
+            default:
+                ThrowIfFailed(status);
+                return;
+        }
+    }
+
+    // A change Loadout Bay refused with -ESTALE: the card in slot (0 or 1) isn't the one Loadout read.
+    private static string Swapped(int slot) =>
+        "Memory card " + (slot + 1).ToString(CultureInfo.InvariantCulture) + " changed since Loadout read it, so Loadout Bay left it as it was.";
 
     // The image could not be read while it was sent: the PC's own failure, told apart from the network's.
     private sealed class ImageReadException(IOException failure) : Exception(failure.Message, failure)

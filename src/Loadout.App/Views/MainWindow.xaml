@@ -1,9 +1,10 @@
-<local:LoadoutWindow x:Class="Loadout.App.MainWindow"
+﻿<local:LoadoutWindow x:Class="Loadout.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:Loadout.App"
         xmlns:c="clr-namespace:Loadout.App.Controls"
         xmlns:core="clr-namespace:Loadout.Core;assembly=Loadout.Core"
+        xmlns:apps="clr-namespace:Loadout.Apps;assembly=Loadout.Core"
         Title="{x:Static core:ProductInfo.Name}"
         ResizeMode="CanResize"
         WindowStartupLocation="CenterScreen"
@@ -13,12 +14,134 @@
         MinWidth="960">
     <!-- Back up discs on the taskbar button: progress while copying, yellow when it needs the user, red when it stopped. -->
     <Window.TaskbarItemInfo>
-        <TaskbarItemInfo ProgressState="{Binding Backup.TaskbarState}" ProgressValue="{Binding Backup.TaskbarProgress}" />
+        <TaskbarItemInfo ProgressState="{Binding TaskbarState}" ProgressValue="{Binding TaskbarProgress}" />
     </Window.TaskbarItemInfo>
     <Window.Resources>
-        <BooleanToVisibilityConverter x:Key="VisibleWhenTrue" />
-        <c:CollapsedWhenTrueConverter x:Key="CollapsedWhenTrue" />
         <local:ArtworkPreviewConverter x:Key="ArtworkPreviewConverter" />
+        <!-- The target picker (MainViewModel.Target) under a page's title; the ContentControl's Tag is its caption. -->
+        <DataTemplate x:Key="TargetBar" DataType="{x:Type local:TargetPicker}">
+            <StackPanel Margin="0,12,0,0">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock VerticalAlignment="Center"
+                               Margin="0,0,12,0"
+                               Style="{StaticResource Text.Label}"
+                               Foreground="{DynamicResource AppLabel}"
+                               Text="{Binding Tag, RelativeSource={RelativeSource AncestorType=ContentControl}}" />
+                    <ComboBox Width="440"
+                              AutomationProperties.Name="{Binding Tag, RelativeSource={RelativeSource AncestorType=ContentControl}}"
+                              ToolTip="The PS2 over the network, or a USB stick or SD card plugged into this PC. Internal disks are never listed."
+                              ItemsSource="{Binding Choices}"
+                              SelectedItem="{Binding Selected}">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Margin="0,2">
+                                    <TextBlock Style="{StaticResource Text.Body}" Text="{Binding Label}" />
+                                    <TextBlock Style="{StaticResource Text.Detail}" Foreground="{DynamicResource AppMuted}" Text="{Binding Detail}" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <!-- A set-up drive: what the PS2 reads it through and the loader can be changed here, as in Settings. -->
+                    <Button Margin="12,0,0,0"
+                            VerticalAlignment="Center"
+                            Style="{StaticResource LinkButton}"
+                            Content="Change…"
+                            AutomationProperties.Name="Change how the PS2 reads this drive"
+                            ToolTip="What the PS2 reads this drive through, and what starts its games. Settings lists every drive."
+                            Command="{Binding ChangeSetupCommand}"
+                            Visibility="{Binding CanChangeSetup, Converter={StaticResource VisibleWhenTrue}}" />
+                    <!-- Any picked drive: erase it and partition and format it as the PS2's loaders read it. -->
+                    <Button Margin="12,0,0,0"
+                            VerticalAlignment="Center"
+                            Style="{StaticResource LinkButton}"
+                            Content="Prepare for PS2…"
+                            AutomationProperties.Name="Prepare this drive for the PS2"
+                            ToolTip="Erases the drive and gives it one partition, formatted exFAT or FAT32, as OPL and NHDDL read it. Windows asks for permission first."
+                            Command="{Binding Prepare.PrepareCommand}"
+                            Visibility="{Binding Prepare.CanPrepare, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}" />
+                    <!-- Any picked drive: Windows' Eject, off while Loadout writes to it. -->
+                    <Button Margin="12,0,0,0"
+                            VerticalAlignment="Center"
+                            Style="{StaticResource LinkButton}"
+                            Content="Eject"
+                            AutomationProperties.Name="Eject this drive"
+                            ToolTip="{Binding Eject.Tip}"
+                            ToolTipService.ShowOnDisabled="True"
+                            Command="{Binding Eject.EjectCommand}"
+                            Visibility="{Binding Eject.IsOffered, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}" />
+                </StackPanel>
+                <!-- Prepare for PS2's steps while it runs, then how it ended. -->
+                <TextBlock Margin="0,8,0,0"
+                           TextWrapping="Wrap"
+                           DataContext="{Binding Prepare}"
+                           Text="{Binding Text}"
+                           Visibility="{Binding HasText, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Body}">
+                            <Setter Property="Foreground" Value="{DynamicResource AppText}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding TextWarns}" Value="True">
+                                    <Setter Property="Foreground" Value="{DynamicResource AppWarn}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <!-- The eject going on, or how it ended: ejected (until another drive is picked or it comes back), or refused. -->
+                <TextBlock Margin="0,8,0,0"
+                           TextWrapping="Wrap"
+                           DataContext="{Binding Eject}"
+                           Text="{Binding Text}"
+                           Visibility="{Binding HasText, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Body}">
+                            <Setter Property="Foreground" Value="{DynamicResource AppText}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding TextWarns}" Value="True">
+                                    <Setter Property="Foreground" Value="{DynamicResource AppWarn}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <!-- A drive set up for NHDDL without Neutrino, or with older ones: the offer, or the download going on. -->
+                <StackPanel Margin="0,8,0,0"
+                            Orientation="Horizontal"
+                            DataContext="{Binding Nhddl}"
+                            Visibility="{Binding HasText, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}">
+                    <TextBlock VerticalAlignment="Center"
+                               Style="{StaticResource Text.Body}"
+                               Text="{Binding Text}" />
+                    <Button Margin="12,0,0,0"
+                            VerticalAlignment="Center"
+                            Style="{StaticResource LinkButton}"
+                            Content="{Binding ActionLabel}"
+                            AutomationProperties.Name="{Binding ActionLabel}"
+                            ToolTip="Downloads the latest NHDDL, and the Neutrino it comes with, from their GitHub releases, checks them against the SHA-256s GitHub gives, and copies them onto the drive."
+                            Command="{Binding GetCommand}"
+                            IsEnabled="{Binding CanAct}" />
+                </StackPanel>
+                <DockPanel Margin="0,4,0,0"
+                           Visibility="{Binding Nhddl.HasNote, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}">
+                    <!-- After NHDDL and Neutrino were copied: Eject, as in the Done lines. -->
+                    <Button DockPanel.Dock="Right"
+                            Margin="12,0,0,0"
+                            VerticalAlignment="Center"
+                            Style="{StaticResource LinkButton}"
+                            Content="{Binding Nhddl.EjectLabel}"
+                            AutomationProperties.Name="{Binding Nhddl.EjectLabel}"
+                            ToolTip="{Binding Eject.Tip}"
+                            ToolTipService.ShowOnDisabled="True"
+                            Command="{Binding Eject.EjectCommand}"
+                            Visibility="{Binding Nhddl.OffersEject, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}" />
+                    <TextBlock Style="{StaticResource Text.Detail}"
+                               Foreground="{DynamicResource AppMuted}"
+                               TextWrapping="Wrap"
+                               VerticalAlignment="Center"
+                               Text="{Binding Nhddl.Note}" />
+                </DockPanel>
+            </StackPanel>
+        </DataTemplate>
         <!-- The page header's summary sits on the title's baseline. -->
         <Style x:Key="PageSummary" TargetType="TextBlock" BasedOn="{StaticResource Text.Label}">
             <Setter Property="Foreground" Value="{DynamicResource AppLabel}" />
@@ -33,58 +156,10 @@
             <Setter Property="Height" Value="32" />
             <Setter Property="LastChildFill" Value="False" />
         </Style>
-        <Style x:Key="EmptyHeadline" TargetType="TextBlock" BasedOn="{StaticResource Text.Headline}">
-            <Setter Property="Foreground" Value="{DynamicResource AppText}" />
-            <Setter Property="HorizontalAlignment" Value="Center" />
-            <Setter Property="TextAlignment" Value="Center" />
-            <Setter Property="TextWrapping" Value="Wrap" />
-        </Style>
-        <Style x:Key="EmptyDetail" TargetType="TextBlock" BasedOn="{StaticResource Text.Detail}">
-            <Setter Property="Foreground" Value="{DynamicResource AppMuted}" />
-            <Setter Property="HorizontalAlignment" Value="Center" />
-            <Setter Property="TextAlignment" Value="Center" />
-            <Setter Property="TextWrapping" Value="Wrap" />
-            <Setter Property="Margin" Value="0,4,0,16" />
-        </Style>
-        <Style x:Key="FieldLabel" TargetType="TextBlock" BasedOn="{StaticResource Text.Body}">
-            <Setter Property="Foreground" Value="{DynamicResource AppMuted}" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-        </Style>
-        <c:EnumMatchConverter x:Key="EnumMatch" />
-        <!-- Settings: a section heading with its divider and the quiet "Saved" or the error at the right;
-             44 px rows with a 180 px label column; help and notes under the control, in the control column. -->
-        <DataTemplate x:Key="SettingsHeading" DataType="{x:Type local:SettingsSection}">
-            <Border Margin="0,16,0,0" Padding="0,0,0,6" BorderBrush="{DynamicResource AppDivider}" BorderThickness="0,0,0,1">
-                <DockPanel>
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Bottom">
-                        <StackPanel Orientation="Horizontal" Visibility="{Binding Saved, Converter={StaticResource VisibleWhenTrue}}">
-                            <Path Width="12" Height="12" VerticalAlignment="Center" Stretch="Uniform"
-                                  Stroke="{DynamicResource AppOk}" StrokeThickness="2" Data="M1,6 L4.5,9.5 L11,2.5" />
-                            <TextBlock Margin="4,0,0,0" Style="{StaticResource Text.Detail}" Foreground="{DynamicResource AppOk}" Text="Saved" />
-                        </StackPanel>
-                        <TextBlock Style="{StaticResource Text.Detail}"
-                                   Foreground="{DynamicResource AppError}"
-                                   Text="{Binding Error}"
-                                   Visibility="{Binding HasError, Converter={StaticResource VisibleWhenTrue}}" />
-                    </StackPanel>
-                    <TextBlock Style="{StaticResource Text.Label}"
-                               Foreground="{DynamicResource AppLabel}"
-                               Text="{Binding Title, Converter={StaticResource UpperCase}}"
-                               AutomationProperties.Name="{Binding Title}"
-                               AutomationProperties.HeadingLevel="Level2" />
-                </DockPanel>
-            </Border>
-        </DataTemplate>
-        <Style x:Key="SettingsRow" TargetType="Grid">
-            <Setter Property="MinHeight" Value="44" />
-        </Style>
+        <!-- The empty states' headline and detail, and Settings' heading, rows, labels and notes are in Themes/Controls.xaml,
+             which PS2 Setup's tabs share. -->
         <Style x:Key="BayPickerItem" TargetType="ListBoxItem" BasedOn="{StaticResource ChoiceItemStyle}">
             <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}" />
-        </Style>
-        <Style x:Key="SettingsNote" TargetType="TextBlock" BasedOn="{StaticResource Text.Detail}">
-            <Setter Property="Margin" Value="180,-4,0,8" />
-            <Setter Property="Foreground" Value="{DynamicResource AppMuted}" />
-            <Setter Property="TextWrapping" Value="Wrap" />
         </Style>
         <!-- The details panel's help line: AppMuted, or AppError when it says what went wrong. -->
         <Style x:Key="DetailsHelp" TargetType="TextBlock" BasedOn="{StaticResource Text.Detail}">
@@ -110,6 +185,11 @@
                     <TextBlock Style="{StaticResource Text.PageTitle}" Text="INSTALLED GAMES" AutomationProperties.Name="Installed Games" />
                     <TextBlock Style="{StaticResource PageSummary}" Text="{Binding Summary}" />
                 </Grid>
+                <ContentControl DockPanel.Dock="Top"
+                                Focusable="False"
+                                Tag="GAMES ON"
+                                Content="{Binding DataContext.Target, RelativeSource={RelativeSource AncestorType=Window}}"
+                                ContentTemplate="{StaticResource TargetBar}" />
                 <DockPanel DockPanel.Dock="Top" Style="{StaticResource CommandBar}">
                     <Button DockPanel.Dock="Right"
                             Style="{StaticResource PrimaryButton}"
@@ -132,11 +212,6 @@
                             ToolTip="Gives each selected game without a memory card, or with a missing one, a new card in OPL's VMC folder, set in slot 1 of its OPL settings. Cards already on the PS2 are kept, with their saves."
                             IsEnabled="{Binding CanGiveCards}"
                             Command="{Binding GiveCardsCommand}" />
-                    <Button Margin="16,0,0,0"
-                            Content="Put Loadout Bay on the hard disk…"
-                            ToolTip="Copies this Loadout's Loadout Bay into APPS/Loadout-Bay, so OPL's Apps menu starts it without the USB drive."
-                            IsEnabled="{Binding CanConnect}"
-                            Command="{Binding PutBayOnDiskCommand}" />
                 </DockPanel>
                 <c:StatusPanel DockPanel.Dock="Top" Margin="0,12,0,0" Status="{Binding Status}" />
                 <!-- 176 px whatever it shows, so the table above never moves. -->
@@ -175,7 +250,7 @@
                                         IsEnabled="{Binding CanSave}"
                                         Command="{Binding SaveEditCommand}" />
                                 <Button DockPanel.Dock="Right"
-                                        Content="Re_vert"
+                                        Content="_Undo changes"
                                         ToolTip="Puts back the values read from the PS2."
                                         IsEnabled="{Binding IsDirty}"
                                         Command="{Binding RevertCommand}" />
@@ -309,17 +384,256 @@
                 </Grid>
             </DockPanel>
         </DataTemplate>
+        <!-- Installed Games while the target picker names a drive: its games, read on this PC. -->
+        <DataTemplate DataType="{x:Type local:DriveGamesViewModel}">
+            <DockPanel>
+                <Grid DockPanel.Dock="Top">
+                    <TextBlock Style="{StaticResource Text.PageTitle}" Text="INSTALLED GAMES" AutomationProperties.Name="Installed Games" />
+                    <TextBlock Style="{StaticResource PageSummary}" Text="{Binding Summary}" />
+                </Grid>
+                <ContentControl DockPanel.Dock="Top"
+                                Focusable="False"
+                                Tag="GAMES ON"
+                                Content="{Binding DataContext.Target, RelativeSource={RelativeSource AncestorType=Window}}"
+                                ContentTemplate="{StaticResource TargetBar}" />
+                <DockPanel DockPanel.Dock="Top" Style="{StaticResource CommandBar}">
+                    <Button DockPanel.Dock="Right"
+                            Style="{StaticResource PrimaryButton}"
+                            Content="_Read drive"
+                            ToolTip="Reads the games in the drive's DVD and CD folders again (F5)."
+                            Command="{Binding ReadCommand}" />
+                    <Button Content="_Remove…"
+                            ToolTip="Deletes the selected games from the drive for good, with their artwork and OPL and NHDDL settings. Memory cards stay."
+                            IsEnabled="{Binding CanRemove}"
+                            Command="{Binding RemoveCommand}" />
+                    <Button Margin="8,0,0,0"
+                            Content="_Give memory cards…"
+                            ToolTip="Gives each selected game without a memory card a new card in the drive's VMC folder, named in its OPL and NHDDL settings. Cards already on the drive are kept, with their saves."
+                            IsEnabled="{Binding CanGiveCards}"
+                            Command="{Binding GiveCardsCommand}" />
+                </DockPanel>
+                <c:StatusPanel DockPanel.Dock="Top" Margin="0,12,0,0" Status="{Binding Status}" />
+                <!-- 176 px whatever it shows, as for the PS2: the title and OPL's modes of one game. -->
+                <Border DockPanel.Dock="Bottom"
+                        Height="176"
+                        Margin="0,12,0,0"
+                        Padding="16,14"
+                        Background="{DynamicResource AppSurface}"
+                        BorderBrush="{DynamicResource AppBorder}"
+                        BorderThickness="1"
+                        Visibility="{Binding HasGames, Converter={StaticResource VisibleWhenTrue}}">
+                    <Grid>
+                        <DockPanel Visibility="{Binding CanEdit, Converter={StaticResource VisibleWhenTrue}}">
+                            <StackPanel DockPanel.Dock="Top" Height="20" Orientation="Horizontal">
+                                <TextBlock VerticalAlignment="Center"
+                                           Style="{StaticResource Text.Label}"
+                                           Foreground="{DynamicResource AppLabel}"
+                                           Text="GAME DETAILS"
+                                           AutomationProperties.Name="Game details"
+                                           AutomationProperties.HeadingLevel="Level2" />
+                                <c:InfoTip Margin="8,0,0,0"
+                                           AutomationProperties.Name="More about game details"
+                                           ToolTip="On a drive, the title is the game's file name, as its loader lists it: disc ID and title for OPL, the title alone for NHDDL, and up to 32 letters in ul.cfg for a split game. The modes are OPL's, saved in its settings file in the CFG folder, as OPL's own game settings save them. Save changes writes only what you changed." />
+                                <TextBlock Margin="12,0,0,0"
+                                           VerticalAlignment="Center"
+                                           Style="{StaticResource Text.Detail}"
+                                           Foreground="{DynamicResource AppMuted}"
+                                           Typography.NumeralAlignment="Tabular"
+                                           Text="{Binding SelectedGame.RelativePath}" />
+                            </StackPanel>
+                            <DockPanel DockPanel.Dock="Bottom" Height="36">
+                                <Button DockPanel.Dock="Right"
+                                        Margin="8,0,0,0"
+                                        Style="{StaticResource PrimaryButton}"
+                                        Content="_Save changes"
+                                        IsEnabled="{Binding CanSave}"
+                                        Command="{Binding SaveEditCommand}" />
+                                <Button DockPanel.Dock="Right"
+                                        Content="_Undo changes"
+                                        ToolTip="Puts back the title and modes read from the drive."
+                                        IsEnabled="{Binding IsDirty}"
+                                        Command="{Binding RevertCommand}" />
+                                <TextBlock Margin="0,0,12,0" Style="{StaticResource DetailsHelp}" Text="{Binding DetailsHelp}" />
+                            </DockPanel>
+                            <Grid Margin="0,6,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="88" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="24" />
+                                    <ColumnDefinition Width="88" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Style="{StaticResource FieldLabel}" Text="Title" />
+                                <Grid Grid.Column="1">
+                                    <TextBox x:Name="TitleBox"
+                                             MaxLength="{Binding TitleMaxLength}"
+                                             VerticalAlignment="Center"
+                                             AutomationProperties.Name="Title"
+                                             Text="{Binding EditorTitle, UpdateSourceTrigger=PropertyChanged}" />
+                                    <TextBlock Margin="9,0,0,0"
+                                               VerticalAlignment="Center"
+                                               IsHitTestVisible="False"
+                                               Style="{StaticResource Text.Detail}"
+                                               Foreground="{DynamicResource AppDisabled}"
+                                               Text="Title can't be empty"
+                                               Visibility="{Binding TitleIsBlank, Converter={StaticResource VisibleWhenTrue}}" />
+                                </Grid>
+                                <TextBlock Grid.Column="3" Style="{StaticResource FieldLabel}" Text="Modes" />
+                                <ItemsControl Grid.Column="4"
+                                              VerticalAlignment="Center"
+                                              Focusable="False"
+                                              IsEnabled="{Binding CanEditModes}"
+                                              ToolTip="OPL's compatibility modes. NHDDL keeps its own settings, so a drive set up for NHDDL alone has none."
+                                              ToolTipService.ShowOnDisabled="True"
+                                              AutomationProperties.Name="Modes"
+                                              ItemsSource="{Binding CompatibilityModes}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <WrapPanel />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <CheckBox Margin="0,0,12,0"
+                                                      Content="{Binding Label}"
+                                                      ToolTip="{Binding Name}"
+                                                      AutomationProperties.Name="{Binding Name}"
+                                                      IsChecked="{Binding IsSet}" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </Grid>
+                        </DockPanel>
+                        <TextBlock HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap"
+                                   Style="{StaticResource Text.Detail}"
+                                   Foreground="{DynamicResource AppMuted}"
+                                   Text="{Binding EditorHint}"
+                                   Visibility="{Binding CanEdit, Converter={StaticResource CollapsedWhenTrue}}" />
+                    </Grid>
+                </Border>
+                <Grid Margin="0,12,0,0">
+                    <ListView AutomationProperties.Name="Installed games"
+                              c:TableColumns.Key="drive"
+                              c:TableColumns.Fill="title"
+                              ItemsSource="{Binding Games}"
+                              SelectedItem="{Binding SelectedGame}"
+                              SelectionMode="Extended"
+                              SelectionChanged="DriveList_OnSelectionChanged"
+                              Loaded="DriveList_Loaded"
+                              Visibility="{Binding HasGames, Converter={StaticResource VisibleWhenTrue}}">
+                        <ListView.InputBindings>
+                            <KeyBinding Key="Delete" Command="{Binding RemoveCommand}" />
+                        </ListView.InputBindings>
+                        <ListView.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="_Give memory cards…"
+                                          IsEnabled="{Binding CanGiveCards}"
+                                          Command="{Binding GiveCardsCommand}" />
+                                <Separator />
+                                <MenuItem Header="_Remove…"
+                                          InputGestureText="Del"
+                                          IsEnabled="{Binding CanRemove}"
+                                          Command="{Binding RemoveCommand}" />
+                                <Separator />
+                                <MenuItem Header="Select _all"
+                                          InputGestureText="Ctrl+A"
+                                          Command="{x:Static c:TableColumns.SelectAllRows}"
+                                          CommandParameter="{Binding RelativeSource={RelativeSource Self}}" />
+                            </ContextMenu>
+                        </ListView.ContextMenu>
+                        <ListView.View>
+                            <GridView>
+                                <GridViewColumn Header="Art" Width="56" c:TableColumns.Id="art" c:TableColumns.Fixed="True">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <Image AutomationProperties.Name="{Binding Title, StringFormat='Cover of {0}'}"
+                                                   Width="36"
+                                                   Height="48"
+                                                   Margin="0,4,0,3"
+                                                   HorizontalAlignment="Left"
+                                                   Stretch="Uniform"
+                                                   Source="{Binding ArtPath, Converter={StaticResource ArtworkPreviewConverter}, TargetNullValue={x:Null}}" />
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                                <GridViewColumn Header="Disc ID"
+                                                DisplayMemberBinding="{Binding DiscId}"
+                                                c:TableColumns.Id="discId"
+                                                c:TableColumns.MinWidth="72"
+                                                c:TableColumns.MaxAutoWidth="140" />
+                                <GridViewColumn Header="Title"
+                                                local:GameColumnSort.SortPath="Title"
+                                                c:TableColumns.Id="title"
+                                                c:TableColumns.MinWidth="160"
+                                                c:TableColumns.MaxAutoWidth="520"
+                                                c:TableColumns.MeasurePath="Title">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Style="{StaticResource Text.Cell}" TextTrimming="CharacterEllipsis" Text="{Binding Title, Mode=OneWay}" />
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                                <GridViewColumn Header="Type"
+                                                DisplayMemberBinding="{Binding DiscTypeLabel}"
+                                                c:TableColumns.Id="type"
+                                                c:TableColumns.MinWidth="48"
+                                                c:TableColumns.MaxAutoWidth="80" />
+                                <GridViewColumn Header="Size"
+                                                local:GameColumnSort.SortPath="Bytes"
+                                                c:TableColumns.Id="size"
+                                                c:TableColumns.MinWidth="72"
+                                                c:TableColumns.MaxAutoWidth="126"
+                                                c:TableColumns.MeasurePath="SizeLabel"
+                                                c:TableColumns.TrailingGap="16">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Margin="0,0,16,0" HorizontalAlignment="Right" Style="{StaticResource Text.Cell}" Text="{Binding SizeLabel, Mode=OneWay}" />
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                                <GridViewColumn Header="File"
+                                                DisplayMemberBinding="{Binding RelativePath}"
+                                                c:TableColumns.Id="file"
+                                                c:TableColumns.MinWidth="100"
+                                                c:TableColumns.MaxAutoWidth="420" />
+                            </GridView>
+                        </ListView.View>
+                    </ListView>
+                    <c:ChamferBorder Style="{StaticResource EmptyState}" Visibility="{Binding HasGames, Converter={StaticResource CollapsedWhenTrue}}">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="440">
+                            <TextBlock Style="{StaticResource EmptyHeadline}" Text="{Binding EmptyHeadline}" />
+                            <TextBlock Style="{StaticResource EmptyDetail}" Text="{Binding EmptyDetail}" />
+                        </StackPanel>
+                    </c:ChamferBorder>
+                </Grid>
+            </DockPanel>
+        </DataTemplate>
         <DataTemplate DataType="{x:Type local:InstallViewModel}">
             <DockPanel>
                 <Grid DockPanel.Dock="Top">
                     <TextBlock Style="{StaticResource Text.PageTitle}" Text="INSTALL" AutomationProperties.Name="Install" />
                     <TextBlock Style="{StaticResource PageSummary}" Text="{Binding Summary}" />
                 </Grid>
+                <ContentControl DockPanel.Dock="Top"
+                                Focusable="False"
+                                Tag="INSTALL TO"
+                                Content="{Binding DataContext.Target, RelativeSource={RelativeSource AncestorType=Window}}"
+                                ContentTemplate="{StaticResource TargetBar}" />
+                <TextBlock DockPanel.Dock="Top"
+                           Margin="0,8,0,0"
+                           TextWrapping="Wrap"
+                           Style="{StaticResource Text.Detail}"
+                           Foreground="{DynamicResource AppWarn}"
+                           Text="{Binding TargetNote}"
+                           Visibility="{Binding HasTargetNote, Converter={StaticResource VisibleWhenTrue}}" />
                 <DockPanel DockPanel.Dock="Top" Style="{StaticResource CommandBar}">
                     <Button DockPanel.Dock="Right"
                             Style="{StaticResource PrimaryButton}"
-                            Content="_Install on PS2"
-                            ToolTip="Installs every Ready game in the queue through Loadout Bay at the address in Settings."
+                            Content="{Binding InstallLabel}"
+                            ToolTip="Installs every Ready game in the queue to the target above: the PS2 through Loadout Bay, or the drive, in the layout its loader reads."
                             IsEnabled="{Binding CanInstall}"
                             Command="{Binding InstallCommand}" />
                     <Button DockPanel.Dock="Right"
@@ -364,7 +678,7 @@
                 </StackPanel>
                 <StackPanel DockPanel.Dock="Top" Height="32" Orientation="Horizontal">
                     <CheckBox VerticalAlignment="Center"
-                              Content="Give each game a memory card in OPL"
+                              Content="{Binding CardsLabel}"
                               IsChecked="{Binding Ticks.CreateMemoryCards}" />
                     <ComboBox Margin="12,0,0,0"
                               Width="80"
@@ -376,7 +690,7 @@
                               IsEnabled="{Binding Ticks.CreateMemoryCards}" />
                     <c:InfoTip Margin="8,0,0,0"
                                AutomationProperties.Name="More about memory cards"
-                               ToolTip="Each game installed gets a virtual memory card in OPL's VMC folder, named as OPL names it, and set in slot 1 of its OPL settings. 8 MB is the size of Sony's cards and holds any game's saves; larger cards only help games that share one, and some games accept only 8 MB. A card that is already on the PS2 is kept with its saves unless you choose to replace it." />
+                               ToolTip="{Binding CardsTip}" />
                 </StackPanel>
                 <StackPanel DockPanel.Dock="Top" Height="32" Orientation="Horizontal">
                     <CheckBox VerticalAlignment="Center"
@@ -386,7 +700,31 @@
                                AutomationProperties.Name="More about checking games"
                                ToolTip="Loadout Bay reads the whole game back from the PS2's disk and compares every MiB with the image before the game counts as installed, and removes a copy that differs. This adds the time it takes to read the game back. While it runs, Skip the check keeps the game without the rest of it." />
                 </StackPanel>
-                <c:StatusPanel DockPanel.Dock="Top" Margin="0,12,0,0" Status="{Binding Status}" />
+                <Grid DockPanel.Dock="Top" Margin="0,12,0,0">
+                    <c:StatusPanel Status="{Binding Status}">
+                        <c:StatusPanel.Style>
+                            <Style TargetType="c:StatusPanel" BasedOn="{StaticResource {x:Type c:StatusPanel}}">
+                                <Style.Triggers>
+                                    <!-- The text stops short of the Eject link laid over the panel. -->
+                                    <DataTrigger Binding="{Binding Status.OffersEject}" Value="True">
+                                        <Setter Property="EndSpace" Value="100" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </c:StatusPanel.Style>
+                    </c:StatusPanel>
+                    <!-- After Loadout wrote to a drive: Windows' Eject for it, off while it writes there again. -->
+                    <Button Margin="0,0,24,0"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Center"
+                            Style="{StaticResource LinkButton}"
+                            Content="{Binding Status.EjectLabel}"
+                            AutomationProperties.Name="{Binding Status.EjectLabel}"
+                            ToolTip="{Binding DataContext.Target.Eject.Tip, RelativeSource={RelativeSource AncestorType=Window}}"
+                            ToolTipService.ShowOnDisabled="True"
+                            Command="{Binding DataContext.Target.Eject.EjectCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                            Visibility="{Binding Status.OffersEject, Converter={StaticResource VisibleWhenTrue}}" />
+                </Grid>
                 <Grid Margin="0,12,0,0">
                     <ListView AutomationProperties.Name="Install queue"
                               c:TableColumns.Key="queue"
@@ -595,11 +933,11 @@
                                VerticalAlignment="Center"
                                AutomationProperties.Name="More about keep going"
                                ToolTip="For a collection: when a disc is backed up, Loadout opens the drive, and the next PS2 disc you put in is backed up by itself. A disc that is backed up already is left alone." />
-                    <CheckBox Margin="24,0,0,0" VerticalAlignment="Center" Content="Also _install on PS2" IsChecked="{Binding AlsoInstall}" />
+                    <CheckBox Margin="24,0,0,0" VerticalAlignment="Center" Content="{Binding AlsoInstallLabel}" IsChecked="{Binding AlsoInstall}" />
                     <c:InfoTip Margin="8,0,0,0"
                                VerticalAlignment="Center"
-                               AutomationProperties.Name="More about also install on PS2"
-                               ToolTip="Installs each disc on the PS2 as it is copied, with the ticks under Installs from this page: artwork, memory cards and the install check. If the copy meets a weak area, that install is cancelled, Loadout Bay removes what it had, and the finished copy is installed instead." />
+                               AutomationProperties.Name="More about also install"
+                               ToolTip="{Binding AlsoInstallTip}" />
                 </DockPanel>
                 <!-- How this page keeps its copies. -->
                 <StackPanel DockPanel.Dock="Top" Margin="0,8,0,0">
@@ -651,7 +989,7 @@
                         <c:InfoTip Margin="8,0,0,0"
                                    VerticalAlignment="Center"
                                    AutomationProperties.Name="More about installs from this page"
-                                   ToolTip="Also install on PS2 and Install on PS2 use these ticks, which are kept apart from the Install page's. Artwork and memory cards work as on the Install page. The check reads each game back from the PS2 and compares it before it counts as installed; Skip the check keeps a game without the rest of it." />
+                                   ToolTip="Also install and Install use these ticks, which are kept apart from the Install page's. Artwork and memory cards work as on the Install page. The check reads each game back from the PS2, or from the drive the target picker names, and compares it before it counts as installed; Skip the check keeps a game without the rest of it." />
                     </WrapPanel>
                 </StackPanel>
                 <Grid DockPanel.Dock="Top" Margin="0,12,0,0">
@@ -722,12 +1060,24 @@
                                        Text="{Binding StatusLine}"
                                        TextTrimming="CharacterEllipsis"
                                        Visibility="{Binding HasMap, Converter={StaticResource VisibleWhenTrue}}" />
-                            <TextBlock Margin="0,4,0,0"
-                                       Style="{StaticResource Text.Body}"
-                                       Foreground="{DynamicResource AppText}"
-                                       Text="{Binding InstallLine}"
-                                       TextWrapping="Wrap"
-                                       Visibility="{Binding HasInstallLine, Converter={StaticResource VisibleWhenTrue}}" />
+                            <DockPanel Margin="0,4,0,0"
+                                       Visibility="{Binding HasInstallLine, Converter={StaticResource VisibleWhenTrue}}">
+                                <!-- After a disc went to the picked drive: Windows' Eject for it. -->
+                                <Button DockPanel.Dock="Right"
+                                        Margin="12,0,0,0"
+                                        VerticalAlignment="Top"
+                                        Style="{StaticResource LinkButton}"
+                                        Content="{Binding InstallEjectLabel}"
+                                        AutomationProperties.Name="{Binding InstallEjectLabel}"
+                                        ToolTip="{Binding DataContext.Target.Eject.Tip, RelativeSource={RelativeSource AncestorType=Window}}"
+                                        ToolTipService.ShowOnDisabled="True"
+                                        Command="{Binding DataContext.Target.Eject.EjectCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                        Visibility="{Binding OffersInstallEject, Converter={StaticResource VisibleWhenTrue}}" />
+                                <TextBlock Style="{StaticResource Text.Body}"
+                                           Foreground="{DynamicResource AppText}"
+                                           Text="{Binding InstallLine}"
+                                           TextWrapping="Wrap" />
+                            </DockPanel>
                             <ItemsControl Margin="0,8,0,0"
                                           ItemsSource="{Binding Legend}"
                                           Focusable="False"
@@ -785,18 +1135,18 @@
                             IsEnabled="{Binding CanConvertToImage}"
                             Command="{Binding ConvertToImageCommand}" />
                     <Button Margin="8,0,0,0"
-                            Content="I_nstall on PS2"
-                            ToolTip="Installs the selected copies on the PS2, one after another, with this page's install options: artwork, memory cards and the install check."
+                            Content="{Binding InstallLabel}"
+                            ToolTip="{Binding InstallTip}"
                             IsEnabled="{Binding CanInstallBackup}"
                             Command="{Binding InstallBackupCommand}" />
                     <Button Margin="8,0,0,0"
                             Content="Cancel ins_tall"
-                            ToolTip="Cancels the installs on the PS2 that this page started. Loadout Bay removes what it had of them, during the check too."
+                            ToolTip="{Binding CancelInstallTip}"
                             Command="{Binding CancelInstallCommand}"
                             Visibility="{Binding IsInstallingOnPs2, Converter={StaticResource VisibleWhenTrue}}" />
                     <Button Margin="8,0,0,0"
                             Content="Skip the c_heck"
-                            ToolTip="Stops reading the game back and keeps it on the PS2, installed but not checked. Cancel install removes it instead."
+                            ToolTip="{Binding SkipCheckTip}"
                             Command="{Binding SkipCheckCommand}"
                             Visibility="{Binding CanSkipCheck, Converter={StaticResource VisibleWhenTrue}}" />
                 </DockPanel>
@@ -837,7 +1187,7 @@
                                           IsEnabled="{Binding CanConvertToImage}"
                                           Command="{Binding ConvertToImageCommand}" />
                                 <Separator />
-                                <MenuItem Header="I_nstall on PS2"
+                                <MenuItem Header="{Binding InstallLabel}"
                                           IsEnabled="{Binding CanInstallBackup}"
                                           Command="{Binding InstallBackupCommand}" />
                                 <Separator />
@@ -920,7 +1270,7 @@
                                         </DataTemplate>
                                     </GridViewColumn.CellTemplate>
                                 </GridViewColumn>
-                                <GridViewColumn Header="On PS2"
+                                <GridViewColumn Header="{Binding OnTargetHeader}"
                                                 DisplayMemberBinding="{Binding OnPs2Label}"
                                                 c:TableColumns.Id="onPs2"
                                                 c:TableColumns.MinWidth="64"
@@ -943,11 +1293,16 @@
                     <TextBlock Style="{StaticResource Text.PageTitle}" Text="ARTWORK" AutomationProperties.Name="Artwork" />
                     <TextBlock Style="{StaticResource PageSummary}" Text="{Binding Summary}" />
                 </Grid>
+                <ContentControl DockPanel.Dock="Top"
+                                Focusable="False"
+                                Tag="GAMES ON"
+                                Content="{Binding DataContext.Target, RelativeSource={RelativeSource AncestorType=Window}}"
+                                ContentTemplate="{StaticResource TargetBar}" />
                 <DockPanel DockPanel.Dock="Top" Style="{StaticResource CommandBar}">
                     <Button DockPanel.Dock="Right"
                             Style="{StaticResource PrimaryButton}"
                             Content="{Binding SendLabel}"
-                            ToolTip="Writes the cached artwork the PS2 doesn't have yet into OPL's ART folder, through Loadout Bay at the address in Settings: of the games picked in the list, or of every game when none is picked. Download artwork first fetches it."
+                            ToolTip="{Binding SendTip}"
                             IsEnabled="{Binding IsIdle}"
                             Command="{Binding SendCommand}" />
                     <Button DockPanel.Dock="Right"
@@ -961,14 +1316,38 @@
                             Command="{Binding DownloadCommand}" />
                     <CheckBox Margin="16,0,0,0"
                               VerticalAlignment="Center"
-                              Content="Replace artwork already on the PS2"
+                              Content="{Binding ReplaceLabel}"
                               IsEnabled="{Binding IsIdle}"
                               IsChecked="{Binding ReplaceExisting}" />
                     <c:InfoTip Margin="8,0,0,0"
                                AutomationProperties.Name="More about replacing artwork"
-                               ToolTip="A file the PS2 already has is replaced only when this is ticked. Each new file is whole on the PS2 before the old one goes." />
+                               ToolTip="A file the PS2 or the drive already has is replaced only when this is ticked. Each new file is whole there before the old one goes." />
                 </DockPanel>
-                <c:StatusPanel DockPanel.Dock="Top" Margin="0,12,0,0" Status="{Binding Status}" />
+                <Grid DockPanel.Dock="Top" Margin="0,12,0,0">
+                    <c:StatusPanel Status="{Binding Status}">
+                        <c:StatusPanel.Style>
+                            <Style TargetType="c:StatusPanel" BasedOn="{StaticResource {x:Type c:StatusPanel}}">
+                                <Style.Triggers>
+                                    <!-- The text stops short of the Eject link laid over the panel. -->
+                                    <DataTrigger Binding="{Binding Status.OffersEject}" Value="True">
+                                        <Setter Property="EndSpace" Value="100" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </c:StatusPanel.Style>
+                    </c:StatusPanel>
+                    <!-- After Loadout wrote to a drive: Windows' Eject for it, off while it writes there again. -->
+                    <Button Margin="0,0,24,0"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Center"
+                            Style="{StaticResource LinkButton}"
+                            Content="{Binding Status.EjectLabel}"
+                            AutomationProperties.Name="{Binding Status.EjectLabel}"
+                            ToolTip="{Binding DataContext.Target.Eject.Tip, RelativeSource={RelativeSource AncestorType=Window}}"
+                            ToolTipService.ShowOnDisabled="True"
+                            Command="{Binding DataContext.Target.Eject.EjectCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                            Visibility="{Binding Status.OffersEject, Converter={StaticResource VisibleWhenTrue}}" />
+                </Grid>
                 <Grid Margin="0,12,0,0">
                     <ListView AutomationProperties.Name="Games and their artwork"
                               c:TableColumns.Key="artwork"
@@ -1031,12 +1410,648 @@
                     </ListView>
                     <c:ChamferBorder Style="{StaticResource EmptyState}" Visibility="{Binding HasGames, Converter={StaticResource CollapsedWhenTrue}}">
                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="440">
-                            <TextBlock Style="{StaticResource EmptyHeadline}" Text="No installed games yet" />
-                            <TextBlock Style="{StaticResource EmptyDetail}" Text="Artwork is fetched for the games on the PS2. Connect on Installed Games to read their list." />
+                            <TextBlock Style="{StaticResource EmptyHeadline}" Text="{Binding EmptyHeadline}" />
+                            <TextBlock Style="{StaticResource EmptyDetail}" Text="{Binding EmptyDetail}" />
                             <Button HorizontalAlignment="Center"
                                     Style="{StaticResource PrimaryButton}"
                                     Content="Go to Installed Games"
+                                    Visibility="{Binding ForDrive, Converter={StaticResource CollapsedWhenTrue}}"
                                     Command="{Binding DataContext.ShowInstalledCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
+                            <Button HorizontalAlignment="Center"
+                                    Style="{StaticResource PrimaryButton}"
+                                    Content="Go to Install"
+                                    Visibility="{Binding ForDrive, Converter={StaticResource VisibleWhenTrue}}"
+                                    Command="{Binding DataContext.ShowInstallCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
+                        </StackPanel>
+                    </c:ChamferBorder>
+                </Grid>
+            </DockPanel>
+        </DataTemplate>
+        <!-- Apps: the apps on the PS2 (those in OPL's Apps tab and those a launcher's menu starts), Loadout Bay first, MORE APPS below them, and the selected app's
+             details at the bottom, with only the buttons that apply. -->
+        <DataTemplate DataType="{x:Type local:AppsViewModel}">
+            <DockPanel>
+                <Grid DockPanel.Dock="Top">
+                    <TextBlock Style="{StaticResource Text.PageTitle}" Text="APPS" AutomationProperties.Name="Apps" />
+                    <TextBlock Style="{StaticResource PageSummary}" Text="{Binding Summary}" />
+                </Grid>
+                <DockPanel DockPanel.Dock="Top" Style="{StaticResource CommandBar}">
+                    <!-- Amber, unless the too-old card's Update Loadout Bay is the thing to do. -->
+                    <Button DockPanel.Dock="Right"
+                            Style="{StaticResource PrimaryButton}"
+                            Content="{Binding ConnectLabel}"
+                            ToolTip="Reads the PS2's apps from Loadout Bay at the address in Settings."
+                            IsEnabled="{Binding IsIdle}"
+                            Command="{Binding RefreshCommand}"
+                            Visibility="{Binding ConnectIsPrimary, Converter={StaticResource VisibleWhenTrue}}" />
+                    <Button DockPanel.Dock="Right"
+                            Content="{Binding ConnectLabel}"
+                            ToolTip="Reads the PS2's apps from Loadout Bay at the address in Settings."
+                            IsEnabled="{Binding IsIdle}"
+                            Command="{Binding RefreshCommand}"
+                            Visibility="{Binding ConnectIsPlain, Converter={StaticResource VisibleWhenTrue}}" />
+                    <!-- Only while it can stop something: not while the apps are read again after a change. -->
+                    <Button DockPanel.Dock="Right"
+                            Margin="0,0,8,0"
+                            Content="Cancel"
+                            ToolTip="Stops the download or the send. Each file is sent whole or not at all."
+                            Command="{Binding CancelCommand}"
+                            Visibility="{Binding CanCancel, Converter={StaticResource VisibleWhenTrue}}" />
+                    <!-- Add an app ▾: its three ways in, each with its own tooltip. The button is off until the page has read
+                         the PS2, and only then has a tooltip, saying so; while it is on it has none, which would cover the
+                         menu's first item when it is opened from the keyboard. -->
+                    <Button Content="_Add an app ▾"
+                            AutomationProperties.Name="Add an app"
+                            IsEnabled="{Binding CanAdd}"
+                            ToolTip="{Binding AddTip}"
+                            ToolTipService.ShowOnDisabled="True"
+                            ToolTipService.Placement="Left"
+                            Click="MoreAppsMenu_OnClick">
+                        <Button.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="From _GitHub…" ToolTip="{x:Static apps:AddApp.FromGitHubTip}" Command="{Binding AddFromGitHubCommand}" />
+                                <MenuItem Header="From a _file…" ToolTip="{x:Static apps:AddApp.FromFileTip}" Command="{Binding AddFromFileCommand}" />
+                                <MenuItem Header="From a f_older…" ToolTip="{x:Static apps:AddApp.FromFolderTip}" Command="{Binding AddFromFolderCommand}" />
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
+                </DockPanel>
+                <c:StatusPanel DockPanel.Dock="Top" Margin="0,12,0,0" Status="{Binding Status}" />
+                <Grid Margin="0,12,0,0">
+                    <!-- The list at the height of its rows, APP DETAILS right under it, then MORE APPS; spare height stays
+                         at the bottom, so the details never move away from the rows. The list's floor is the panel's,
+                         ON THE PS2 (16 + 4) and the header and four rows (168), never the ListView's MinHeight, which
+                         would hide rows its scroll bar can't reach on a short window. -->
+                    <c:ListThenRestPanel ListMinHeight="188" Visibility="{Binding ShowsList, Converter={StaticResource VisibleWhenTrue}}">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top"
+                                       Margin="0,0,0,4"
+                                       Style="{StaticResource Text.Label}"
+                                       Foreground="{DynamicResource AppLabel}"
+                                       Text="ON THE PS2"
+                                       AutomationProperties.Name="On the PS2"
+                                       AutomationProperties.HeadingLevel="Level2" />
+                            <ListView AutomationProperties.Name="Apps on the PS2"
+                                      c:TableColumns.Key="apps"
+                                      c:TableColumns.Fill="state"
+                                      ItemsSource="{Binding Apps}"
+                                      SelectedItem="{Binding SelectedApp}"
+                                      SelectionMode="Single"
+                                      Loaded="GameList_Loaded">
+                                <ListView.InputBindings>
+                                    <KeyBinding Key="Delete" Command="{Binding RemoveCommand}" />
+                                </ListView.InputBindings>
+                                <ListView.CommandBindings>
+                                    <CommandBinding Command="ApplicationCommands.Copy" Executed="ListRows_OnCopy" />
+                                </ListView.CommandBindings>
+                                <ListView.ContextMenu>
+                                    <ContextMenu>
+                                        <MenuItem Header="_Update…"
+                                                  IsEnabled="{Binding SelectedApp.CanUpdate, FallbackValue=False}"
+                                                  Command="{Binding UpdateCommand}" />
+                                        <MenuItem Header="_Versions…"
+                                                  IsEnabled="{Binding SelectedApp.CanChangeVersion, FallbackValue=False}"
+                                                  Command="{Binding VersionsCommand}" />
+                                        <MenuItem Header="_Restore previous version…"
+                                                  IsEnabled="{Binding SelectedApp.CanRestore, FallbackValue=False}"
+                                                  Command="{Binding RestoreCommand}" />
+                                        <Separator />
+                                        <MenuItem Header="Re_move…"
+                                                  InputGestureText="Del"
+                                                  IsEnabled="{Binding SelectedApp.CanRemove, FallbackValue=False}"
+                                                  Command="{Binding RemoveCommand}" />
+                                    </ContextMenu>
+                                </ListView.ContextMenu>
+                                <ListView.View>
+                                    <GridView>
+                                        <GridViewColumn Header="App"
+                                                        c:TableColumns.Id="app"
+                                                        c:TableColumns.MinWidth="160"
+                                                        c:TableColumns.MaxAutoWidth="360"
+                                                        c:TableColumns.MeasurePath="Title">
+                                            <GridViewColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Style="{StaticResource Text.Cell}"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               ToolTip="{Binding Title, Mode=OneWay}"
+                                                               Text="{Binding Title, Mode=OneWay}" />
+                                                </DataTemplate>
+                                            </GridViewColumn.CellTemplate>
+                                        </GridViewColumn>
+                                        <GridViewColumn Header="Version"
+                                                        DisplayMemberBinding="{Binding Version}"
+                                                        c:TableColumns.Id="version"
+                                                        c:TableColumns.MinWidth="120"
+                                                        c:TableColumns.MaxAutoWidth="240" />
+                                        <!-- The newest version the copy's way of following compares with, or why there is none; a
+                                             newer one has a What's new link, a mouse shortcut to the panel's own. -->
+                                        <GridViewColumn Header="Latest"
+                                                        c:TableColumns.Id="latest"
+                                                        c:TableColumns.MinWidth="120"
+                                                        c:TableColumns.MaxAutoWidth="320"
+                                                        c:TableColumns.MeasurePath="LatestMeasure"
+                                                        c:TableColumns.TrailingGap="16">
+                                            <GridViewColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock x:Name="LatestText"
+                                                                   VerticalAlignment="Center"
+                                                                   Style="{StaticResource Text.Cell}"
+                                                                   Text="{Binding Latest, Mode=OneWay}"
+                                                                   ToolTip="{Binding LatestTip, Mode=OneWay}" />
+                                                        <Button Margin="8,0,0,0"
+                                                                VerticalAlignment="Center"
+                                                                Style="{StaticResource LinkButton}"
+                                                                Content="What's new"
+                                                                Focusable="False"
+                                                                AutomationProperties.Name="What's new"
+                                                                Tag="{Binding LatestLink, Mode=OneWay}"
+                                                                ToolTip="{Binding LatestLink, Mode=OneWay}"
+                                                                Click="OpenLink_OnClick"
+                                                                Visibility="{Binding HasLatestLink, Converter={StaticResource VisibleWhenTrue}}" />
+                                                    </StackPanel>
+                                                    <DataTemplate.Triggers>
+                                                        <DataTrigger Binding="{Binding LatestMuted}" Value="True">
+                                                            <Setter TargetName="LatestText" Property="Foreground" Value="{DynamicResource AppMuted}" />
+                                                        </DataTrigger>
+                                                    </DataTemplate.Triggers>
+                                                </DataTemplate>
+                                            </GridViewColumn.CellTemplate>
+                                        </GridViewColumn>
+                                        <GridViewColumn Header="Size"
+                                                        c:TableColumns.Id="size"
+                                                        c:TableColumns.MinWidth="72"
+                                                        c:TableColumns.MaxAutoWidth="110"
+                                                        c:TableColumns.MeasurePath="Size"
+                                                        c:TableColumns.TrailingGap="16">
+                                            <GridViewColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Margin="0,0,16,0" HorizontalAlignment="Right" Style="{StaticResource Text.Cell}" Text="{Binding Size, Mode=OneWay}" />
+                                                </DataTemplate>
+                                            </GridViewColumn.CellTemplate>
+                                        </GridViewColumn>
+                                        <!-- Who starts the app, and UPDATE in amber when a newer version is known; the launcher's chip first. -->
+                                        <GridViewColumn Header="" c:TableColumns.Id="state" c:TableColumns.MinWidth="120">
+                                            <GridViewColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Border x:Name="Launcher"
+                                                                Margin="0,0,6,0"
+                                                                Style="{StaticResource Chip}"
+                                                                AutomationProperties.Name="{Binding Chip, Mode=OneWay}"
+                                                                Visibility="{Binding HasChip, Converter={StaticResource VisibleWhenTrue}}">
+                                                            <TextBlock x:Name="LauncherText" Style="{StaticResource Text.Label}" Text="{Binding Chip, Mode=OneWay}" />
+                                                        </Border>
+                                                        <Border Style="{StaticResource Chip}"
+                                                                BorderBrush="{DynamicResource AppAccent}"
+                                                                AutomationProperties.Name="Update"
+                                                                Visibility="{Binding UpdateChip, Converter={StaticResource VisibleWhenTrue}}">
+                                                            <TextBlock Style="{StaticResource Text.Label}" Foreground="{DynamicResource AppAccent}" Text="UPDATE" />
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <DataTemplate.Triggers>
+                                                        <DataTrigger Binding="{Binding ChipMuted}" Value="True">
+                                                            <Setter TargetName="Launcher" Property="BorderBrush" Value="{DynamicResource AppDivider}" />
+                                                            <Setter TargetName="LauncherText" Property="Foreground" Value="{DynamicResource AppMuted}" />
+                                                        </DataTrigger>
+                                                    </DataTemplate.Triggers>
+                                                </DataTemplate>
+                                            </GridViewColumn.CellTemplate>
+                                        </GridViewColumn>
+                                    </GridView>
+                                </ListView.View>
+                            </ListView>
+                        </DockPanel>
+                        <!-- 176 px whatever it shows, as on Installed Games, right under the list it describes. -->
+                        <Border Height="176"
+                                Margin="0,12,0,0"
+                                Padding="16,14"
+                                Background="{DynamicResource AppSurface}"
+                                BorderBrush="{DynamicResource AppBorder}"
+                                BorderThickness="1"
+                                Visibility="{Binding ShowsList, Converter={StaticResource VisibleWhenTrue}}">
+                            <Grid>
+                                <DockPanel Visibility="{Binding HasSelection, Converter={StaticResource VisibleWhenTrue}}">
+                                    <TextBlock DockPanel.Dock="Top"
+                                               Height="20"
+                                               Style="{StaticResource Text.Label}"
+                                               Foreground="{DynamicResource AppLabel}"
+                                               Text="APP DETAILS"
+                                               AutomationProperties.Name="App details"
+                                               AutomationProperties.HeadingLevel="Level2" />
+                                    <DockPanel DockPanel.Dock="Bottom" Height="36">
+                                    <!-- What's new at the left end: it opens a page, so it stays on while the page is busy. -->
+                                    <Button DockPanel.Dock="Left"
+                                            VerticalAlignment="Center"
+                                            Style="{StaticResource LinkButton}"
+                                            Content="What's new"
+                                            Tag="{Binding SelectedApp.NotesUrl}"
+                                            ToolTip="{Binding SelectedApp.NotesUrl}"
+                                            Click="OpenLink_OnClick"
+                                            Visibility="{Binding SelectedApp.HasNotes, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}" />
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Button Margin="8,0,0,0"
+                                                Content="_Restore previous version…"
+                                                ToolTip="Puts back the version the app had before its last update. The current one is kept."
+                                                IsEnabled="{Binding IsIdle}"
+                                                Command="{Binding RestoreCommand}"
+                                                Visibility="{Binding SelectedApp.CanRestore, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}" />
+                                        <Button Margin="8,0,0,0"
+                                                Content="Re_move…"
+                                                ToolTip="Deletes the app from the PS2 for good, with its previous version."
+                                                IsEnabled="{Binding IsIdle}"
+                                                Command="{Binding RemoveCommand}"
+                                                Visibility="{Binding SelectedApp.CanRemove, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}" />
+                                        <Button Margin="8,0,0,0"
+                                                Content="_Versions…"
+                                                ToolTip="Another release beside this one or in its place, or another way of following its releases."
+                                                IsEnabled="{Binding IsIdle}"
+                                                Command="{Binding VersionsCommand}"
+                                                Visibility="{Binding SelectedApp.CanChangeVersion, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}" />
+                                        <Button Margin="8,0,0,0"
+                                                Content="Update Loadout Bay"
+                                                ToolTip="Connects on Installed Games, which sends this Loadout's Loadout Bay to the PS2."
+                                                IsEnabled="{Binding IsIdle}"
+                                                Command="{Binding UpdateBayCommand}"
+                                                Visibility="{Binding SelectedApp.OffersBayUpdate, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}" />
+                                        <Button Margin="8,0,0,0"
+                                                Style="{StaticResource PrimaryButton}"
+                                                Content="{Binding SelectedApp.BayActionLabel}"
+                                                AutomationProperties.Name="{Binding SelectedApp.BayActionLabel}"
+                                                IsEnabled="{Binding IsIdle}"
+                                                Command="{Binding AddBayEntryCommand}"
+                                                Visibility="{Binding SelectedApp.OffersAddEntry, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}" />
+                                        <!-- Shown whenever Loadout Bay isn't in OPL's Apps tab; off, with why as its tooltip, while
+                                             Loadout Bay sees no hard disk with OPL's partition. -->
+                                        <Border Margin="8,0,0,0"
+                                                IsEnabled="{Binding SelectedApp.CanBayAction, FallbackValue=False}"
+                                                Visibility="{Binding SelectedApp.OffersPutOnDisk, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}">
+                                            <Button Style="{StaticResource PrimaryButton}"
+                                                    Content="{Binding SelectedApp.BayActionLabel}"
+                                                    AutomationProperties.Name="{Binding SelectedApp.BayActionLabel}"
+                                                    ToolTip="{Binding SelectedApp.BayActionTip}"
+                                                    ToolTipService.ShowOnDisabled="True"
+                                                    ToolTipService.Placement="Left"
+                                                    IsEnabled="{Binding IsIdle}"
+                                                    Command="{Binding PutBayOnDiskCommand}" />
+                                        </Border>
+                                        <!-- Amber only when a newer version is known, as the UPDATE chip says. -->
+                                        <Button Margin="8,0,0,0"
+                                                Style="{StaticResource PrimaryButton}"
+                                                Content="_Update…"
+                                                ToolTip="{Binding SelectedApp.UpdateTip}"
+                                                IsEnabled="{Binding IsIdle}"
+                                                Command="{Binding UpdateCommand}"
+                                                Visibility="{Binding SelectedApp.OffersUpdatePrimary, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}" />
+                                        <Button Margin="8,0,0,0"
+                                                Content="_Update…"
+                                                ToolTip="{Binding SelectedApp.UpdateTip}"
+                                                IsEnabled="{Binding IsIdle}"
+                                                Command="{Binding UpdateCommand}"
+                                                Visibility="{Binding SelectedApp.OffersUpdatePlain, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}" />
+                                    </StackPanel>
+                                    </DockPanel>
+                                    <StackPanel Margin="0,6,0,0">
+                                        <TextBlock Style="{StaticResource Text.Body}"
+                                                   Foreground="{DynamicResource AppText}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   Typography.NumeralAlignment="Tabular"
+                                                   Text="{Binding SelectedApp.Header}" />
+                                        <!-- Three lines at most, so the panel keeps its height; the tooltip has all of a longer text. -->
+                                        <TextBlock Margin="0,4,0,0"
+                                                   MaxHeight="54"
+                                                   Style="{StaticResource Text.Detail}"
+                                                   Foreground="{DynamicResource AppMuted}"
+                                                   TextWrapping="Wrap"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   Text="{Binding SelectedApp.Details}"
+                                                   ToolTip="{Binding SelectedApp.Details}" />
+                                    </StackPanel>
+                                </DockPanel>
+                                <TextBlock HorizontalAlignment="Center"
+                                           VerticalAlignment="Center"
+                                           TextAlignment="Center"
+                                           TextWrapping="Wrap"
+                                           Style="{StaticResource Text.Detail}"
+                                           Foreground="{DynamicResource AppMuted}"
+                                           Text="Select an app to see what you can do with it."
+                                           Visibility="{Binding HasSelection, Converter={StaticResource CollapsedWhenTrue}}" />
+                            </Grid>
+                        </Border>
+                        <!-- MORE APPS, below the details: one plain line and Install each; gone when every known app is on the PS2.
+                             On a short window it gets what the list and the details leave, its rows scrolling, and none
+                             when that is less than its label and one row (12 + 16 + 4 + 36). -->
+                        <DockPanel Margin="0,12,0,0"
+                                   c:ListThenRestPanel.LeastHeight="68"
+                                   Visibility="{Binding HasAvailable, Converter={StaticResource VisibleWhenTrue}}">
+                            <TextBlock DockPanel.Dock="Top"
+                                       Style="{StaticResource Text.Label}"
+                                       Foreground="{DynamicResource AppLabel}"
+                                       Text="MORE APPS"
+                                       AutomationProperties.Name="More apps"
+                                       AutomationProperties.HeadingLevel="Level2" />
+                            <ScrollViewer Margin="0,4,0,0" VerticalScrollBarVisibility="Auto" Focusable="False">
+                                <ItemsControl Focusable="False"
+                                              AutomationProperties.Name="More apps"
+                                              ItemsSource="{Binding Available}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border MinHeight="36" BorderBrush="{DynamicResource AppDivider}" BorderThickness="0,0,0,1">
+                                                <DockPanel>
+                                                    <!-- Install ▾: the menu holds Choose a version… (none for wLaunchELF, or a followed
+                                                         project with only rolling builds) and, for a GitHub project this PC follows, Stop following….
+                                                         Off with Install while none of its entries can be used (the Border). -->
+                                                    <Border DockPanel.Dock="Right"
+                                                            IsEnabled="{Binding MenuUsable}"
+                                                            Visibility="{Binding HasMenu, Converter={StaticResource VisibleWhenTrue}}">
+                                                        <Button Margin="1,3,0,3"
+                                                                MinWidth="28"
+                                                                Padding="6,0"
+                                                                VerticalAlignment="Center"
+                                                                Content="▾"
+                                                                AutomationProperties.Name="{Binding MenuName}"
+                                                                ToolTip="{Binding MenuTip}"
+                                                                ToolTipService.Placement="Left"
+                                                                IsEnabled="{Binding DataContext.IsIdle, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                Click="MoreAppsMenu_OnClick">
+                                                            <Button.ContextMenu>
+                                                                <ContextMenu>
+                                                                    <MenuItem Header="_Choose a version…"
+                                                                              IsEnabled="{Binding CanInstall}"
+                                                                              ToolTip="{Binding ChooseTip}"
+                                                                              ToolTipService.ShowOnDisabled="True"
+                                                                              Command="{Binding ChooseVersionCommand}"
+                                                                              Visibility="{Binding HasChoice, Converter={StaticResource VisibleWhenTrue}}" />
+                                                                    <MenuItem Header="_Stop following…"
+                                                                              ToolTip="Forgets this GitHub project on this PC. Copies on the PS2 stay as they are."
+                                                                              Command="{Binding StopFollowingCommand}"
+                                                                              Visibility="{Binding IsFollowed, Converter={StaticResource VisibleWhenTrue}}" />
+                                                                </ContextMenu>
+                                                            </Button.ContextMenu>
+                                                        </Button>
+                                                    </Border>
+                                                    <!-- On as Add an app ▾ is: off, with why, on a PS2 without OPL's partition. -->
+                                                    <Button DockPanel.Dock="Right"
+                                                            Margin="12,3,0,3"
+                                                            VerticalAlignment="Center"
+                                                            Content="Install"
+                                                            AutomationProperties.Name="{Binding InstallName}"
+                                                            ToolTip="{Binding InstallTip}"
+                                                            ToolTipService.ShowOnDisabled="True"
+                                                            ToolTipService.Placement="Left"
+                                                            IsEnabled="{Binding DataContext.CanAdd, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                            Command="{Binding InstallCommand}" />
+                                                    <TextBlock Width="160"
+                                                               Margin="12,0,0,0"
+                                                               VerticalAlignment="Center"
+                                                               Style="{StaticResource Text.Body}"
+                                                               Foreground="{DynamicResource AppText}"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               ToolTip="{Binding Title}"
+                                                               Text="{Binding Title}" />
+                                                    <TextBlock VerticalAlignment="Center"
+                                                               Style="{StaticResource Text.Detail}"
+                                                               Foreground="{DynamicResource AppMuted}"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               Text="{Binding Line}" />
+                                                </DockPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </c:ListThenRestPanel>
+                    <c:ChamferBorder Style="{StaticResource EmptyState}" Visibility="{Binding ShowsEmpty, Converter={StaticResource VisibleWhenTrue}}">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="440">
+                            <TextBlock Style="{StaticResource EmptyHeadline}" Text="{Binding EmptyHeadline}" />
+                            <TextBlock Style="{StaticResource EmptyDetail}" Text="{Binding EmptyDetail}" />
+                            <Button HorizontalAlignment="Center"
+                                    Style="{StaticResource PrimaryButton}"
+                                    Content="Update Loadout Bay"
+                                    ToolTip="Connects as Installed Games does, which offers this Loadout's Loadout Bay, then reads the apps."
+                                    IsEnabled="{Binding IsIdle}"
+                                    Command="{Binding UpdateBayCommand}"
+                                    Visibility="{Binding NeedsNewerBay, Converter={StaticResource VisibleWhenTrue}}" />
+                            <StackPanel HorizontalAlignment="Center"
+                                        Orientation="Horizontal"
+                                        Visibility="{Binding NeedsNewerBay, Converter={StaticResource CollapsedWhenTrue}}">
+                                <Button Style="{StaticResource PrimaryButton}"
+                                        Content="Connect"
+                                        IsEnabled="{Binding IsIdle}"
+                                        Command="{Binding RefreshCommand}" />
+                                <Button Margin="8,0,0,0"
+                                        IsEnabled="{Binding IsIdle}"
+                                        Command="{Binding FindBayCommand}"
+                                        AutomationProperties.Name="Find Bay"
+                                        ToolTip="Looks for Loadout Bay on this PC's networks and sets its address in Settings.">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Control Width="16"
+                                                 Height="16"
+                                                 Margin="0,0,8,0"
+                                                 Style="{StaticResource Spinner}"
+                                                 Visibility="{Binding IsFinding, Converter={StaticResource VisibleWhenTrue}}" />
+                                        <AccessText VerticalAlignment="Center" Text="{Binding FindLabel}" />
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
+                        </StackPanel>
+                    </c:ChamferBorder>
+                </Grid>
+            </DockPanel>
+        </DataTemplate>
+        <!-- PS2 Setup's tab "OPL's settings", which the frame shows under its status. -->
+        <DataTemplate DataType="{x:Type local:OplTabViewModel}">
+            <local:OplSettingsPanel />
+        </DataTemplate>
+        <!-- PS2 Setup's tab "Start-up menu". -->
+        <DataTemplate DataType="{x:Type local:MenuTabViewModel}">
+            <local:StartupMenuPanel />
+        </DataTemplate>
+        <!-- PS2 Setup's frame, shared by its tabs: the title and summary; the tabs, and Connect and Cancel; the status; the
+             line that offers to put Loadout Bay on the hard disk, and P12's Restore; then the tab shown, or the empty state.
+             Each tab's own actions stay in the tab. -->
+        <DataTemplate DataType="{x:Type local:SetupViewModel}">
+            <DockPanel>
+                <Grid DockPanel.Dock="Top">
+                    <TextBlock Style="{StaticResource Text.PageTitle}" Text="PS2 SETUP" AutomationProperties.Name="PS2 Setup" />
+                    <TextBlock Style="{StaticResource PageSummary}" Text="{Binding Summary}" />
+                </Grid>
+                <!-- Left to right, which Tab follows: the tabs, then Cancel and Connect at the right. -->
+                <DockPanel DockPanel.Dock="Top" Style="{StaticResource CommandBar}">
+                    <!-- The tabs, as About's licence switch: the arrows choose too, and Ctrl+Tab. A tab with changes not saved
+                         has an amber dot after its name, in the tab's own text colour on the chosen one, which is amber. -->
+                    <Border DockPanel.Dock="Left"
+                            VerticalAlignment="Center"
+                            BorderBrush="{DynamicResource AppBorder}"
+                            BorderThickness="1"
+                            SnapsToDevicePixels="True"
+                            Visibility="{Binding ShowsTabs, Converter={StaticResource VisibleWhenTrue}}">
+                        <Grid KeyboardNavigation.TabNavigation="Once"
+                              c:Segments.Arrows="True"
+                              AutomationProperties.Name="PS2 Setup's tabs">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <RadioButton GroupName="SetupTab"
+                                         Content="{x:Static local:SetupViewModel.OplTabLabel}"
+                                         IsChecked="{Binding ShowsOplTab}"
+                                         AutomationProperties.HelpText="{Binding OplTabHelp}">
+                                <RadioButton.Style>
+                                    <Style TargetType="RadioButton" BasedOn="{StaticResource Segment}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding OplTabHasChanges}" Value="True">
+                                                <Setter Property="Padding" Value="14,0,28,0" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </RadioButton.Style>
+                            </RadioButton>
+                            <Ellipse Width="6"
+                                     Height="6"
+                                     Margin="0,0,14,0"
+                                     HorizontalAlignment="Right"
+                                     VerticalAlignment="Center"
+                                     IsHitTestVisible="False"
+                                     Visibility="{Binding OplTabHasChanges, Converter={StaticResource VisibleWhenTrue}}">
+                                <Ellipse.Style>
+                                    <Style TargetType="Ellipse">
+                                        <Setter Property="Fill" Value="{DynamicResource AppAccent}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding ShowsOplTab}" Value="True">
+                                                <Setter Property="Fill" Value="{DynamicResource AppOnAccent}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Ellipse.Style>
+                            </Ellipse>
+                            <RadioButton Grid.Column="1"
+                                         GroupName="SetupTab"
+                                         Content="{x:Static local:SetupViewModel.MenuTabLabel}"
+                                         IsChecked="{Binding ShowsMenuTab}"
+                                         AutomationProperties.HelpText="{Binding MenuTabHelp}">
+                                <RadioButton.Style>
+                                    <Style TargetType="RadioButton" BasedOn="{StaticResource Segment}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding MenuTabHasChanges}" Value="True">
+                                                <Setter Property="Padding" Value="14,0,28,0" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </RadioButton.Style>
+                            </RadioButton>
+                            <Ellipse Grid.Column="1"
+                                     Width="6"
+                                     Height="6"
+                                     Margin="0,0,14,0"
+                                     HorizontalAlignment="Right"
+                                     VerticalAlignment="Center"
+                                     IsHitTestVisible="False"
+                                     Visibility="{Binding MenuTabHasChanges, Converter={StaticResource VisibleWhenTrue}}">
+                                <Ellipse.Style>
+                                    <Style TargetType="Ellipse">
+                                        <Setter Property="Fill" Value="{DynamicResource AppAccent}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding ShowsMenuTab}" Value="True">
+                                                <Setter Property="Fill" Value="{DynamicResource AppOnAccent}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Ellipse.Style>
+                            </Ellipse>
+                        </Grid>
+                    </Border>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <!-- Only while a read can be stopped: never a save or a restore. -->
+                        <Button Margin="0,0,8,0"
+                                Content="Cancel"
+                                ToolTip="Stops reading the PS2's setup."
+                                Command="{Binding CancelCommand}"
+                                Visibility="{Binding CanCancel, Converter={StaticResource VisibleWhenTrue}}" />
+                        <!-- Amber before the first read, plain after it and while P7's Update Loadout Bay is the thing to do. -->
+                        <Button Style="{StaticResource PrimaryButton}"
+                                Content="{Binding ConnectLabel}"
+                                ToolTip="Reads the PS2's setup from Loadout Bay at the address in Settings."
+                                IsEnabled="{Binding IsIdle}"
+                                Command="{Binding ConnectCommand}"
+                                Visibility="{Binding ConnectIsPrimary, Converter={StaticResource VisibleWhenTrue}}" />
+                        <Button Content="{Binding ConnectLabel}"
+                                ToolTip="Reads the PS2's setup from Loadout Bay at the address in Settings."
+                                IsEnabled="{Binding IsIdle}"
+                                Command="{Binding ConnectCommand}"
+                                Visibility="{Binding ConnectIsPlain, Converter={StaticResource VisibleWhenTrue}}" />
+                    </StackPanel>
+                </DockPanel>
+                <c:StatusPanel DockPanel.Dock="Top" Margin="0,12,0,0" Status="{Binding Status}" />
+                <!-- No way yet to start Loadout Bay: the Apps page's words for where it runs, and its way onto the hard disk. -->
+                <DockPanel DockPanel.Dock="Top"
+                           Margin="0,8,0,0"
+                           Visibility="{Binding OffersPutBay, Converter={StaticResource VisibleWhenTrue}}">
+                    <Button DockPanel.Dock="Right"
+                            Margin="12,0,0,0"
+                            VerticalAlignment="Center"
+                            Content="{Binding PutBayLabel}"
+                            AutomationProperties.Name="{Binding PutBayLabel}"
+                            IsEnabled="{Binding IsIdle}"
+                            Command="{Binding PutBayCommand}" />
+                    <TextBlock VerticalAlignment="Center"
+                               Style="{StaticResource Text.Detail}"
+                               Foreground="{DynamicResource AppMuted}"
+                               TextWrapping="Wrap"
+                               Text="{Binding PutBayLine}" />
+                </DockPanel>
+                <!-- P12: a save cut short, which the status names, and the Restore that puts back the file from before it. -->
+                <Button DockPanel.Dock="Top"
+                        Margin="0,8,0,0"
+                        HorizontalAlignment="Left"
+                        Content="{Binding CutShortButton}"
+                        AutomationProperties.Name="{Binding CutShortButton}"
+                        IsEnabled="{Binding IsIdle}"
+                        Command="{Binding RestoreCutShortCommand}"
+                        Visibility="{Binding ShowsCutShort, Converter={StaticResource VisibleWhenTrue}}" />
+                <Grid Margin="0,12,0,0">
+                    <ContentControl Content="{Binding TabContent}"
+                                    Focusable="False"
+                                    IsTabStop="False"
+                                    HorizontalContentAlignment="Stretch"
+                                    VerticalContentAlignment="Stretch"
+                                    Visibility="{Binding ShowsTabs, Converter={StaticResource VisibleWhenTrue}}" />
+                    <c:ChamferBorder Style="{StaticResource EmptyState}" Visibility="{Binding ShowsEmpty, Converter={StaticResource VisibleWhenTrue}}">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="440">
+                            <TextBlock Style="{StaticResource EmptyHeadline}" Text="{Binding EmptyHeadline}" />
+                            <TextBlock Style="{StaticResource EmptyDetail}" Text="{Binding EmptyDetail}" />
+                            <!-- While Update Loadout Bay and the read after it run: no button, as nothing is to be done; the
+                                 status is the one busy place. -->
+                            <Button HorizontalAlignment="Center"
+                                    Style="{StaticResource PrimaryButton}"
+                                    Content="Update Loadout Bay"
+                                    ToolTip="Connects as Installed Games does, which offers this Loadout's Loadout Bay, then reads the PS2's setup."
+                                    IsEnabled="{Binding IsIdle}"
+                                    Command="{Binding UpdateBayCommand}"
+                                    Visibility="{Binding ShowsUpdateButton, Converter={StaticResource VisibleWhenTrue}}" />
+                            <StackPanel HorizontalAlignment="Center"
+                                        Orientation="Horizontal"
+                                        Visibility="{Binding ShowsConnectButtons, Converter={StaticResource VisibleWhenTrue}}">
+                                <Button Style="{StaticResource PrimaryButton}"
+                                        Content="Connect"
+                                        IsEnabled="{Binding IsIdle}"
+                                        Command="{Binding ConnectCommand}" />
+                                <Button Margin="8,0,0,0"
+                                        IsEnabled="{Binding IsIdle}"
+                                        Command="{Binding FindBayCommand}"
+                                        AutomationProperties.Name="Find Bay"
+                                        ToolTip="Looks for Loadout Bay on this PC's networks and sets its address in Settings.">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Control Width="16"
+                                                 Height="16"
+                                                 Margin="0,0,8,0"
+                                                 Style="{StaticResource Spinner}"
+                                                 Visibility="{Binding IsFinding, Converter={StaticResource VisibleWhenTrue}}" />
+                                        <AccessText VerticalAlignment="Center" Text="{Binding FindLabel}" />
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
                         </StackPanel>
                     </c:ChamferBorder>
                 </Grid>
@@ -1199,6 +2214,62 @@
                                 </Grid>
                             </StackPanel>
 
+                            <!-- Drives: how the PS2 reads each drive picked as a target, plugged in or not. -->
+                            <StackPanel DataContext="{Binding DataContext.DriveSettings, RelativeSource={RelativeSource AncestorType=Window}}">
+                                <ContentControl Content="{Binding Section}" ContentTemplate="{StaticResource SettingsHeading}" Focusable="False" />
+                                <TextBlock Style="{StaticResource SettingsNote}"
+                                           Margin="0,0,0,8"
+                                           Text="Drives you pick on Installed Games or Install show here, with what the PS2 reads them through and what starts their games."
+                                           Visibility="{Binding HasRows, Converter={StaticResource CollapsedWhenTrue}}" />
+                                <ItemsControl ItemsSource="{Binding Rows}" Focusable="False" AutomationProperties.Name="Drives">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid Style="{StaticResource SettingsRow}">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="180" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock Style="{StaticResource Text.Body}" Foreground="{DynamicResource AppText}" TextTrimming="CharacterEllipsis" Text="{Binding Name}" ToolTip="{Binding Name}" />
+                                                    <TextBlock Style="{StaticResource Text.Detail}" Foreground="{DynamicResource AppMuted}" Text="{Binding Detail}" />
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <ComboBox Width="220"
+                                                              ItemsSource="{Binding DataContext.DeviceNames, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                              SelectedIndex="{Binding DeviceIndex}"
+                                                              AutomationProperties.Name="{Binding Name, StringFormat='{}{0}: the PS2 reads it through'}"
+                                                              ToolTip="What the PS2 reads this drive through. It decides the memory cards Loadout makes." />
+                                                    <ComboBox Width="180"
+                                                              Margin="8,0,0,0"
+                                                              ItemsSource="{Binding DataContext.LoaderNames, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                              SelectedIndex="{Binding LoaderIndex}"
+                                                              AutomationProperties.Name="{Binding Name, StringFormat='{}{0}: games start with'}"
+                                                              ToolTip="What starts the games on this drive. It decides how Loadout names their files." />
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Button Margin="12,0,0,0"
+                                                            VerticalAlignment="Center"
+                                                            Style="{StaticResource LinkButton}"
+                                                            Content="Prepare for PS2…"
+                                                            AutomationProperties.Name="{Binding Name, StringFormat='Prepare {0} for the PS2'}"
+                                                            ToolTip="Erases the drive and gives it one partition, formatted exFAT or FAT32, as OPL and NHDDL read it. Windows asks for permission first."
+                                                            Command="{Binding PrepareCommand}"
+                                                            Visibility="{Binding IsPlugged, Converter={StaticResource VisibleWhenTrue}}" />
+                                                    <Button Margin="12,0,0,0"
+                                                            VerticalAlignment="Center"
+                                                            Style="{StaticResource LinkButton}"
+                                                            Content="Forget"
+                                                            AutomationProperties.Name="{Binding Name, StringFormat='Forget {0}'}"
+                                                            ToolTip="Loadout forgets how the PS2 reads this drive; picking it again asks again. Nothing on the drive changes."
+                                                            Command="{Binding ForgetCommand}" />
+                                                </StackPanel>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+
                             <ContentControl Content="{Binding Backups}" ContentTemplate="{StaticResource SettingsHeading}" Focusable="False" />
                             <Grid Style="{StaticResource SettingsRow}">
                                 <Grid.ColumnDefinitions>
@@ -1252,7 +2323,7 @@
                                         SnapsToDevicePixels="True">
                                     <StackPanel Orientation="Horizontal"
                                                 KeyboardNavigation.TabNavigation="Once"
-                                                PreviewKeyDown="Segments_OnPreviewKeyDown"
+                                                c:Segments.Arrows="True"
                                                 AutomationProperties.Name="Theme">
                                         <RadioButton Style="{StaticResource Segment}" GroupName="Theme" Content="System"
                                                      IsChecked="{Binding Theme, Converter={StaticResource EnumMatch}, ConverterParameter=System}" />
@@ -1448,6 +2519,34 @@
                                         ToolTip="{x:Static local:AboutViewModel.RedumpUrl}" />
                                 <TextBlock Style="{StaticResource AboutLine}" Text="." />
                             </StackPanel>
+                            <StackPanel Margin="0,6,0,0" Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource AboutLine}" Text="NHDDL and Neutrino, when you get them for a drive or the PS2, come from " />
+                                <Button Style="{StaticResource LinkButton}" VerticalAlignment="Center"
+                                        Content="NHDDL's"
+                                        Tag="{x:Static local:AboutViewModel.NhddlUrl}" Click="OpenLink_OnClick"
+                                        ToolTip="{x:Static local:AboutViewModel.NhddlUrl}" />
+                                <TextBlock Style="{StaticResource AboutLine}" Text=" and " />
+                                <Button Style="{StaticResource LinkButton}" VerticalAlignment="Center"
+                                        Content="Neutrino's"
+                                        Tag="{x:Static local:AboutViewModel.NeutrinoUrl}" Click="OpenLink_OnClick"
+                                        ToolTip="{x:Static local:AboutViewModel.NeutrinoUrl}" />
+                                <TextBlock Style="{StaticResource AboutLine}" Text=" releases on GitHub, unchanged." />
+                            </StackPanel>
+                            <StackPanel Margin="0,6,0,0" Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource AboutLine}" Text="wLaunchELF and OPL, when you put them on the PS2, come from " />
+                                <Button Style="{StaticResource LinkButton}" VerticalAlignment="Center"
+                                        Content="wLaunchELF's"
+                                        Tag="{x:Static local:AboutViewModel.WLaunchElfUrl}" Click="OpenLink_OnClick"
+                                        ToolTip="{x:Static local:AboutViewModel.WLaunchElfUrl}" />
+                                <TextBlock Style="{StaticResource AboutLine}" Text=" and " />
+                                <Button Style="{StaticResource LinkButton}" VerticalAlignment="Center"
+                                        Content="OPL's"
+                                        Tag="{x:Static local:AboutViewModel.OplUrl}" Click="OpenLink_OnClick"
+                                        ToolTip="{x:Static local:AboutViewModel.OplUrl}" />
+                                <TextBlock Style="{StaticResource AboutLine}" Text=" releases on GitHub, unchanged." />
+                            </StackPanel>
+                            <TextBlock Margin="0,6,0,0" Style="{StaticResource AboutLine}"
+                                       Text="An app you add from GitHub comes from its own project's releases on GitHub, unchanged." />
                         </StackPanel>
 
                         <Border Style="{StaticResource AboutHeading}">
@@ -1461,7 +2560,7 @@
                                 SnapsToDevicePixels="True">
                             <StackPanel Orientation="Horizontal"
                                         KeyboardNavigation.TabNavigation="Once"
-                                        PreviewKeyDown="Segments_OnPreviewKeyDown"
+                                        c:Segments.Arrows="True"
                                         AutomationProperties.Name="Licence text">
                                 <RadioButton Style="{StaticResource Segment}" GroupName="AboutText" Content="Loadout (MIT)"
                                              IsChecked="{Binding Shown, Converter={StaticResource EnumMatch}, ConverterParameter=Licence}" />
@@ -1510,6 +2609,16 @@
                     </StackPanel>
                 </StackPanel>
                 <StackPanel DockPanel.Dock="Bottom" Margin="24,0,24,24">
+                    <!-- While installs run, on every page: which game and how far; it goes to Install. -->
+                    <Button Margin="0,0,0,16"
+                            HorizontalAlignment="Left"
+                            Style="{StaticResource LinkButton}"
+                            Content="{Binding Install.Activity}"
+                            ToolTip="Go to Install"
+                            AutomationProperties.Name="{Binding Install.Activity}"
+                            AutomationProperties.HelpText="Opens Install, which shows the installs' progress"
+                            Command="{Binding ShowInstallCommand}"
+                            Visibility="{Binding Install.HasActivity, Converter={StaticResource VisibleWhenTrue}}" />
                     <TextBlock Style="{StaticResource Text.Label}" Foreground="{DynamicResource AppLabel}" Text="PS2" />
                     <Button Margin="0,4,0,0"
                             Click="AddressLink_OnClick"
@@ -1534,6 +2643,7 @@
                          AutomationProperties.Name="Pages"
                          ItemsSource="{Binding Pages}"
                          SelectedItem="{Binding SelectedPage}"
+                         c:Selections.FollowsSource="True"
                          DisplayMemberPath="Title">
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="ListBoxItem" BasedOn="{StaticResource NavItemStyle}">

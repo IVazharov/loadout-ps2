@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using Loadout.Bay;
 
 namespace Loadout.App;
 
@@ -8,7 +9,9 @@ namespace Loadout.App;
 /// process (which the new one waits for, so they don't share the window or the database), and whether it was
 /// connected to Loadout Bay, so the new one connects again. For testing, <c>--simulate-disc &lt;image&gt;</c> gives Back
 /// up discs a simulated drive S: with that image as a scratched disc, and <c>--simulate-dirt from-to,...</c> its dirty
-/// sectors.
+/// sectors; <c>--simulate-drive &lt;folder&gt;</c> gives the target picker a folder as a drive, and <c>--test-drives</c>
+/// lets it list virtual disks. And from the environment, read once here: <c>LOADOUT_NO_NETWORK_SEARCH=1</c> turns every
+/// network search for Loadout Bay off (<see cref="Search"/>), for test copies.
 /// </summary>
 public sealed record StartOptions(string? UpdatedFrom, int? WaitFor, bool Reconnect)
 {
@@ -18,6 +21,17 @@ public sealed record StartOptions(string? UpdatedFrom, int? WaitFor, bool Reconn
     public const string SimulateDiscSwitch = "--simulate-disc";
     public const string SimulateDirtSwitch = "--simulate-dirt";
     public const string SimulateSpinUpSwitch = "--simulate-spinup";
+    public const string SimulateDriveSwitch = "--simulate-drive";
+    public const string TestDrivesSwitch = "--test-drives";
+
+    /// <summary>
+    /// Every --simulate-drive given: a folder the target picker lists as a drive, for testing, as
+    /// <c>&lt;folder&gt;[|&lt;file system&gt;[|&lt;GB&gt;]]</c> (FAT32 and 16 GB unless given).
+    /// </summary>
+    public IReadOnlyList<string> SimulatedDrives { get; init; } = [];
+
+    /// <summary>--test-drives: the target picker also lists virtual disks (mounted .vhd files), for testing.</summary>
+    public bool TestDrives { get; init; }
 
     /// <summary>A disc image for a simulated drive on Back up discs, for testing; null for the PC's own drives.</summary>
     public string? SimulatedDisc { get; init; }
@@ -34,6 +48,12 @@ public sealed record StartOptions(string? UpdatedFrom, int? WaitFor, bool Reconn
     /// <summary>--simulate-spinup: seconds a simulated drive refuses to read after a disc goes in; 0 for none.</summary>
     public double SimulatedSpinUpSeconds { get; init; }
 
+    /// <summary>
+    /// The search for Loadout Bay on this PC's networks, which Find Bay and Connect's search when no Loadout Bay answers
+    /// use (<see cref="BaySearch"/>); off while <see cref="NetworkSearch.Variable"/> is 1 in Loadout's environment.
+    /// </summary>
+    public NetworkSearch Search { get; init; } = NetworkSearch.FromEnvironment(_ => null);
+
     public static StartOptions Current { get; private set; } = new(null, null, false);
 
     public static StartOptions Parse(IReadOnlyList<string> args)
@@ -45,6 +65,8 @@ public sealed record StartOptions(string? UpdatedFrom, int? WaitFor, bool Reconn
         string? simulated = null;
         string? dirt = null;
         var discs = new List<string>();
+        var drives = new List<string>();
+        var testDrives = false;
         double spinUp = 0;
         for (var i = 0; i < args.Count; i++)
         {
@@ -75,15 +97,34 @@ public sealed record StartOptions(string? UpdatedFrom, int? WaitFor, bool Reconn
             {
                 dirt = args[++i];
             }
+            else if (args[i] == SimulateDriveSwitch && i + 1 < args.Count)
+            {
+                drives.Add(args[++i]);
+            }
+            else if (args[i] == TestDrivesSwitch)
+            {
+                testDrives = true;
+            }
         }
 
-        return new StartOptions(from, waitFor, reconnect) { SimulatedDisc = simulated, SimulatedDirt = dirt, SimulatedDiscs = discs, SimulatedSpinUpSeconds = spinUp };
+        return new StartOptions(from, waitFor, reconnect)
+        {
+            SimulatedDisc = simulated,
+            SimulatedDirt = dirt,
+            SimulatedDiscs = discs,
+            SimulatedSpinUpSeconds = spinUp,
+            SimulatedDrives = drives,
+            TestDrives = testDrives,
+        };
     }
 
-    /// <summary>Reads this process's command line, and waits up to 20 s for the Loadout it replaced to close.</summary>
+    /// <summary>
+    /// Reads this process's command line and its environment's <see cref="NetworkSearch.Variable"/>, and waits up to 20 s
+    /// for the Loadout it replaced to close.
+    /// </summary>
     public static void Load(IReadOnlyList<string> args)
     {
-        Current = Parse(args);
+        Current = Parse(args) with { Search = NetworkSearch.FromEnvironment(Environment.GetEnvironmentVariable) };
         if (Current.WaitFor is not { } pid)
         {
             return;

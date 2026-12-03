@@ -133,6 +133,38 @@ int config_split_hdd_path(const char *elf_path, char *partition, size_t partitio
     return 1;
 }
 
+int config_wire_path(const char *elf_path, char *wire, size_t size)
+{
+    char partition[40];
+    char inner[256];
+    int written;
+    if (elf_path == NULL)
+    {
+        return 0;
+    }
+
+    if (config_split_hdd_path(elf_path, partition, sizeof(partition), inner, sizeof(inner)))
+    {
+        written = snprintf(wire, size, "hdd0:%s/%s", partition, inner);
+    }
+    else if (strncasecmp(elf_path, "mass:", 5) == 0 || strncasecmp(elf_path, "mass0:", 6) == 0)
+    {
+        const char *rest = strchr(elf_path, ':') + 1;
+        written = snprintf(wire, size, "mass0:/%s", rest + strspn(rest, "/"));
+    }
+    else if (strncasecmp(elf_path, "mc0:", 4) == 0 || strncasecmp(elf_path, "mc1:", 4) == 0)
+    {
+        const char *rest = elf_path + 4;
+        written = snprintf(wire, size, "mc%c:/%s", elf_path[2], rest + strspn(rest, "/"));
+    }
+    else
+    {
+        return 0;
+    }
+
+    return written >= 0 && (size_t)written < size;
+}
+
 enum config_result config_load(const char *path, struct net_config *config, char *error, size_t error_size)
 {
     static char text[MAX_FILE_BYTES + 1];

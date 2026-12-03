@@ -6,7 +6,9 @@
 #include "bench.h"
 #include "disk.h"
 #include "games.h"
+#include "jail.h"
 #include "layout.h"
+#include "setup.h"
 #include "wire.h"
 
 #include <ctype.h>
@@ -155,6 +157,14 @@ static int is_driver_error(int result)
     return result < 0 && result > -4096;
 }
 
+// The driver refuses a part with -EINVAL when the partition list ends off a
+// 128 MB boundary (a tool that makes 8 MB partitions can leave it so): there is
+// no room at the end of the list, though a smaller part may still fit in a gap.
+static int no_room_as_enospc(int result)
+{
+    return result == -EINVAL ? -ENOSPC : result;
+}
+
 // Creates the main partition and its sub-partitions: each part takes
 // layout_choose's size, or one size smaller each time the disk has no room for
 // it. Returns the open partition or a negative errno.
@@ -172,7 +182,7 @@ static int create_partitions(const char *name, u32 sectors)
     {
         char path[64];
         snprintf(path, sizeof(path), "hdd0:%s,,,%s,HDL", name, layout_size_name(size));
-        fd = fileXioOpen(path, FIO_O_RDWR | FIO_O_CREAT);
+        fd = no_room_as_enospc(fileXioOpen(path, FIO_O_RDWR | FIO_O_CREAT));
         if (fd != -ENOSPC || size == 0)
         {
             break;
@@ -194,7 +204,8 @@ static int create_partitions(const char *name, u32 sectors)
         for (;;)
         {
             const char *size_name = layout_size_name(size);
-            status = fileXioIoctl2(fd, HIOCADDSUB, (void *)size_name, strlen(size_name) + 1, NULL, 0);
+            status = no_room_as_enospc(
+                fileXioIoctl2(fd, HIOCADDSUB, (void *)size_name, strlen(size_name) + 1, NULL, 0));
             if (status != -ENOSPC || size == 0)
             {
                 break;
@@ -212,10 +223,55 @@ static int create_partitions(const char *name, u32 sectors)
         char path[48];
         snprintf(path, sizeof(path), "hdd0:%s", name);
         fileXioRemove(path);
-        return status;
+        // The driver's -EFBIG: more than 64 sub-partitions, as on a disk whose
+        // free space is in too many small pieces for this game.
+        return status == -EFBIG ? -ENOSPC : status;
     }
 
     return fd;
+}
+
+// The driver can place a part past where new partitions must end (setup_apa_limit:
+// past an APA-Jail disk's APA area, over the partitions after it, or past the
+// 128 GiB Sony's software reads; apa_end 0: anywhere). The driver writes a part's
+// header, and the empty partitions that align it, before Loadout Bay can see
+// where the part went, so the game is checked before its partitions are made:
+// -EFBIG when its parts, the sizes create_partitions picks each added at the end
+// of the list, would end past apa_end. A part that goes into an empty partition
+// instead only ends the list sooner.
+static int check_room_in_apa_area(u32 sectors, unsigned long long apa_end)
+{
+    if (apa_end == 0)
+    {
+        return 0;
+    }
+
+    int max_part_sectors = fileXioDevctl("hdd0:", HDIOC_MAXSECTOR, NULL, 0, NULL, 0);
+    if (is_driver_error(max_part_sectors) || max_part_sectors == 0)
+    {
+        return -EIO;
+    }
+
+    // The list runs from sector 0 without gaps, empty partitions and sub-partitions
+    // included.
+    struct jail_room room;
+    int status = jail_walk(0, &room);
+    if (status < 0)
+    {
+        return status;
+    }
+
+    unsigned long long end = room.end;
+    u32 left = sectors;
+    for (int part = 0; part == 0 || left > 0; part++)
+    {
+        int size = layout_choose(left, (unsigned int)max_part_sectors, part);
+        u32 capacity = layout_capacity(size, part);
+        end = jail_append(end, (unsigned long long)capacity * 4 + layout_reserved_sectors(part));
+        left -= capacity < left ? capacity : left;
+    }
+
+    return end > apa_end ? -EFBIG : 0;
 }
 
 // Fills the header and the write plan from the partitions as the driver made
@@ -227,7 +283,7 @@ static int plan_parts(int fd, const struct install_game *game, struct disk_part 
     int subs = fileXioIoctl2(fd, HIOCNSUB, NULL, 0, NULL, 0);
     if (subs < 0 || subs + 1 > DISK_MAX_PARTS)
     {
-        return subs < 0 ? subs : -EFBIG;
+        return subs < 0 ? subs : -ENOSPC;
     }
 
     memset(header, 0, sizeof(header));
@@ -374,9 +430,10 @@ int install_begin(const struct install_game *game, char *name, u32 *parts)
 
     u64 bytes = sectors * CD_SECTOR_BYTES;
     u32 blocks = (u32)((bytes + INSTALL_CHECK_BLOCK_BYTES - 1) / INSTALL_CHECK_BLOCK_BYTES);
+    // No PS2 disc is near the 16 GiB the check covers, so such a request cannot be a game.
     if ((game->flags & INSTALL_FLAG_CHECK) != 0 && blocks > INSTALL_MAX_CHECKSUMS)
     {
-        return -EFBIG;
+        return -EINVAL;
     }
 
     make_name(game, partition_name);
@@ -384,6 +441,21 @@ int install_begin(const struct install_game *game, char *name, u32 *parts)
     if (status == 0)
     {
         status = games_check_new(partition_name, game->disc_id);
+    }
+
+    if (status < 0)
+    {
+        return status;
+    }
+
+    // Where new partitions must end, read only: an APA-Jail disk's APA area, and
+    // 128 GiB on a disk Sony's 28-bit software reads. With an APA-Jail mark but no
+    // APA area to read, no place is known to be safe (-EFBIG).
+    unsigned long long apa_end;
+    status = setup_apa_limit(&apa_end, NULL);
+    if (status >= 0)
+    {
+        status = check_room_in_apa_area((u32)sectors, apa_end);
     }
 
     if (status < 0)
@@ -399,8 +471,14 @@ int install_begin(const struct install_game *game, char *name, u32 *parts)
         return status;
     }
 
-    status = plan_parts(partition, game, plan, parts);
-    plan_count = *parts;
+    // Past that end, the game is removed below like any install that fails here.
+    status = jail_check_partition(partition, apa_end);
+    if (status == 0)
+    {
+        status = plan_parts(partition, game, plan, parts);
+        plan_count = *parts;
+    }
+
     // A game removed from this place can have left its header behind. It is
     // cleared now, so the partition never shows a header until this one is written.
     static u8 zeros[HEADER_BYTES] __attribute__((aligned(64)));

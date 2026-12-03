@@ -30,6 +30,12 @@ public partial class MainWindow : LoadoutWindow
 
     private const string BoundsKey = "window";
 
+    // The target picker's pick: "ps2", or a drive's key.
+    private const string TargetKey = "target";
+
+    // Waits for Windows to settle after a drive comes or goes, then lists the drives again.
+    private DispatcherTimer? _driveRefresh;
+
     private readonly UiStateStore _uiState;
     private readonly OperationLog _log = new();
     private readonly UpdateInstaller _updates;
@@ -47,7 +53,7 @@ public partial class MainWindow : LoadoutWindow
     private bool _closeWithoutAsking;
 
     // The pages' lists, by their names: Ctrl+A and Esc pick in the one the page shows, wherever the keyboard is on it.
-    private static readonly string[] PageLists = ["Installed games", "Install queue", "Backed-up discs", "Games and their artwork", "Log"];
+    private static readonly string[] PageLists = ["Installed games", "Install queue", "Backed-up discs", "Games and their artwork", "Apps on the PS2", "Log"];
 
     public MainWindow()
     {
@@ -58,6 +64,8 @@ public partial class MainWindow : LoadoutWindow
         _uiState = new UiStateStore(layout.DatabaseFile);
         TableColumns.Store = _uiState;
         var artworkCache = new ArtworkCache(layout.ArtworkCache);
+        var drives = DriveAccess(_log);
+        var loaderFiles = new LoaderFileStore(layout.DatabaseFile);
         var viewModel = new MainViewModel(
             settingsStore,
             new InstalledGameListStore(layout.DatabaseFile),
@@ -71,11 +79,57 @@ public partial class MainWindow : LoadoutWindow
             BundledBay,
             new Loadout.Updates.GitHubReleaseFeed(Http, ProductInfo.Version),
             // Redump's list (about 1.3 MB) is kept in the data folder beside the database.
-            new Loadout.Discs.RedumpDatCache(Downloads, Path.GetDirectoryName(layout.DatabaseFile)!, ProductInfo.Version));
+            new Loadout.Discs.RedumpDatCache(Downloads, Path.GetDirectoryName(layout.DatabaseFile)!, ProductInfo.Version),
+            drives.Finder,
+            ReadTarget(),
+            key => _uiState.Set(TargetKey, key),
+            new DriveSetupStore(layout.DatabaseFile),
+            (drive, initial, first) => DriveSetupDialog.Ask(this, drive, initial, first),
+            action => Dispatcher.BeginInvoke(action, DispatcherPriority.Background),
+            new NhddlSource(
+                cancellationToken => Loadout.Drives.NhddlPackage.LatestAsync(Http, ProductInfo.Version, cancellationToken),
+                (release, cancellationToken) => Loadout.Drives.NhddlPackage.DownloadAsync(Downloads, ProductInfo.Version, release, cancellationToken)),
+            loaderFiles,
+            question => QuestionDialog.Answer(this, question),
+            ElevatedPrepare.RunAsync,
+            StartOptions.Current.TestDrives,
+            drives.Ejector,
+            // The Apps page's apps: each project's releases on GitHub, each file checked against its SHA-256.
+            new AppSource(
+                (app, cancellationToken) => Loadout.Apps.AppVersions.ListAsync(Http, ProductInfo.Version, app, cancellationToken),
+                (release, cancellationToken) => Loadout.Apps.AppReleases.DownloadProgramAsync(Downloads, ProductInfo.Version, release, loaderFiles, cancellationToken),
+                (release, cancellationToken) => Loadout.Apps.AppVersions.NhddlAsync(Http, ProductInfo.Version, release, cancellationToken),
+                (release, file, program, cancellationToken) => Loadout.Apps.ReleasePrograms.FindAsync(Downloads, ProductInfo.Version, release, file, program, cancellationToken)),
+            setup => VersionDialog.Ask(this, setup),
+            // The GitHub projects this PC follows, beside the apps Loadout carries.
+            new FollowedAppStore(layout.DatabaseFile),
+            // PS2 Setup's records of the copies it keeps on this PC, and of the writes it notes, for a save cut short.
+            new SetupCopyStore(layout.DatabaseFile));
         DataContext = viewModel;
+        // Add item…'s "Another program on the PS2…": its paths dialog.
+        viewModel.Setup.AskPaths = paths => MenuPathsDialog.Ask(this, paths);
+        // A status panel's link, on any page: "Open PS2 Setup" beside a save cut short; "Open Settings" beside PS2 Setup's
+        // Couldn't reach Loadout Bay, with the keyboard in the PS2's address box.
+        AddHandler(StatusPanel.LinkClickedEvent, new RoutedEventHandler((_, e) =>
+        {
+            if (e.OriginalSource is StatusPanel { Status: { } status })
+            {
+                viewModel.FollowLink(status.Link);
+                if (status.Link == Loadout.Setup.SetupTexts.SettingsLink)
+                {
+                    Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => FindNamed<AddressEditor>(PageHost, "AddressBox")?.FocusFirst());
+                }
+            }
+        }));
         // Back up discs' news while Loadout isn't in front: a Windows notification, and a flashing taskbar button.
         var notifier = new DesktopNotifier(this, () => viewModel.ShowBackupCommand.Execute(null));
         viewModel.Backup.Notice += (_, notice) => notifier.Show(notice.Title, notice.Text, needsUser: notice.Kind != BackupNoticeKind.BackedUp);
+        // Installs (from Install or Back up discs) that end while Loadout isn't in front; the click opens Install.
+        viewModel.Install.Ended += (_, status) => notifier.Show(
+            status.Headline,
+            status.Detail,
+            needsUser: status.Kind != StatusKind.Ok,
+            opened: () => viewModel.ShowInstallCommand.Execute(null));
         Closed += (_, _) => notifier.Dispose();
 
         // Windows signing out or shutting down closes Loadout without the question.
@@ -176,8 +230,13 @@ public partial class MainWindow : LoadoutWindow
             model.Settings,
             _cannotUpdate is null ? _updates : null,
             _cannotUpdate,
-            () => model.Install.IsWorking || !model.Installed.CanConnect || model.Artwork.IsBusy,
-            _log);
+            () => model.Install.IsWorking || !model.Installed.CanConnect || model.Artwork.IsBusy || model.Apps.IsBusy || model.Setup.IsBusy,
+            _log)
+        {
+            // The restart drops PS2 Setup's changes not saved, so it asks first, as closing does, over the update's window.
+            MayRestart = () => model.CloseQuestion() is not { } unsaved
+                || QuestionDialog.Ask(OwnedWindows.OfType<UpdateDialog>().FirstOrDefault() ?? (Window)this, unsaved),
+        };
         UpdateDialog.Show(this, update, () => RestartAsNewVersion(model));
     }
 
@@ -242,12 +301,81 @@ public partial class MainWindow : LoadoutWindow
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(AppTheme.OnWindowMessage);
+        var source = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
+        source?.AddHook(AppTheme.OnWindowMessage);
+        source?.AddHook(OnDeviceChange);
         // The first time, this is where WPF centred the window, which is off the top of a screen shorter than the window.
         var bounds = _lastBounds ?? WindowPlacement.Read(this);
         if (bounds is not null)
         {
             WindowPlacement.Restore(this, WindowPlacement.KeepOnScreen(bounds));
+        }
+    }
+
+    // A drive plugged in or pulled out (WM_DEVICECHANGE: DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE): the target picker
+    // reads the drives again, once Windows has settled (it sends several messages for one drive).
+    private IntPtr OnDeviceChange(IntPtr window, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (message == 0x0219 && (wParam == 0x8000 || wParam == 0x8004))
+        {
+            _driveRefresh ??= new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) =>
+            {
+                _driveRefresh?.Stop();
+                (DataContext as MainViewModel)?.Target.Refresh();
+            }, Dispatcher);
+            _driveRefresh.Stop();
+            _driveRefresh.Start();
+        }
+
+        return IntPtr.Zero;
+    }
+
+    // The drives the target picker lists, and how each is ejected; for testing, virtual disks (--test-drives) and
+    // folders (--simulate-drive) too, a folder leaving the list when it is ejected.
+    private static (Loadout.Drives.IDriveFinder Finder, Loadout.Drives.IDriveEjector Ejector) DriveAccess(OperationLog log)
+    {
+        var start = StartOptions.Current;
+        var finders = new List<Loadout.Drives.IDriveFinder> { new Loadout.Drives.WindowsDriveFinder(start.TestDrives) };
+        if (start.TestDrives)
+        {
+            log.Add("The target picker lists virtual disks too, for testing (--test-drives).");
+        }
+
+        var simulated = new List<Loadout.Drives.SimulatedDriveSpec>();
+        foreach (var text in start.SimulatedDrives)
+        {
+            try
+            {
+                var spec = Loadout.Drives.SimulatedDriveSpec.Parse(text);
+                simulated.Add(spec);
+                log.Add("The target picker lists the folder " + spec.Folder + " as a " + spec.FileSystem + " drive, for testing.");
+            }
+            catch (FormatException ex)
+            {
+                log.Add(StartOptions.SimulateDriveSwitch + " " + text + ": " + ex.Message);
+            }
+        }
+
+        var folders = simulated.Count > 0 ? new Loadout.Drives.SimulatedDriveFinder(simulated) : null;
+        if (folders is not null)
+        {
+            finders.Add(folders);
+        }
+
+        var ejector = new Loadout.Drives.DriveEjector(new Loadout.Drives.WindowsDriveEjector(), folders);
+        return (finders.Count == 1 ? finders[0] : new Loadout.Drives.CombinedDriveFinder(finders), ejector);
+    }
+
+    // A pick that can't be read is the PS2, as on a first start.
+    private string? ReadTarget()
+    {
+        try
+        {
+            return _uiState.Get(TargetKey);
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException)
+        {
+            return null;
         }
     }
 
@@ -267,17 +395,25 @@ public partial class MainWindow : LoadoutWindow
 
     protected override void OnClosing(CancelEventArgs e)
     {
-        // A backup or an install under way: closing stops it, so Loadout asks first.
-        if (!_closeWithoutAsking && DataContext is MainViewModel model && model.CloseWarning() is { } warning
-            && !QuestionDialog.Ask(this, new Question(
-                "Close Loadout?",
-                warning,
-                "_Close anyway",
-                "_Keep Loadout open",
-                QuestionKind.Warn,
-                Destructive: true)))
+        // A backup or an install under way: closing stops it, so Loadout asks first; then PS2 Setup's changes not saved,
+        // which closing drops. Neither when Windows ends the session or an update restarts Loadout.
+        if (!_closeWithoutAsking && DataContext is MainViewModel model)
         {
-            e.Cancel = true;
+            if (model.CloseWarning() is { } warning
+                && !QuestionDialog.Ask(this, new Question(
+                    "Close Loadout?",
+                    warning,
+                    "_Close anyway",
+                    "_Keep Loadout open",
+                    QuestionKind.Warn,
+                    Destructive: true)))
+            {
+                e.Cancel = true;
+            }
+            else if (model.CloseQuestion() is { } unsaved && !QuestionDialog.Ask(this, unsaved))
+            {
+                e.Cancel = true;
+            }
         }
 
         base.OnClosing(e);
@@ -386,31 +522,6 @@ public partial class MainWindow : LoadoutWindow
         }
     }
 
-    // Segments: the arrow keys choose the next or previous one, as Windows' own radio groups do; no wrap.
-    private void Segments_OnPreviewKeyDown(object sender, KeyEventArgs e)
-    {
-        var step = e.Key switch
-        {
-            Key.Left or Key.Up => -1,
-            Key.Right or Key.Down => 1,
-            _ => 0,
-        };
-        var segments = ((Panel)sender).Children.OfType<RadioButton>().ToList();
-        var index = segments.FindIndex(segment => segment.IsKeyboardFocused);
-        if (step == 0 || index < 0)
-        {
-            return;
-        }
-
-        e.Handled = true;
-        var next = index + step;
-        if (next >= 0 && next < segments.Count)
-        {
-            segments[next].IsChecked = true;
-            segments[next].Focus();
-        }
-    }
-
     private void CopyAllLogs_OnClick(object sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel model && model.Logs.Lines.Count > 0)
@@ -454,10 +565,28 @@ public partial class MainWindow : LoadoutWindow
         }
     }
 
-    // The About page's links: the button's Tag is the https address, opened in the default browser.
+    // MORE APPS' ▾: its menu opens under it on a click, as a split button's does.
+    private void MoreAppsMenu_OnClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { ContextMenu: { } menu } button)
+        {
+            menu.PlacementTarget = button;
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            menu.DataContext = button.DataContext;
+            menu.IsOpen = true;
+        }
+    }
+
+    // The About page's and the Apps page's links: the button's Tag is the https address, opened in the default browser.
     private void OpenLink_OnClick(object sender, RoutedEventArgs e)
     {
-        if (sender is not FrameworkElement { Tag: string address }
+        var address = (sender as FrameworkElement)?.Tag switch
+        {
+            string text => text,
+            Uri link => link.AbsoluteUri,
+            _ => null,
+        };
+        if (address is null
             || !Uri.TryCreate(address, UriKind.Absolute, out var uri)
             || uri.Scheme != Uri.UriSchemeHttps)
         {
@@ -527,6 +656,22 @@ public partial class MainWindow : LoadoutWindow
 
     private void ArtworkList_OnSelectionChanged(object sender, SelectionChangedEventArgs e) => PickArtwork(sender);
 
+    // A drive's games: SelectedItems can't be bound, so Remove and Give memory cards get the picked rows from here.
+    private void DriveList_OnSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (sender is ListView list && list.DataContext is DriveGamesViewModel drive)
+        {
+            drive.SetSelection([.. list.SelectedItems.OfType<Loadout.Drives.DriveGame>()]);
+        }
+    }
+
+    // Made again as its page shows, the list may have its pick back from the binding before it could say so: it says so now.
+    private void DriveList_Loaded(object sender, RoutedEventArgs e)
+    {
+        GameList_Loaded(sender, e);
+        DriveList_OnSelectionChanged(sender, null!);
+    }
+
     // The list is made again each time its page shows, with nothing picked: the buttons then act on every game.
     private void ArtworkList_Loaded(object sender, RoutedEventArgs e)
     {
@@ -544,7 +689,8 @@ public partial class MainWindow : LoadoutWindow
 
     // Keys for the page shown that nothing on it took first. Ctrl+A picks every row of its list and Esc none (not while
     // typing); F5 reads the list again; Ctrl+O adds files on Install; on Installed Games, F2, or Enter in the list, goes to
-    // the picked game's title, and Ctrl+S saves it.
+    // the picked game's title, and Ctrl+S saves it; on PS2 Setup, Ctrl+Tab and Ctrl+Shift+Tab switch its tabs, and Ctrl+S
+    // is the shown tab's Save….
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
@@ -554,6 +700,7 @@ public partial class MainWindow : LoadoutWindow
         }
 
         var ctrl = Keyboard.Modifiers == ModifierKeys.Control;
+        var ctrlShift = Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift);
         var plain = Keyboard.Modifiers == ModifierKeys.None;
         var typing = Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase or PasswordBox or ComboBox;
         var page = model.SelectedPage.Content;
@@ -576,18 +723,35 @@ public partial class MainWindow : LoadoutWindow
                 install.AddFilesCommand.Execute(null);
                 e.Handled = true;
                 break;
-            case Key.F2 when plain && page is InstalledGamesViewModel:
-            case Key.Enter when plain && page is InstalledGamesViewModel && list is { IsKeyboardFocusWithin: true }:
+            case Key.F2 when plain && page is InstalledGamesViewModel or DriveGamesViewModel:
+            case Key.Enter when plain && page is InstalledGamesViewModel or DriveGamesViewModel && list is { IsKeyboardFocusWithin: true }:
                 e.Handled = FocusTitle();
                 break;
             case Key.S when ctrl && page is InstalledGamesViewModel { CanSave: true } installed:
                 installed.SaveEditCommand.Execute(null);
                 e.Handled = true;
                 break;
+            case Key.S when ctrl && page is DriveGamesViewModel { CanSave: true } drive:
+                drive.SaveEditCommand.Execute(null);
+                e.Handled = true;
+                break;
+            case Key.Tab when (ctrl || ctrlShift) && page is SetupViewModel { ShowsTabs: true } setup:
+                setup.SwitchTab(back: ctrlShift);
+                e.Handled = true;
+                break;
+            case Key.S when ctrl && page is SetupViewModel { ShowsTabs: true, TabContent: OplTabViewModel opl }:
+                opl.SaveCommand.Execute(null);
+                e.Handled = true;
+                break;
+            case Key.S when ctrl && page is SetupViewModel { ShowsTabs: true, TabContent: MenuTabViewModel menu }:
+                menu.SaveCommand.Execute(null);
+                e.Handled = true;
+                break;
         }
     }
 
-    // F5: Back up discs looks through its folder again; Installed Games and Artwork read the list from Loadout Bay again.
+    // F5: Back up discs looks through its folder again; Installed Games and Artwork read the list from Loadout Bay again,
+    // Apps the apps, and PS2 Setup the PS2's setup (asking first while a tab has changes not saved).
     private static bool ReadAgain(MainViewModel model, object? page)
     {
         switch (page)
@@ -595,8 +759,20 @@ public partial class MainWindow : LoadoutWindow
             case BackupViewModel backup:
                 backup.RefreshList();
                 return true;
+            case ArtworkViewModel when model.Target.Drive is not null:
+                model.DriveGames.ReadCommand.Execute(null);
+                return true;
             case InstalledGamesViewModel or ArtworkViewModel when model.Installed.CanConnect:
                 model.Installed.ConnectCommand.Execute(null);
+                return true;
+            case DriveGamesViewModel drive:
+                drive.ReadCommand.Execute(null);
+                return true;
+            case AppsViewModel { IsIdle: true } apps:
+                apps.RefreshCommand.Execute(null);
+                return true;
+            case SetupViewModel { IsIdle: true } setup:
+                setup.ConnectCommand.Execute(null);
                 return true;
             default:
                 return false;

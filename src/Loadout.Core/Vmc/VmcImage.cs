@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using static Loadout.Cards.McLayout;
 
 namespace Loadout.Vmc;
 
@@ -16,30 +17,6 @@ public static class VmcImage
 
     /// <summary>The size of Sony's own cards, which every game's saves fit in.</summary>
     public const int DefaultSize = 8;
-
-    private const int ClusterBytes = 1024;
-    private const int PageBytes = 512;
-    private const int PagesPerCluster = ClusterBytes / PageBytes;
-    private const int PagesPerBlock = 16;
-    private const int ClustersPerBlock = PagesPerBlock / PagesPerCluster;
-    private const int FatEntriesPerCluster = ClusterBytes / 4;
-    private const int ListEntries = 32;
-    private const int EntryBytes = 512;
-
-    // Directory entry modes, as Sony's memory card manager sets them.
-    private const ushort Readable = 0x0001;
-    private const ushort Writable = 0x0002;
-    private const ushort Executable = 0x0004;
-    private const ushort Directory = 0x0020;
-    private const ushort Mode0400 = 0x0400;
-    private const ushort Hidden = 0x2000;
-    private const ushort Exists = 0x8000;
-
-    private const uint FreeCluster = 0x7FFFFFFF;
-    private const uint EndOfChain = 0xFFFFFFFF;
-
-    /// <summary>The PS2 keeps memory card times in Japan time.</summary>
-    private static readonly TimeSpan JapanTime = TimeSpan.FromHours(9);
 
     public static byte[] Create(int megabytes, DateTimeOffset now)
     {
@@ -86,8 +63,8 @@ public static class VmcImage
         var root = Cluster(image, firstAllocatable, 1);
         root.Clear();
         var time = now.ToOffset(JapanTime);
-        WriteEntry(root, Exists | Mode0400 | Directory | Readable | Writable | Executable, time, ".");
-        WriteEntry(root[EntryBytes..], Exists | Hidden | Mode0400 | Directory | Writable | Executable, time, "..");
+        WriteEntry(root, Exists | Mode0400 | Folder | Readable | Writable | Executable, time, ".");
+        WriteEntry(root[EntryBytes..], Exists | Hidden | Mode0400 | Folder | Writable | Executable, time, "..");
 
         var superblock = image.AsSpan(0, 384);
         Encoding.ASCII.GetBytes("Sony PS2 Memory Card Format 1.2.0.0").CopyTo(superblock);

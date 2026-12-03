@@ -1,0 +1,22 @@
+Save files for Task 7 (project 3, Memory cards), made on 2026-12-02 by the tests' own converter, SaveFileWriters.cs (with
+its LZARI encoder), from two synthetic saves in SaveFilesTests.cs. No game's data, and no other tool wrote them: they show
+that a reader and the converter agree, not that other tools' files read.
+
+three-files.*  "Loadout test 27": BASLUS-99927LOADOUT with icon.sys (964 bytes), list.ico (1,000) and data.bin (1,025).
+empty-file.*   "Loadout test 28": BASLUS-99928LOADOUT with ABCDEFGHIJKLMNOPQRSTUVWXYZ0123 (3,000 bytes, a name of 30) and
+               empty.dat (0 bytes), the last file.
+
+Each file's times and mode are its own, but in the .max files, which have none. The bytes are CardFixtureBuilder's pattern
+((k * 7 + n) & 0xFF), icon.sys aside. An .sps and its .xps are the same bytes. The .psv has no signature.
+
+Size   SHA-256                                                            File
+  711  8e07b7aaed4bd1790a31e7e0791637970a28fc0650952ab2320e1f0a2ae44008  three-files.cbs
+  603  6cf8ab622823ad968d42831c2517b65793923b56f58f795a89c2f64ae3d13aa7  three-files.max
+7,168  bb9a30e505c762b65158c00666aeea265bb8a663de03452aefb3d1296cfce88f  three-files.psu
+3,329  ce848c2ba16136a9a5b8e74e94754633eff0d5437e2707d0178f8eefc7085e47  three-files.psv
+4,055  fc5996d1225d94b1cb6146d429493dac4848fefb6166424c5aa0d765fca078e0  three-files.sps, three-files.xps
+  684  138c75acecec1bb781180b476a17d25848d2325701d108f6abd5ec18b4d3f19b  empty-file.cbs
+  585  efef8919c00afa74b1309d251007504cb8e5a586d0370afdc5de8ba2bfb4a69d  empty-file.max
+5,632  56fbe2d18cd1224ae5842807bb6376466e1cee0395f946aa4025f5601155ae78  empty-file.psu
+3,280  540bf44779bcb0ff17283cb68321d794017db9179124a06caf1c92f13eefe0a5  empty-file.psv
+3,816  f9ad3771289d196940b90624b8c2711340d3c2686c41a35477ef18a10a6884fb  empty-file.sps, empty-file.xps

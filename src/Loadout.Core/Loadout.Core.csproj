@@ -11,6 +11,8 @@
 
   <ItemGroup>
     <EmbeddedResource Include="ThirdParty\OplVmcGroups\vmc-groups.txt" LogicalName="Loadout.Vmc.vmc-groups.txt" />
+    <EmbeddedResource Include="ThirdParty\OplIcon\icon.sys" LogicalName="Loadout.Setup.icon.sys" />
+    <EmbeddedResource Include="ThirdParty\OplIcon\opl.icn" LogicalName="Loadout.Setup.opl.icn" />
   </ItemGroup>
 
   <ItemGroup>

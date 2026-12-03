@@ -1,0 +1,42 @@
+boot_auto = $HOSDSYS
+OSDSYS_video_mode = AUTO
+OSDSYS_selected_color = 0x10,0x80,0xE0,0x80
+OSDSYS_unselected_color = 0x33,0x33,0x33,0x80
+OSDSYS_scroll_menu = 1
+OSDSYS_menu_x = 320
+OSDSYS_menu_y = 110
+OSDSYS_enter_x = 30
+OSDSYS_enter_y = -1
+OSDSYS_version_x = -1
+OSDSYS_version_y = -1
+OSDSYS_cursor_max_velocity = 1500
+OSDSYS_cursor_acceleration = 150
+OSDSYS_left_cursor =
+OSDSYS_right_cursor =
+OSDSYS_menu_top_delimiter =
+OSDSYS_menu_bottom_delimiter =
+OSDSYS_num_displayed_items = 5
+OSDSYS_Skip_Disc = 0
+cdrom_skip_ps2logo = 0
+cdrom_disable_gameid = 0
+cdrom_use_dkwdrv = 0
+ps1drv_enable_fast = 0
+ps1drv_enable_smooth = 0
+ps1drv_use_ps1vn = 1
+app_gameid = 1
+name_OSDSYS_ITEM_1 = Open PS2 Loader
+path1_OSDSYS_ITEM_1 = hdd0:__system/launcher/OPNPS2LD.ELF
+arg_OSDSYS_ITEM_1 = -titleid=OPNPS2LD
+name_OSDSYS_ITEM_2 = POPSLoader
+path1_OSDSYS_ITEM_2 = ata:/POPS/POPSLOADER.ELF
+arg_OSDSYS_ITEM_2 = -page=ata
+arg_OSDSYS_ITEM_2 = -titleid=POPSLOADER
+name_OSDSYS_ITEM_3 = BB Navigator
+path1_OSDSYS_ITEM_3 = hdd0:__system/p2lboot/osdboot.elf
+arg_OSDSYS_ITEM_3 = -titleid=SCPN-601.60
+name_OSDSYS_ITEM_4 = wLaunchELF
+path1_OSDSYS_ITEM_4 = ata:/APPS/APP_WLE-R3Z/WLE-R3Z.ELF
+arg_OSDSYS_ITEM_4 = -titleid=APP_WLER3Z
+name_OSDSYS_ITEM_5 = GSM
+path1_OSDSYS_ITEM_5 = ata:/APPS/APP_GSM/GSM.ELF
+arg_OSDSYS_ITEM_5 = -titleid=APP_GSM

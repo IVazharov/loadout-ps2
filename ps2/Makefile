@@ -19,8 +19,8 @@ NETMAN_OBJS = $(NETMAN_DIR)/src/netman.o $(NETMAN_DIR)/src/rpc_client.o $(NETMAN
 ELF_LOADER_DIR = third_party/ps2sdk-elf-loader2
 
 EE_BIN = loadout-bay.elf
-EE_OBJS = src/main.o src/bench.o src/config.o src/control.o src/discovery.o src/disk.o src/files.o src/games.o src/install.o src/layout.o src/font_data.o src/gfx.o src/netscreen.o src/pad.o src/ui.o src/widgets.o src/upgrade.o src/wire.o $(NETMAN_OBJS) $(IRX:%=build/%_irx.o) build/loadout_hdd_irx.o
-EE_LIBS = -lgskit -ldmakit -lpad -lpatches -lfileXio -lps2ip -lelf-loader2 -lm
+EE_OBJS = src/main.o src/bench.o src/config.o src/control.o src/discovery.o src/disk.o src/files.o src/games.o src/guard.o src/install.o src/jail.o src/launchers.o src/layout.o src/paths.o src/setup.o src/sha256.o src/font_data.o src/gfx.o src/netscreen.o src/pad.o src/ui.o src/widgets.o src/upgrade.o src/wire.o $(NETMAN_OBJS) $(IRX:%=build/%_irx.o) build/loadout_hdd_irx.o
+EE_LIBS = -lgskit -ldmakit -lpad -lpatches -lfileXio -lps2ip -lelf-loader2 -lmc -lcdvd -lm
 EE_CFLAGS += -Wall -Wextra -Werror -DLOADOUT_VERSION=\"$(VERSION)\"
 EE_INCS += -I$(NETMAN_DIR)/src/include -I$(ELF_LOADER_DIR) -I$(GSKIT)/include
 EE_LDFLAGS += -L$(GSKIT)/lib
@@ -47,6 +47,18 @@ test:
 	@mkdir -p build/test
 	cc -Wall -Wextra -Werror -Itests/include -Isrc -o build/test/config_test tests/config_test.c src/config.c
 	./build/test/config_test
+	cc -Wall -Wextra -Werror -Itests/include -Isrc -o build/test/guard_test tests/guard_test.c src/guard.c
+	./build/test/guard_test
+	cc -Wall -Wextra -Werror -Itests/include -Isrc -o build/test/launchers_test tests/launchers_test.c src/launchers.c src/guard.c
+	./build/test/launchers_test
+	cc -Wall -Wextra -Werror -Itests/include -Isrc -o build/test/sha256_test tests/sha256_test.c src/sha256.c
+	./build/test/sha256_test
+	cc -Wall -Wextra -Werror -Itests/include -Isrc -o build/test/jail_test tests/jail_test.c src/jail.c
+	./build/test/jail_test
+	cc -Wall -Wextra -Werror -Itests/include -Isrc -o build/test/setup_test tests/setup_test.c src/setup.c src/launchers.c src/guard.c src/config.c
+	./build/test/setup_test
+	cc -Wall -Wextra -Werror -Itests/include -Isrc -o build/test/paths_test tests/paths_test.c src/paths.c src/guard.c src/config.c
+	./build/test/paths_test
 
 .PHONY: all clean test
 

@@ -4,8 +4,11 @@ using Loadout.Bay;
 
 namespace Loadout.App;
 
-/// <summary>What a Find Bay search found, and what to add when it found nothing.</summary>
-public sealed record BaySearchResult(IReadOnlyList<FoundBay> Found, bool NoNetwork, string CutNote);
+/// <summary>
+/// What a Find Bay search found, and what to add when it found nothing; <see cref="Off"/> when the search is off
+/// (<see cref="NetworkSearch.Variable"/>), so nothing was searched.
+/// </summary>
+public sealed record BaySearchResult(IReadOnlyList<FoundBay> Found, bool NoNetwork, string CutNote, bool Off = false);
 
 /// <summary>
 /// One Find Bay search, for Settings, the Installed Games empty state and the
@@ -19,12 +22,19 @@ public static class BaySearch
 
     /// <summary>
     /// Runs the search from the UI thread; <paramref name="note"/> hears "Asking the network…" and then the
-    /// sweep's progress, on the UI thread.
+    /// sweep's progress, on the UI thread. With the search off (<see cref="StartOptions.Search"/>) it sends nothing and
+    /// hears nothing: the result is <see cref="BaySearchResult.Off"/>.
     /// </summary>
     public static async Task<BaySearchResult> RunAsync(Action<string> note, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(note);
-        var networks = BayDiscovery.LocalNetworks();
+        var search = StartOptions.Current.Search;
+        if (search.Off)
+        {
+            return new BaySearchResult([], false, "", Off: true);
+        }
+
+        var networks = search.Networks();
         if (networks.Count == 0)
         {
             return new BaySearchResult([], true, "");
@@ -42,7 +52,7 @@ public static class BaySearch
                 note(Checking(ranges, step));
             }
         });
-        var found = await BayDiscovery.FindAsync(networks, progress, cancellationToken);
+        var found = await search.FindAsync(networks, progress, cancellationToken);
         return new BaySearchResult(found, false, CutNote(ranges));
     }
 

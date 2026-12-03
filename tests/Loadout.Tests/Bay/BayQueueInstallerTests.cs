@@ -136,6 +136,91 @@ public sealed class BayQueueInstallerTests : IDisposable
         Assert.NotNull(run.Library);
     }
 
+    [Theory]
+    [InlineData("apa_jail=0\napa_limit=268435456\napa_past_limit=0\n", "There isn't room for this game in the first 128 GB of this disk, the part Sony's HDD Browser can read.")]
+    [InlineData("apa_jail=1\napa_limit=41945088\napa_past_limit=0\n", "There isn't room in the PS2's part of this disk for this game.")]
+    [InlineData("apa_jail=1\n", "There isn't room in the PS2's part of this disk for this game.")]
+    public async Task AGamePastWhereNewPartitionsMustEndIsSkippedSayingWhy(string limit, string why)
+    {
+        // FREE_SPACE counts only the part within the limit: a fenced disk's total is at most the limit.
+        using var bay = new FakeLoadoutBay(disk: Disk with { TotalSectors = BayDiskLimit.SonySectors })
+        {
+            InstallBeginStatus = BayWire.StatusTooLarge,
+            ConsoleInfo = "romver=0160EC20020319\nhdd_boot=unknown\nopl_partition=+OPL\nopl_free=66756608\n" + limit,
+        };
+
+        var run = await BayQueueInstaller.RunAsync(
+            "127.0.0.1", [Image("SLUS-20043", "One", 2), Image("SLUS-20044", "Two", 2)], port: bay.Port, dataPort: bay.DataPort);
+
+        Assert.Equal([BayInstallOutcome.DoesNotFit, BayInstallOutcome.DoesNotFit], run.Results.Select(result => result.Outcome));
+        Assert.All(run.Results, result => Assert.EndsWith(" was skipped: " + why, result.Message, StringComparison.Ordinal));
+        // The cause is asked once a run.
+        Assert.Single(bay.Commands, command => command == BayWire.CommandConsoleInfo);
+    }
+
+    [Theory]
+    [InlineData("apa_jail=0\napa_limit=268435456\napa_past_limit=0\n", " was skipped: There isn't room for this game in the first 128 GB of this disk, the part Sony's HDD Browser can read.")]
+    [InlineData("apa_jail=1\napa_limit=41945088\napa_past_limit=0\n", " was skipped: There isn't room in the PS2's part of this disk for this game.")]
+    [InlineData("apa_jail=0\napa_limit=0\napa_past_limit=0\n", " GB free.")]
+    public async Task AGameTheFreeSpaceWithinTheLimitCantHoldIsSkippedSayingWhy(string limit, string ending)
+    {
+        // FREE_SPACE counts only the room within the limit, so a fenced disk with its list at the 128 GB line has none:
+        // the game is skipped before Loadout Bay is asked to make it, in the words of the cause, asked once a run.
+        using var bay = new FakeLoadoutBay(disk: new BayFreeSpace(TotalSectors: 268435456, FreeSectors: 0))
+        {
+            ConsoleInfo = "romver=0160EC20020319\nhdd_boot=unknown\nopl_partition=+OPL\nopl_free=66756608\n" + limit,
+        };
+
+        var run = await BayQueueInstaller.RunAsync(
+            "127.0.0.1", [Image("SLUS-20043", "One", 2), Image("SLUS-20044", "Two", 2)], port: bay.Port, dataPort: bay.DataPort);
+
+        Assert.Equal([BayInstallOutcome.DoesNotFit, BayInstallOutcome.DoesNotFit], run.Results.Select(result => result.Outcome));
+        Assert.All(run.Results, result => Assert.EndsWith(ending, result.Message, StringComparison.Ordinal));
+        Assert.Empty(bay.InstallRequests);
+        Assert.Single(bay.Commands, command => command == BayWire.CommandConsoleInfo);
+    }
+
+    [Fact]
+    public async Task AGameSkippedForRoomOnADiskOf128GbOrLessKeepsTheNumbers()
+    {
+        // Sony's 40 GB disk with the HDD Browser, simply full: Loadout Bay 0.12.0-dev.62 to dev.67 told the 128 GB line
+        // past the disk's end, which keeps nothing out, so the skip gives the numbers, not the 128 GB words.
+        using var bay = new FakeLoadoutBay(disk: new BayFreeSpace(TotalSectors: 0x05000000, FreeSectors: 0))
+        {
+            ConsoleInfo = "romver=0160EC20020319\nhdd_boot=1\nopl_partition=+OPL\nopl_free=66756608\napa_jail=0\napa_limit=268435456\napa_past_limit=0\n"
+                + "config_unparsed=0\nmarker=hdd0:__system/osd100/hosdsys.elf\n",
+        };
+
+        var run = await BayQueueInstaller.RunAsync("127.0.0.1", [Image("SLUS-20043", "One", 2)], port: bay.Port, dataPort: bay.DataPort);
+
+        var message = Assert.Single(run.Results).Message;
+        Assert.Contains(" was skipped: it needs ", message, StringComparison.Ordinal);
+        Assert.EndsWith(" GB free.", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AGameSkippedForRoomOnALoadoutBayThatCantSayTheLimitKeepsTheNumbers()
+    {
+        using var bay = new FakeLoadoutBay(disk: new BayFreeSpace(TotalSectors: 268435456, FreeSectors: 0)) { KnowsPaths = false };
+
+        var run = await BayQueueInstaller.RunAsync("127.0.0.1", [Image("SLUS-20043", "One", 2)], port: bay.Port, dataPort: bay.DataPort);
+
+        var message = Assert.Single(run.Results).Message;
+        Assert.Contains(" was skipped: it needs ", message, StringComparison.Ordinal);
+        Assert.EndsWith(" GB free.", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ARefusalPastTheApaAreaFromALoadoutBayThatCantSayWhyKeepsTheApaJailWords()
+    {
+        using var bay = new FakeLoadoutBay(disk: Disk) { InstallBeginStatus = BayWire.StatusTooLarge, KnowsPaths = false };
+
+        var run = await BayQueueInstaller.RunAsync("127.0.0.1", [Image("SLUS-20043", "One", 2)], port: bay.Port, dataPort: bay.DataPort);
+
+        Assert.EndsWith(" was skipped: There isn't room in the PS2's part of this disk for this game.", Assert.Single(run.Results).Message, StringComparison.Ordinal);
+        Assert.NotNull(run.Library);
+    }
+
     [Fact]
     public async Task EachResultIsReportedAsItsGameFinishes()
     {

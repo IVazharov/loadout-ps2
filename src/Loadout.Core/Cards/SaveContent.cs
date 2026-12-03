@@ -1,0 +1,61 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace Loadout.Cards;
+
+/// <summary>
+/// A file of a save. <see cref="Name"/> holds the name's bytes one character each (Latin-1); <see cref="Mode"/> is the
+/// entry's as a card keeps it, such as 0x8417; the times are UTC.
+/// </summary>
+public sealed record SaveFile(string Name, byte[] Data, ushort Mode, DateTime Created, DateTime Modified);
+
+/// <summary>
+/// A save: a folder on a card with its files, in the card's order, and the folders in it (<see cref="Folders"/>).
+/// <see cref="Folder"/> holds the name's bytes one character each (Latin-1); <see cref="Mode"/> is the folder entry's, such
+/// as 0x8427; the times are UTC.
+/// </summary>
+public sealed record SaveContent(string Folder, ushort Mode, DateTime Created, DateTime Modified, IReadOnlyList<SaveFile> Files)
+{
+    /// <summary>The folders in it, as homebrew has them; a game's save has none.</summary>
+    public IReadOnlyList<SaveContent> Folders { get; init; } = [];
+
+    /// <summary>The bytes of all its files, those of the folders in it too.</summary>
+    public long Bytes => Files.Sum(file => (long)file.Data.Length) + Folders.Sum(folder => folder.Bytes);
+
+    /// <summary>
+    /// What the save holds, as lower-case hex SHA-256: two saves with the same files are the same, whatever their folder,
+    /// modes and times. Over the files in the order of their paths' bytes (a name, or <c>folder/name</c> in a folder in the
+    /// save): each path, a 0 byte, the size as 64 bits little-endian, the bytes. A folder that holds nothing counts as
+    /// <c>folder/</c> with no bytes.
+    /// </summary>
+    public string ContentHash
+    {
+        get
+        {
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            Span<byte> size = stackalloc byte[9];
+            foreach (var (path, data) in Contents(string.Empty).OrderBy(file => file.Path, StringComparer.Ordinal))
+            {
+                hash.AppendData(Encoding.Latin1.GetBytes(path));
+                size[0] = 0;
+                BinaryPrimitives.WriteInt64LittleEndian(size[1..], data.Length);
+                hash.AppendData(size);
+                hash.AppendData(data);
+            }
+
+            return Convert.ToHexStringLower(hash.GetHashAndReset());
+        }
+    }
+
+    private IEnumerable<(string Path, byte[] Data)> Contents(string before) =>
+    [
+        .. Files.Select(file => (before + file.Name, file.Data)),
+        .. Folders.SelectMany(folder => folder.Files.Count + folder.Folders.Count == 0
+            ? [($"{before}{folder.Folder}/", [])]
+            : folder.Contents($"{before}{folder.Folder}/")),
+    ];
+}
+
+/// <summary>Everything on a card: the saves and other folders in its root, and the files beside them.</summary>
+public sealed record CardContents(IReadOnlyList<SaveContent> Folders, IReadOnlyList<SaveFile> RootFiles);

@@ -52,8 +52,17 @@ void ui_set_address(const char *ip, const char *netmask, const char *gateway);
 // The hard disk's size in GB, or 0 when there is none.
 void ui_set_disk(unsigned size_gb);
 
-// The part of it still free, in GB.
-void ui_set_disk_free(unsigned free_gb);
+// The part of the disk new games can go in: all of it, or only its first 128 GB (Sony's HDD Browser or the original
+// PSBBN reads it) or the PS2's part of an APA-Jail disk.
+enum ui_disk_part
+{
+    UI_DISK_WHOLE,
+    UI_DISK_FIRST_128_GB,
+    UI_DISK_PS2_PART
+};
+
+// The room still free for new games, in GB, of within_gb, the size of that part.
+void ui_set_disk_free(unsigned free_gb, unsigned within_gb, enum ui_disk_part part);
 
 // What is known of OPL's partition, where artwork, game settings, memory cards and Loadout Bay itself go.
 enum ui_opl

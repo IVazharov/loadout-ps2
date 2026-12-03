@@ -45,6 +45,10 @@ Back up discs can be tried without a scratched disc: start Loadout with `--simul
 
 For the other paths: `--simulate-disc "<a.iso>|<b.iso>"` gives a drive that holds the images in turn, the next one in it each time its tray closes (Keep going with a pile of discs; a cleaning then brings the next disc too). Each further `--simulate-disc` adds a drive, T: and so on. `--simulate-spinup <seconds>` makes the drives refuse to read for that long after a disc goes in and when Loadout starts, which shows "The drive can't read the disc yet". `--simulate-dirt 999999990-999999999` gives discs with no dirt.
 
+The target picker on Installed Games and Install lists only USB, SD and removable-media drives. To try it without one, `--simulate-drive "<folder>[|<file system>[|<GB>]]"` adds a folder as a drive (FAT32 and 16 GB unless given; each further one adds another), and `--test-drives` also lists virtual disks, such as a fixed .vhd attached in Windows, whose file PCSX2's USB Mass Storage Device can then read as a USB stick once it is detached.
+
+A test copy whose Loadout Bay doesn't answer would search the networks for one (Connect's search, and **Find Bay**), and another PS2 on the same network would answer it. Start the test copy with the environment variable `LOADOUT_NO_NETWORK_SEARCH=1` and it searches nothing: Connect only says that Loadout Bay doesn't answer, and Find Bay says in one line that the search is off. Loadout reads the variable once, as it starts; it isn't in the app's settings.
+
 ## Writes to the PS2's hard disk
 
 A wrong write can corrupt the PS2's hard disk, so:

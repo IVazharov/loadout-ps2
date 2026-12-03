@@ -99,14 +99,15 @@ public sealed class BayUpgradeTests
         var result = await BayUpgrade.RunAsync("127.0.0.1", Elf, save: true, port: bay.Port);
 
         Assert.False(result.Saved);
-        Assert.Equal("It wasn't started from a USB drive or the hard disk.", result.NotSaved);
+        Assert.Equal("It saves its update only over its own file, loadout-bay.elf, on the hard disk or a USB stick.", result.NotSaved);
         Assert.Single(bay.StartedElfs);
         Assert.Null(bay.SavedElf);
 
         using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
         await client.SendElfAsync(Elf);
         var error = await Assert.ThrowsAsync<LoadoutBayException>(() => client.SaveElfAsync());
-        Assert.Contains("not started from a USB drive", error.Message);
+        Assert.Contains("only over its own file, loadout-bay.elf", error.Message, StringComparison.Ordinal);
+        Assert.Equal(BayWire.StatusNotPermitted, error.Status);
     }
 
     [Fact]

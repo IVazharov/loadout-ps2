@@ -1,0 +1,705 @@
+<UserControl x:Class="Loadout.App.OplSettingsPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Loadout.App"
+             xmlns:c="clr-namespace:Loadout.App.Controls"
+             Loaded="Panel_OnLoaded"
+             Unloaded="Panel_OnUnloaded"
+             DataContextChanged="Panel_OnDataContextChanged">
+    <!-- PS2 Setup's tab "OPL's settings": the Settings page's layout with a 220 px label column; the form scrolls, the save
+         bar under it doesn't. Every value, row, note and changed mark comes from the tab's OplForm. -->
+    <UserControl.Resources>
+        <!-- The rail's amber bar at a changed setting's left edge; its room stays when it hides, so the labels don't move. -->
+        <Style x:Key="ChangedBar" TargetType="Rectangle">
+            <Setter Property="Width" Value="4" />
+            <Setter Property="Margin" Value="0,6,12,6" />
+            <Setter Property="DockPanel.Dock" Value="Left" />
+            <Setter Property="Fill" Value="{DynamicResource AppAccent}" />
+            <Setter Property="Visibility" Value="Hidden" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                    <Setter Property="Visibility" Value="Visible" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <!-- A row's note under its plain line: muted, or AppWarn (Tag true) for a refusal or a warning; none while empty. -->
+        <Style x:Key="RowNote" TargetType="TextBlock" BasedOn="{StaticResource SettingsNoteWide}">
+            <Style.Triggers>
+                <Trigger Property="Text" Value="">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </Trigger>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource AppWarn}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <!-- A note under a heading, across the whole width. -->
+        <Style x:Key="HeadNote" TargetType="TextBlock" BasedOn="{StaticResource RowNote}">
+            <Setter Property="Margin" Value="16,8,0,0" />
+        </Style>
+        <Style x:Key="HeadBorder" TargetType="Border" BasedOn="{StaticResource SettingsHead}">
+            <Setter Property="Margin" Value="16,24,0,4" />
+        </Style>
+        <!-- A Segment group, as the Settings theme switch. -->
+        <Style x:Key="SegmentGroup" TargetType="Border">
+            <Setter Property="HorizontalAlignment" Value="Left" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AppBorder}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="SnapsToDevicePixels" Value="True" />
+        </Style>
+        <Style x:Key="OplSegment" TargetType="RadioButton" BasedOn="{StaticResource Segment}">
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+        </Style>
+        <Style x:Key="OplBox" TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+            <Setter Property="Margin" Value="0,0,24,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+        </Style>
+        <!-- P30's eye inside the password box's right edge: an eye while the password is hidden, the eye struck through
+             while it shows; muted, the text colour on hover, the focus ring on the keyboard. -->
+        <Style x:Key="EyeButton" TargetType="ToggleButton">
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="Margin" Value="0,0,3,0" />
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource AppMuted}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border Background="Transparent">
+                            <Grid Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Path Stroke="{TemplateBinding Foreground}"
+                                      StrokeThickness="1.4"
+                                      StrokeLineJoin="Round"
+                                      Data="M1,8 C3.5,3.5 12.5,3.5 15,8 C12.5,12.5 3.5,12.5 1,8 Z M10.4,8 A2.4,2.4 0 1 1 5.6,8 A2.4,2.4 0 1 1 10.4,8 Z" />
+                                <Path x:Name="Slash"
+                                      Stroke="{TemplateBinding Foreground}"
+                                      StrokeThickness="1.4"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round"
+                                      Data="M2.5,14 L13.5,2"
+                                      Visibility="Collapsed" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Slash" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource AppText}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="{DynamicResource AppDisabled}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="FieldText" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+            <Setter Property="Width" Value="240" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="InputMethod.IsInputMethodEnabled" Value="False" />
+        </Style>
+        <!-- Restore previous settings…: a plain button, so it reads as one; off while it can't be used, its tooltip saying why. -->
+        <Style x:Key="BarRestore" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+        </Style>
+        <!-- A start mode's label: its plain words, and OPL's own name under them, muted, as the TV shows it. -->
+        <Style x:Key="ModeLabel" TargetType="StackPanel">
+            <Setter Property="Width" Value="220" />
+            <Setter Property="DockPanel.Dock" Value="Left" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="TvLabel" TargetType="TextBlock" BasedOn="{StaticResource Text.Detail}">
+            <Setter Property="Foreground" Value="{DynamicResource AppLabel}" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+    </UserControl.Resources>
+    <Grid>
+        <!-- The form first, then the save bar under it: Tab goes through them in reading order. -->
+        <Grid Visibility="{Binding ShowsForm, Converter={StaticResource VisibleWhenTrue}}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
+                <!-- At most 800 wide, at the left, as Settings. -->
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" MaxWidth="800" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Margin="0,0,16,16" IsEnabled="{Binding IsIdle}">
+                        <!-- The Settings file: the file OPL reads, why (the i), and the lines that stay under it. -->
+                        <StackPanel Margin="16,0,0,0">
+                            <DockPanel Style="{StaticResource SettingsRowWide}">
+                                <TextBlock Style="{StaticResource FieldLabelWide}" Text="Settings file" />
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource Text.Body}"
+                                               Foreground="{DynamicResource AppText}"
+                                               VerticalAlignment="Center"
+                                               TextWrapping="Wrap"
+                                               Text="{Binding Form.Choice.Row}" />
+                                    <c:InfoTip Margin="8,0,0,0"
+                                               AutomationProperties.Name="More about the settings file"
+                                               ToolTip="{Binding SettingsTip}"
+                                               Visibility="{Binding HasSettingsTip, Converter={StaticResource VisibleWhenTrue}}" />
+                                </StackPanel>
+                            </DockPanel>
+                            <!-- O2 with no settings file anywhere and two places or more: its note ends with "Choose another place…" (P5). -->
+                            <TextBlock Style="{StaticResource SettingsNoteWide}"
+                                       AutomationProperties.Name="{Binding PlaceNote}"
+                                       Visibility="{Binding OffersPlaces, Converter={StaticResource VisibleWhenTrue}}"><Run Text="{Binding PlaceNote, Mode=OneWay}" /><Run Text=" " /><InlineUIContainer BaselineAlignment="TextBottom">
+                                    <Button Style="{StaticResource AccentLink}"
+                                            Content="{x:Static local:OplTabViewModel.PlaceLink}"
+                                            AutomationProperties.Name="{x:Static local:OplTabViewModel.PlaceLink}"
+                                            Command="{Binding ChoosePlaceCommand}" />
+                                </InlineUIContainer></TextBlock>
+                            <ItemsControl Focusable="False" ItemsSource="{Binding OtherNotes}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Style="{StaticResource SettingsNoteWide}" Text="{Binding}" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <!-- An OPL Loadout doesn't know: one line, what it changes here in its (i). -->
+                            <!-- The (i) right after the text, no XAML space between, so the line reads without trailing spaces. -->
+                            <TextBlock Style="{StaticResource SettingsNoteWide}"
+                                       AutomationProperties.Name="{Binding UnknownNote}"
+                                       Visibility="{Binding HasUnknownNote, Converter={StaticResource VisibleWhenTrue}}"><Run Text="{Binding UnknownNote, Mode=OneWay}" /><InlineUIContainer BaselineAlignment="Center">
+                                    <c:InfoTip Margin="4,0,0,0"
+                                               Visibility="{Binding HasUnknownTip, Converter={StaticResource VisibleWhenTrue}}"
+                                               AutomationProperties.Name="More about the OPL Loadout doesn't know"
+                                               ToolTip="{Binding UnknownTip}" />
+                                </InlineUIContainer></TextBlock>
+                            <TextBlock Style="{StaticResource RowNote}" Text="{Binding Blocked}" Tag="True" />
+                        </StackPanel>
+
+                        <Border Style="{StaticResource HeadBorder}">
+                            <TextBlock Style="{StaticResource SettingsHeadText}" Text="GAMES AND APPS" AutomationProperties.Name="Games and apps" />
+                        </Border>
+                        <!-- What the start modes' values do, once for all of them. -->
+                        <TextBlock Style="{StaticResource HeadNote}" Margin="16,8,0,8" Text="{x:Static local:OplTabViewModel.ModesLine}" />
+
+                        <!-- BDM Start Mode -->
+                        <DockPanel>
+                            <Rectangle Style="{StaticResource ChangedBar}" Tag="{Binding Form.Bdm.Changed}" />
+                            <StackPanel>
+                                <DockPanel Style="{StaticResource SettingsRowWide}">
+                                    <StackPanel Style="{StaticResource ModeLabel}">
+                                        <TextBlock Style="{StaticResource FieldLabel}" Text="{Binding BdmLabel}" />
+                                        <TextBlock Style="{StaticResource TvLabel}" Text="{Binding BdmTvLabel}" />
+                                    </StackPanel>
+                                    <Border Style="{StaticResource SegmentGroup}" IsEnabled="{Binding Form.Bdm.Enabled}">
+                                        <StackPanel Orientation="Horizontal"
+                                                    KeyboardNavigation.TabNavigation="Once"
+                                                    c:Segments.Arrows="True"
+                                                    AutomationProperties.Name="{Binding BdmName}">
+                                            <RadioButton Style="{StaticResource OplSegment}" GroupName="OplBdm" Content="Off"
+                                                         ToolTip="{Binding BdmOffTip}"
+                                                         IsChecked="{Binding BdmMode, Converter={StaticResource EnumMatch}, ConverterParameter=Off}" />
+                                            <RadioButton Style="{StaticResource OplSegment}" GroupName="OplBdm" Content="Manual"
+                                                         ToolTip="{Binding BdmManualTip}"
+                                                         IsChecked="{Binding BdmMode, Converter={StaticResource EnumMatch}, ConverterParameter=Manual}" />
+                                            <RadioButton Style="{StaticResource OplSegment}" GroupName="OplBdm" Content="Auto"
+                                                         ToolTip="{Binding BdmAutoTip}"
+                                                         IsChecked="{Binding BdmMode, Converter={StaticResource EnumMatch}, ConverterParameter=Auto}" />
+                                        </StackPanel>
+                                    </Border>
+                                </DockPanel>
+                                <TextBlock Style="{StaticResource SettingsNoteWide}" Text="Games on a USB stick or SD card." />
+                                <TextBlock Style="{StaticResource RowNote}" Text="{Binding Form.Bdm.Note}" Tag="{Binding Form.Bdm.NoteIsWarning}" />
+                            </StackPanel>
+                        </DockPanel>
+
+                        <!-- BDM Devices, only while BDM Start Mode isn't Off -->
+                        <DockPanel Visibility="{Binding Form.BdmDevices.Visible, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}">
+                            <Rectangle Style="{StaticResource ChangedBar}" Tag="{Binding Form.BdmDevices.Changed}" />
+                            <StackPanel>
+                                <DockPanel Style="{StaticResource SettingsRowWide}">
+                                    <TextBlock Style="{StaticResource FieldLabelWide}" Text="{Binding BdmDevicesLabel}" />
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <CheckBox Style="{StaticResource OplBox}"
+                                                  Content="{Binding ILinkLabel}"
+                                                  ToolTip="{Binding ILinkTip}"
+                                                  IsEnabled="{Binding Form.ILink.Enabled}"
+                                                  IsChecked="{Binding ILink}" />
+                                        <CheckBox Style="{StaticResource OplBox}"
+                                                  Content="{Binding Mx4sioLabel}"
+                                                  ToolTip="{Binding Mx4sioTip}"
+                                                  IsEnabled="{Binding Form.Mx4sio.Enabled}"
+                                                  IsChecked="{Binding Mx4sio}" />
+                                        <CheckBox Style="{StaticResource OplBox}"
+                                                  Content="{Binding BdmHddLabel}"
+                                                  ToolTip="{Binding BdmHddTip}"
+                                                  IsEnabled="{Binding Form.BdmHdd.Enabled}"
+                                                  IsChecked="{Binding BdmHdd}"
+                                                  Visibility="{Binding Form.BdmHdd.Visible, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}" />
+                                    </StackPanel>
+                                </DockPanel>
+                                <TextBlock Style="{StaticResource SettingsNoteWide}" Text="Where OPL also looks for games, besides USB." />
+                            </StackPanel>
+                        </DockPanel>
+
+                        <!-- HDD (APA) Start Mode -->
+                        <DockPanel>
+                            <Rectangle Style="{StaticResource ChangedBar}" Tag="{Binding Form.Hdd.Changed}" />
+                            <StackPanel>
+                                <DockPanel Style="{StaticResource SettingsRowWide}">
+                                    <StackPanel Style="{StaticResource ModeLabel}">
+                                        <TextBlock Style="{StaticResource FieldLabel}" Text="{Binding HddLabel}" />
+                                        <TextBlock Style="{StaticResource TvLabel}" Text="{Binding HddTvLabel}" ToolTip="{Binding HddLabelTip}" />
+                                    </StackPanel>
+                                    <Border Style="{StaticResource SegmentGroup}" IsEnabled="{Binding Form.Hdd.Enabled}">
+                                        <StackPanel Orientation="Horizontal"
+                                                    KeyboardNavigation.TabNavigation="Once"
+                                                    c:Segments.Arrows="True"
+                                                    AutomationProperties.Name="{Binding HddName}">
+                                            <RadioButton Style="{StaticResource OplSegment}" GroupName="OplHdd" Content="Off"
+                                                         ToolTip="{Binding HddOffTip}"
+                                                         IsEnabled="{Binding HddOffEnabled}"
+                                                         IsChecked="{Binding HddMode, Converter={StaticResource EnumMatch}, ConverterParameter=Off}" />
+                                            <RadioButton Style="{StaticResource OplSegment}" GroupName="OplHdd" Content="Manual"
+                                                         ToolTip="{Binding HddManualTip}"
+                                                         IsChecked="{Binding HddMode, Converter={StaticResource EnumMatch}, ConverterParameter=Manual}" />
+                                            <RadioButton Style="{StaticResource OplSegment}" GroupName="OplHdd" Content="Auto"
+                                                         ToolTip="{Binding HddAutoTip}"
+                                                         IsChecked="{Binding HddMode, Converter={StaticResource EnumMatch}, ConverterParameter=Auto}" />
+                                        </StackPanel>
+                                    </Border>
+                                </DockPanel>
+                                <TextBlock Style="{StaticResource SettingsNoteWide}" Text="Games and apps on the PS2's own hard disk." />
+                                <TextBlock Style="{StaticResource RowNote}" Text="{Binding Form.Hdd.Note}" Tag="{Binding Form.Hdd.NoteIsWarning}" />
+                            </StackPanel>
+                        </DockPanel>
+
+                        <!-- ETH Start Mode -->
+                        <DockPanel>
+                            <Rectangle Style="{StaticResource ChangedBar}" Tag="{Binding Form.Eth.Changed}" />
+                            <StackPanel>
+                                <DockPanel Style="{StaticResource SettingsRowWide}">
+                                    <StackPanel Style="{StaticResource ModeLabel}">
+                                        <TextBlock Style="{StaticResource FieldLabel}" Text="{Binding EthLabel}" />
+                                        <TextBlock Style="{StaticResource TvLabel}" Text="{Binding EthTvLabel}" ToolTip="{Binding EthLabelTip}" />
+                                    </StackPanel>
+                                    <Border Style="{StaticResource SegmentGroup}" IsEnabled="{Binding Form.Eth.Enabled}">
+                                        <StackPanel Orientation="Horizontal"
+                                                    KeyboardNavigation.TabNavigation="Once"
+                                                    c:Segments.Arrows="True"
+                                                    AutomationProperties.Name="{Binding EthName}">
+                                            <RadioButton Style="{StaticResource OplSegment}" GroupName="OplEth" Content="Off"
+                                                         ToolTip="{x:Static local:OplTabViewModel.OffTip}"
+                                                         IsChecked="{Binding EthMode, Converter={StaticResource EnumMatch}, ConverterParameter=Off}" />
+                                            <RadioButton Style="{StaticResource OplSegment}" GroupName="OplEth" Content="Manual"
+                                                         ToolTip="{x:Static local:OplTabViewModel.ManualTip}"
+                                                         IsChecked="{Binding EthMode, Converter={StaticResource EnumMatch}, ConverterParameter=Manual}" />
+                                            <RadioButton Style="{StaticResource OplSegment}" GroupName="OplEth" Content="Auto"
+                                                         ToolTip="{x:Static local:OplTabViewModel.AutoTip}"
+                                                         IsChecked="{Binding EthMode, Converter={StaticResource EnumMatch}, ConverterParameter=Auto}" />
+                                        </StackPanel>
+                                    </Border>
+                                </DockPanel>
+                                <TextBlock Style="{StaticResource SettingsNoteWide}" Text="Games shared from a PC on your network." />
+                                <TextBlock Style="{StaticResource RowNote}" Text="{Binding Form.Eth.Note}" Tag="{Binding Form.Eth.NoteIsWarning}" />
+                            </StackPanel>
+                        </DockPanel>
+
+                        <!-- Applications Start Mode -->
+                        <DockPanel>
+                            <Rectangle Style="{StaticResource ChangedBar}" Tag="{Binding Form.Apps.Changed}" />
+                            <StackPanel>
+                                <DockPanel Style="{StaticResource SettingsRowWide}">
+                                    <StackPanel Style="{StaticResource ModeLabel}">
+                                        <TextBlock Style="{StaticResource FieldLabel}" Text="{Binding AppsLabel}" />
+                                        <TextBlock Style="{StaticResource TvLabel}" Text="{Binding AppsTvLabel}" />
+                                    </StackPanel>
+                                    <Border Style="{StaticResource SegmentGroup}" IsEnabled="{Binding Form.Apps.Enabled}">
+                                        <StackPanel Orientation="Horizontal"
+                                                    KeyboardNavigation.TabNavigation="Once"
+                                                    c:Segments.Arrows="True"
+                                                    AutomationProperties.Name="{Binding AppsName}">
+                                            <RadioButton Style="{StaticResource OplSegment}" GroupName="OplApps" Content="Off"
+                                                         ToolTip="{Binding AppsOffTip}"
+                                                         IsEnabled="{Binding AppsOffEnabled}"
+                                                         IsChecked="{Binding AppsMode, Converter={StaticResource EnumMatch}, ConverterParameter=Off}" />
+                                            <RadioButton Style="{StaticResource OplSegment}" GroupName="OplApps" Content="Manual"
+                                                         ToolTip="{x:Static local:OplTabViewModel.ManualTip}"
+                                                         IsChecked="{Binding AppsMode, Converter={StaticResource EnumMatch}, ConverterParameter=Manual}" />
+                                            <RadioButton Style="{StaticResource OplSegment}" GroupName="OplApps" Content="Auto"
+                                                         ToolTip="{x:Static local:OplTabViewModel.AutoTip}"
+                                                         IsChecked="{Binding AppsMode, Converter={StaticResource EnumMatch}, ConverterParameter=Auto}" />
+                                        </StackPanel>
+                                    </Border>
+                                </DockPanel>
+                                <TextBlock Style="{StaticResource SettingsNoteWide}" Text="{Binding AppsLine}" />
+                                <TextBlock Style="{StaticResource RowNote}" Text="{Binding Form.Apps.Note}" Tag="{Binding Form.Apps.NoteIsWarning}" />
+                            </StackPanel>
+                        </DockPanel>
+
+                        <!-- Default Menu: the menus in OPL's order, each greyed while its start mode is Off -->
+                        <DockPanel>
+                            <Rectangle Style="{StaticResource ChangedBar}" Tag="{Binding Form.DefaultMenu.Changed}" />
+                            <StackPanel>
+                                <DockPanel Style="{StaticResource SettingsRowWide}">
+                                    <TextBlock Style="{StaticResource FieldLabelWide}" Text="{Binding DefaultMenuLabel}" />
+                                    <Border Style="{StaticResource SegmentGroup}" IsEnabled="{Binding Form.DefaultMenu.Enabled}">
+                                        <StackPanel Orientation="Horizontal"
+                                                    KeyboardNavigation.TabNavigation="Once"
+                                                    c:Segments.Arrows="True"
+                                                    AutomationProperties.Name="{Binding DefaultMenuLabel}">
+                                            <RadioButton Style="{StaticResource OplSegment}" GroupName="OplMenu" Content="BDM Games"
+                                                         ToolTip="{Binding BdmGamesMenu.ToolTip}"
+                                                         IsEnabled="{Binding BdmGamesMenu.Enabled}"
+                                                         Visibility="{Binding BdmGamesMenu.Offered, Converter={StaticResource VisibleWhenTrue}}"
+                                                         IsChecked="{Binding DefaultMenu, Converter={StaticResource EnumMatch}, ConverterParameter=BdmGames}" />
+                                            <RadioButton Style="{StaticResource OplSegment}" GroupName="OplMenu" Content="ETH Games"
+                                                         ToolTip="{Binding EthGamesMenu.ToolTip}"
+                                                         IsEnabled="{Binding EthGamesMenu.Enabled}"
+                                                         Visibility="{Binding EthGamesMenu.Offered, Converter={StaticResource VisibleWhenTrue}}"
+                                                         IsChecked="{Binding DefaultMenu, Converter={StaticResource EnumMatch}, ConverterParameter=EthGames}" />
+                                            <RadioButton Style="{StaticResource OplSegment}" GroupName="OplMenu" Content="HDD Games"
+                                                         ToolTip="{Binding HddGamesMenu.ToolTip}"
+                                                         IsEnabled="{Binding HddGamesMenu.Enabled}"
+                                                         Visibility="{Binding HddGamesMenu.Offered, Converter={StaticResource VisibleWhenTrue}}"
+                                                         IsChecked="{Binding DefaultMenu, Converter={StaticResource EnumMatch}, ConverterParameter=HddGames}" />
+                                            <RadioButton Style="{StaticResource OplSegment}" GroupName="OplMenu" Content="Apps"
+                                                         ToolTip="{Binding AppsMenu.ToolTip}"
+                                                         IsEnabled="{Binding AppsMenu.Enabled}"
+                                                         Visibility="{Binding AppsMenu.Offered, Converter={StaticResource VisibleWhenTrue}}"
+                                                         IsChecked="{Binding DefaultMenu, Converter={StaticResource EnumMatch}, ConverterParameter=Apps}" />
+                                        </StackPanel>
+                                    </Border>
+                                </DockPanel>
+                                <TextBlock Style="{StaticResource SettingsNoteWide}" Text="The page OPL opens on." />
+                                <TextBlock Style="{StaticResource RowNote}" Text="{Binding Form.DefaultMenu.Note}" Tag="{Binding Form.DefaultMenu.NoteIsWarning}" />
+                            </StackPanel>
+                        </DockPanel>
+
+                        <!-- Remember Last Played Game: the box's own text is its plain line -->
+                        <DockPanel>
+                            <Rectangle Style="{StaticResource ChangedBar}" Tag="{Binding Form.RememberLast.Changed}" />
+                            <DockPanel Style="{StaticResource SettingsRowWide}">
+                                <TextBlock Style="{StaticResource FieldLabelWide}" Text="{Binding RememberLastLabel}" />
+                                <CheckBox Style="{StaticResource OplBox}"
+                                          Content="Selects the game you started last"
+                                          IsEnabled="{Binding Form.RememberLast.Enabled}"
+                                          IsChecked="{Binding RememberLast}" />
+                            </DockPanel>
+                        </DockPanel>
+
+                        <!-- HDD (GPT/MBR) hidden while an OPL on the PS2 doesn't have it: why, at the end of GAMES AND APPS -->
+                        <TextBlock Style="{StaticResource HeadNote}" Text="{Binding BdmHddNote}" />
+
+                        <!-- ETH Start Mode Off: NETWORK SETTINGS hides, and OPL's line stands in its place -->
+                        <TextBlock Style="{StaticResource HeadNote}"
+                                   Margin="16,24,0,0"
+                                   Text="{Binding Form.Network.Note}"
+                                   Visibility="{Binding Form.Network.Visible, Converter={StaticResource CollapsedWhenTrue}, FallbackValue=Collapsed}" />
+
+                        <!-- NETWORK SETTINGS and SMB SERVER, while ETH Start Mode isn't Off -->
+                        <StackPanel Visibility="{Binding Form.Network.Visible, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}">
+                            <Border Style="{StaticResource HeadBorder}">
+                                <TextBlock Style="{StaticResource SettingsHeadText}" Text="NETWORK SETTINGS" AutomationProperties.Name="Network settings" />
+                            </Border>
+                            <TextBlock Style="{StaticResource HeadNote}" Text="OPL's own address, for ETH Games only. Loadout Bay's address is in Settings." />
+                            <TextBlock Style="{StaticResource HeadNote}" Text="{Binding Form.Network.Note}" Tag="{Binding Form.Network.NoteIsWarning}" />
+                            <StackPanel Margin="0,8,0,0" IsEnabled="{Binding Form.Network.Enabled}">
+                                <!-- IP Address Type -->
+                                <DockPanel>
+                                    <Rectangle Style="{StaticResource ChangedBar}" Tag="{Binding DhcpChanged}" />
+                                    <StackPanel>
+                                        <DockPanel Style="{StaticResource SettingsRowWide}">
+                                            <TextBlock Style="{StaticResource FieldLabelWide}" Text="IP Address Type" />
+                                            <Border Style="{StaticResource SegmentGroup}">
+                                                <StackPanel Orientation="Horizontal"
+                                                            KeyboardNavigation.TabNavigation="Once"
+                                                            c:Segments.Arrows="True"
+                                                            AutomationProperties.Name="IP Address Type">
+                                                    <RadioButton Style="{StaticResource OplSegment}" GroupName="OplDhcp" Content="Static" IsChecked="{Binding IpStatic}" />
+                                                    <RadioButton Style="{StaticResource OplSegment}" GroupName="OplDhcp" Content="DHCP" IsChecked="{Binding IpDhcp}" />
+                                                </StackPanel>
+                                            </Border>
+                                        </DockPanel>
+                                        <TextBlock Style="{StaticResource SettingsNoteWide}" Text="DHCP: your router gives the PS2 its address." />
+                                    </StackPanel>
+                                </DockPanel>
+
+                                <!-- IP Address, Mask, Gateway and DNS Server, with Static only; one line under the four -->
+                                <StackPanel Visibility="{Binding Form.StaticRows.Visible, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}">
+                                    <DockPanel>
+                                        <Rectangle Style="{StaticResource ChangedBar}" Tag="{Binding IpChanged}" />
+                                        <DockPanel Style="{StaticResource SettingsRowWide}">
+                                            <TextBlock Style="{StaticResource FieldLabelWide}" Text="IP Address" />
+                                            <c:AddressEditor VerticalAlignment="Center"
+                                                             KeepsEmptyParts="True"
+                                                             PartsName="IP Address"
+                                                             Address="{Binding Ip}"
+                                                             IsIncomplete="{Binding IpIncomplete}" />
+                                        </DockPanel>
+                                    </DockPanel>
+                                    <DockPanel>
+                                        <Rectangle Style="{StaticResource ChangedBar}" Tag="{Binding MaskChanged}" />
+                                        <DockPanel Style="{StaticResource SettingsRowWide}">
+                                            <TextBlock Style="{StaticResource FieldLabelWide}" Text="Mask" />
+                                            <c:AddressEditor VerticalAlignment="Center"
+                                                             KeepsEmptyParts="True"
+                                                             PartsName="Mask"
+                                                             Address="{Binding Mask}"
+                                                             IsIncomplete="{Binding MaskIncomplete}" />
+                                        </DockPanel>
+                                    </DockPanel>
+                                    <DockPanel>
+                                        <Rectangle Style="{StaticResource ChangedBar}" Tag="{Binding GatewayChanged}" />
+                                        <DockPanel Style="{StaticResource SettingsRowWide}">
+                                            <TextBlock Style="{StaticResource FieldLabelWide}" Text="Gateway" />
+                                            <c:AddressEditor VerticalAlignment="Center"
+                                                             KeepsEmptyParts="True"
+                                                             PartsName="Gateway"
+                                                             Address="{Binding Gateway}"
+                                                             IsIncomplete="{Binding GatewayIncomplete}" />
+                                        </DockPanel>
+                                    </DockPanel>
+                                    <DockPanel>
+                                        <Rectangle Style="{StaticResource ChangedBar}" Tag="{Binding DnsChanged}" />
+                                        <DockPanel Style="{StaticResource SettingsRowWide}">
+                                            <TextBlock Style="{StaticResource FieldLabelWide}" Text="DNS Server" />
+                                            <c:AddressEditor VerticalAlignment="Center"
+                                                             KeepsEmptyParts="True"
+                                                             PartsName="DNS Server"
+                                                             Address="{Binding Dns}"
+                                                             IsIncomplete="{Binding DnsIncomplete}" />
+                                        </DockPanel>
+                                    </DockPanel>
+                                    <TextBlock Style="{StaticResource SettingsNoteWide}" Margin="236,-4,0,8" Text="The PS2's address on your network, for OPL." />
+                                </StackPanel>
+
+                                <Border Style="{StaticResource HeadBorder}">
+                                    <TextBlock Style="{StaticResource SettingsHeadText}" Text="SMB SERVER" AutomationProperties.Name="SMB server" />
+                                </Border>
+
+                                <!-- Address Type -->
+                                <DockPanel Margin="0,8,0,0">
+                                    <Rectangle Style="{StaticResource ChangedBar}" Tag="{Binding NetBiosChanged}" />
+                                    <StackPanel>
+                                        <DockPanel Style="{StaticResource SettingsRowWide}">
+                                            <TextBlock Style="{StaticResource FieldLabelWide}" Text="Address Type" />
+                                            <Border Style="{StaticResource SegmentGroup}">
+                                                <StackPanel Orientation="Horizontal"
+                                                            KeyboardNavigation.TabNavigation="Once"
+                                                            c:Segments.Arrows="True"
+                                                            AutomationProperties.Name="SMB server's Address Type">
+                                                    <RadioButton Style="{StaticResource OplSegment}" GroupName="OplSmbType" Content="IP" IsChecked="{Binding SmbByIp}" />
+                                                    <RadioButton Style="{StaticResource OplSegment}" GroupName="OplSmbType" Content="NetBIOS" IsChecked="{Binding SmbByName}" />
+                                                </StackPanel>
+                                            </Border>
+                                        </DockPanel>
+                                        <TextBlock Style="{StaticResource SettingsNoteWide}" Text="How OPL finds the PC: by its address or by its name." />
+                                    </StackPanel>
+                                </DockPanel>
+
+                                <!-- Address: an address box with IP, a name box with NetBIOS -->
+                                <DockPanel>
+                                    <Rectangle Style="{StaticResource ChangedBar}" Tag="{Binding Form.SmbAddress.Changed}" />
+                                    <StackPanel>
+                                        <DockPanel Style="{StaticResource SettingsRowWide}">
+                                            <TextBlock Style="{StaticResource FieldLabelWide}" Text="Address" />
+                                            <Grid VerticalAlignment="Center">
+                                                <c:AddressEditor HorizontalAlignment="Left"
+                                                                 KeepsEmptyParts="True"
+                                                                 PartsName="SMB server's address"
+                                                                 Address="{Binding SmbIp}"
+                                                                 IsIncomplete="{Binding SmbIpIncomplete}"
+                                                                 Visibility="{Binding SmbByIp, Converter={StaticResource VisibleWhenTrue}}" />
+                                                <TextBox Style="{StaticResource FieldText}"
+                                                         MaxLength="16"
+                                                         AutomationProperties.Name="SMB server's NetBIOS name"
+                                                         Text="{Binding SmbName, UpdateSourceTrigger=PropertyChanged}"
+                                                         PreviewTextInput="Name_OnPreviewTextInput"
+                                                         PreviewKeyDown="NoSpace_OnPreviewKeyDown"
+                                                         DataObject.Pasting="Name_OnPasting"
+                                                         Visibility="{Binding SmbByName, Converter={StaticResource VisibleWhenTrue}}" />
+                                            </Grid>
+                                        </DockPanel>
+                                        <TextBlock Style="{StaticResource SettingsNoteWide}" Text="The PC that shares the games." />
+                                    </StackPanel>
+                                </DockPanel>
+
+                                <!-- Port -->
+                                <DockPanel>
+                                    <Rectangle Style="{StaticResource ChangedBar}" Tag="{Binding PortChanged}" />
+                                    <StackPanel>
+                                        <DockPanel Style="{StaticResource SettingsRowWide}">
+                                            <TextBlock Style="{StaticResource FieldLabelWide}" Text="Port" />
+                                            <TextBox Style="{StaticResource FieldText}"
+                                                     Width="80"
+                                                     MaxLength="5"
+                                                     AutomationProperties.Name="Port"
+                                                     Typography.NumeralAlignment="Tabular"
+                                                     Text="{Binding PortText, UpdateSourceTrigger=PropertyChanged}"
+                                                     PreviewTextInput="Digits_OnPreviewTextInput"
+                                                     PreviewKeyDown="NoSpace_OnPreviewKeyDown"
+                                                     DataObject.Pasting="Digits_OnPasting"
+                                                     LostKeyboardFocus="Port_OnLostKeyboardFocus" />
+                                        </DockPanel>
+                                        <TextBlock Style="{StaticResource SettingsNoteWide}" Text="445, unless the PC uses another." />
+                                    </StackPanel>
+                                </DockPanel>
+
+                                <!-- Share -->
+                                <DockPanel>
+                                    <Rectangle Style="{StaticResource ChangedBar}" Tag="{Binding ShareChanged}" />
+                                    <StackPanel>
+                                        <DockPanel Style="{StaticResource SettingsRowWide}">
+                                            <TextBlock Style="{StaticResource FieldLabelWide}" Text="Share" />
+                                            <TextBox Style="{StaticResource FieldText}"
+                                                     MaxLength="31"
+                                                     AutomationProperties.Name="Share"
+                                                     Text="{Binding Share, UpdateSourceTrigger=PropertyChanged}"
+                                                     PreviewTextInput="Printable_OnPreviewTextInput"
+                                                     DataObject.Pasting="Printable_OnPasting" />
+                                        </DockPanel>
+                                        <TextBlock Style="{StaticResource SettingsNoteWide}" Text="Empty: OPL lists the PC's shares." />
+                                    </StackPanel>
+                                </DockPanel>
+
+                                <!-- User -->
+                                <DockPanel>
+                                    <Rectangle Style="{StaticResource ChangedBar}" Tag="{Binding UserChanged}" />
+                                    <StackPanel>
+                                        <DockPanel Style="{StaticResource SettingsRowWide}">
+                                            <TextBlock Style="{StaticResource FieldLabelWide}" Text="User" />
+                                            <TextBox Style="{StaticResource FieldText}"
+                                                     MaxLength="31"
+                                                     AutomationProperties.Name="User"
+                                                     Text="{Binding User, UpdateSourceTrigger=PropertyChanged}"
+                                                     PreviewTextInput="Printable_OnPreviewTextInput"
+                                                     DataObject.Pasting="Printable_OnPasting" />
+                                        </DockPanel>
+                                        <TextBlock Style="{StaticResource SettingsNoteWide}" Text="A user on that PC." />
+                                    </StackPanel>
+                                </DockPanel>
+
+                                <!-- Password: held only by the box and the form, never shown elsewhere -->
+                                <DockPanel>
+                                    <Rectangle Style="{StaticResource ChangedBar}" Tag="{Binding PasswordChanged}" />
+                                    <StackPanel>
+                                        <DockPanel Style="{StaticResource SettingsRowWide}">
+                                            <TextBlock Style="{StaticResource FieldLabelWide}" Text="Password" />
+                                            <!-- P30: the eye inside the box's right edge shows the password in a text box with the
+                                                 same rules and, as the password box, no undo history to keep a password in,
+                                                 and hides it again (PasswordHides, the panel left); the text never runs
+                                                 under it. -->
+                                            <Grid Width="240" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                                <PasswordBox x:Name="PasswordBox"
+                                                             Padding="8,5,34,5"
+                                                             MaxLength="31"
+                                                             AutomationProperties.Name="Password"
+                                                             InputMethod.IsInputMethodEnabled="False"
+                                                             PasswordChanged="Password_OnPasswordChanged"
+                                                             PreviewTextInput="Printable_OnPreviewTextInput"
+                                                             DataObject.Pasting="Printable_OnPasting" />
+                                                <TextBox x:Name="PlainPasswordBox"
+                                                         Padding="8,5,34,5"
+                                                         MaxLength="31"
+                                                         AutomationProperties.Name="Password"
+                                                         InputMethod.IsInputMethodEnabled="False"
+                                                         IsUndoEnabled="False"
+                                                         Visibility="Collapsed"
+                                                         TextChanged="PlainPassword_OnTextChanged"
+                                                         PreviewTextInput="Printable_OnPreviewTextInput"
+                                                         DataObject.Pasting="Printable_OnPasting" />
+                                                <ToggleButton x:Name="PasswordEye"
+                                                              Style="{StaticResource EyeButton}"
+                                                              ToolTip="Show the password"
+                                                              AutomationProperties.Name="Show the password"
+                                                              Checked="PasswordEye_OnChanged"
+                                                              Unchecked="PasswordEye_OnChanged" />
+                                            </Grid>
+                                        </DockPanel>
+                                        <TextBlock Style="{StaticResource SettingsNoteWide}" Text="Empty for a guest login." />
+                                    </StackPanel>
+                                </DockPanel>
+                            </StackPanel>
+                        </StackPanel>
+                    </StackPanel>
+                </Grid>
+            </ScrollViewer>
+            <!-- The save bar, under the form and after it in Tab's order, left to right: Restore previous settings…, the bar line
+                 (in AppWarn when it says why Save is off), Undo changes, Save…. -->
+            <Border Grid.Row="1"
+                    Margin="0,8,0,0"
+                    Padding="16,12,16,0"
+                    BorderBrush="{DynamicResource AppDivider}"
+                    BorderThickness="0,1,0,0"
+                    IsEnabled="{Binding IsIdle}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Button Margin="0,0,16,0"
+                            Style="{StaticResource BarRestore}"
+                            Content="{Binding RestoreLabel}"
+                            AutomationProperties.Name="{Binding RestoreLabel}"
+                            IsEnabled="{Binding CanRestore}"
+                            Command="{Binding RestoreCommand}"
+                            Visibility="{Binding ShowsRestore, Converter={StaticResource VisibleWhenTrue}}" />
+                    <TextBlock Grid.Column="1" Margin="0,0,16,0" VerticalAlignment="Center" TextWrapping="Wrap" Text="{Binding BarLine}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Detail}">
+                                <Setter Property="Foreground" Value="{DynamicResource AppMuted}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding BarLineIsWarning}" Value="True">
+                                        <Setter Property="Foreground" Value="{DynamicResource AppWarn}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <Button Grid.Column="2"
+                            VerticalAlignment="Center"
+                            Content="_Undo changes"
+                            ToolTip="Puts every setting back as it was read from the PS2."
+                            IsEnabled="{Binding CanUndo}"
+                            Command="{Binding UndoCommand}" />
+                    <Button Grid.Column="3"
+                            Margin="8,0,0,0"
+                            VerticalAlignment="Center"
+                            Style="{StaticResource PrimaryButton}"
+                            Content="_Save…"
+                            ToolTip="Asks first, then saves these settings in the file OPL reads. Ctrl+S does too."
+                            Command="{Binding SaveCommand}"
+                            Visibility="{Binding CanSave, Converter={StaticResource VisibleWhenTrue}}" />
+                    <Button Grid.Column="3"
+                            Margin="8,0,0,0"
+                            VerticalAlignment="Center"
+                            Content="Save…"
+                            IsEnabled="False"
+                            Visibility="{Binding CannotSave, Converter={StaticResource VisibleWhenTrue}}" />
+                </Grid>
+            </Border>
+        </Grid>
+        <!-- O5: no OPL on the PS2 and no settings file. -->
+        <c:ChamferBorder Style="{StaticResource EmptyState}" Visibility="{Binding NoOpl, Converter={StaticResource VisibleWhenTrue}}">
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="440">
+                <TextBlock Style="{StaticResource EmptyHeadline}" Text="{Binding NoOplHeadline}" />
+                <TextBlock Style="{StaticResource EmptyDetail}" Text="{Binding NoOplDetail}" />
+                <!-- Only where Loadout can install OPL: a hard disk with OPL's partition. -->
+                <Button HorizontalAlignment="Center"
+                        Style="{StaticResource PrimaryButton}"
+                        Content="Go to Apps"
+                        ToolTip="Opens the Apps page, where OPL is installed on the PS2."
+                        Command="{Binding GoToAppsCommand}"
+                        Visibility="{Binding ShowsGoToApps, Converter={StaticResource VisibleWhenTrue}}" />
+            </StackPanel>
+        </c:ChamferBorder>
+    </Grid>
+</UserControl>

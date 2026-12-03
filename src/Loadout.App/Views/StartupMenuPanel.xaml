@@ -1,0 +1,469 @@
+<UserControl x:Class="Loadout.App.StartupMenuPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="clr-namespace:Loadout.App.Controls"
+             Loaded="Panel_OnLoaded"
+             Unloaded="Panel_OnUnloaded"
+             DataContextChanged="Panel_OnDataContextChanged"
+             KeyDown="Panel_OnKeyDown">
+    <!-- PS2 Setup's tab "Start-up menu": the Menu row (with several menus), the menu's heading, its file line and notes,
+         the list of its items (PS2BBL's buttons) with the toolbar under it, then the save bar. Every row, line and rule
+         comes from the menu's MenuSession. -->
+    <UserControl.Resources>
+        <!-- A row of the list, as the tables' rows, with the amber bar at its left edge while it is changed or new; its
+             tooltip is its paths as written. -->
+        <Style x:Key="MenuRowItem" TargetType="ListViewItem" BasedOn="{StaticResource {x:Type ListViewItem}}">
+            <Setter Property="ToolTip" Value="{Binding ToolTip}" />
+            <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+            <Setter Property="AutomationProperties.HelpText" Value="{Binding Starts}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListViewItem">
+                        <Grid>
+                            <Border x:Name="Row"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="0,0,0,1"
+                                    Padding="{TemplateBinding Padding}"
+                                    SnapsToDevicePixels="True">
+                                <GridViewRowPresenter VerticalAlignment="Center"
+                                                      Content="{TemplateBinding Content}"
+                                                      Columns="{Binding Path=(GridView.ColumnCollection), RelativeSource={RelativeSource TemplatedParent}}" />
+                            </Border>
+                            <Rectangle x:Name="Bar"
+                                       Width="4"
+                                       Margin="0,0,0,1"
+                                       HorizontalAlignment="Left"
+                                       Fill="{DynamicResource AppAccent}"
+                                       SnapsToDevicePixels="True"
+                                       Visibility="Hidden" />
+                            <!-- The row selected, which Rename…, Move and Remove act on: an amber outline in both themes. -->
+                            <Border x:Name="Chosen"
+                                    BorderBrush="{DynamicResource AppAccent}"
+                                    BorderThickness="2"
+                                    IsHitTestVisible="False"
+                                    SnapsToDevicePixels="True"
+                                    Visibility="Hidden" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding Changed}" Value="True">
+                                <Setter TargetName="Bar" Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource AppHover}" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource AppSelection}" />
+                                <Setter TargetName="Chosen" Property="Visibility" Value="Visible" />
+                                <Setter Property="Foreground" Value="{DynamicResource AppSelectionText}" />
+                            </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsSelected" Value="True" />
+                                    <Condition Property="Selector.IsSelectionActive" Value="False" />
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource AppSelectionInactive}" />
+                                <Setter Property="Foreground" Value="{DynamicResource AppSelectionText}" />
+                            </MultiTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <!-- A separator has no paths: no tooltip, rather than an empty one. -->
+                <DataTrigger Binding="{Binding ToolTip}" Value="">
+                    <Setter Property="ToolTip" Value="{x:Null}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <!-- An OSDMenu separator's name, muted but on a selected row. -->
+        <Style x:Key="SeparatorName" TargetType="TextBlock" BasedOn="{StaticResource Text.Cell}">
+            <Setter Property="Foreground" Value="{DynamicResource AppMuted}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListViewItem}}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource AppSelectionText}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <!-- The separator's rule. -->
+        <Style x:Key="SeparatorRule" TargetType="Rectangle">
+            <Setter Property="Height" Value="1" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Fill" Value="{DynamicResource AppBorder}" />
+            <Setter Property="SnapsToDevicePixels" Value="True" />
+        </Style>
+        <!-- A muted line under the heading or beside the toolbar; none while empty. -->
+        <Style x:Key="MenuNote" TargetType="TextBlock" BasedOn="{StaticResource Text.Detail}">
+            <Setter Property="Foreground" Value="{DynamicResource AppMuted}" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Style.Triggers>
+                <Trigger Property="Text" Value="">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <!-- A toolbar button: disabled when it doesn't apply, never hidden, with its reason in the tooltip. -->
+        <Style x:Key="ToolbarButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Margin" Value="0,0,8,0" />
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+        </Style>
+        <!-- Restore previous menu…: a plain button, so it reads as one; off while it can't be used, its tooltip saying why. -->
+        <Style x:Key="BarRestore" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+        </Style>
+        <!-- Show details / Hide details (P2, P11): the app's link style (U7). -->
+        <Style x:Key="DetailsLink" TargetType="Button" BasedOn="{StaticResource AccentLink}">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="ToolTip" Value="The file's path, where the launcher looks for it, the selected item's lines and the file's other settings. Read only." />
+        </Style>
+        <!-- A block's heading in the details panel: ITEM, FILE, READ ORDER, OTHER SETTINGS. -->
+        <Style x:Key="DetailsHeading" TargetType="TextBlock" BasedOn="{StaticResource Text.Detail}">
+            <Setter Property="Foreground" Value="{DynamicResource AppMuted}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin" Value="0,0,16,0" />
+        </Style>
+        <!-- A block's lines as written: read-only and selectable, so a path can be copied; one box per block, so Tab crosses
+             the panel in a few steps. Only the existing text box style, without its border. -->
+        <Style x:Key="DetailsText" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+            <Setter Property="IsReadOnly" Value="True" />
+            <Setter Property="IsReadOnlyCaretVisible" Value="False" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="VerticalContentAlignment" Value="Top" />
+            <Style.Triggers>
+                <Trigger Property="Text" Value="">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <!-- A line in AppWarn under a block (D6); none while empty. -->
+        <Style x:Key="DetailsWarning" TargetType="TextBlock" BasedOn="{StaticResource MenuNote}">
+            <Setter Property="Foreground" Value="{DynamicResource AppWarn}" />
+        </Style>
+        <!-- A block as a screen reader names it: its words (DetailsBlock.AccessibleName), not the record's. -->
+        <Style x:Key="DetailsBlockItem" TargetType="ContentPresenter">
+            <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}" />
+        </Style>
+        <!-- One block of the details panel: its heading at the left, then its muted lead, its lines, its muted note and its
+             warning. The read order's states are facts in the text's colour, never warnings. -->
+        <DataTemplate x:Key="DetailsBlockTemplate">
+            <Grid Margin="0,4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="128" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Style="{StaticResource DetailsHeading}" Text="{Binding Heading}" />
+                <StackPanel Grid.Column="1">
+                    <TextBlock Style="{StaticResource MenuNote}" Text="{Binding Lead}" />
+                    <!-- The lines as the file has them, selectable; what Loadout found at each path beside them, muted and apart (U9). -->
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox Style="{StaticResource DetailsText}" Text="{Binding Text, Mode=OneWay}" AutomationProperties.Name="{Binding Heading}">
+                            <TextBox.MaxWidth>
+                                <Binding Path="ActualWidth" RelativeSource="{RelativeSource AncestorType=Grid}" />
+                            </TextBox.MaxWidth>
+                        </TextBox>
+                        <TextBlock Grid.Column="1" Style="{StaticResource MenuNote}" FontSize="13" Margin="0" VerticalAlignment="Top" Text="{Binding Marks}" AutomationProperties.Name="What Loadout found" />
+                    </Grid>
+                    <TextBlock Style="{StaticResource MenuNote}" Text="{Binding Note}" />
+                    <TextBlock Style="{StaticResource DetailsWarning}" Text="{Binding Warning}" />
+                </StackPanel>
+            </Grid>
+        </DataTemplate>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <!-- The menu, then its list, the toolbar, the details panel and the save bar: Tab goes through them in reading order. -->
+        <Grid x:Name="MenuGrid" Visibility="{Binding ShowsMenu, Converter={StaticResource VisibleWhenTrue}}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <StackPanel IsEnabled="{Binding IsIdle}">
+                <!-- Menu: with several menus, the one shown; its changes stay while another shows. -->
+                <DockPanel Style="{StaticResource SettingsRowWide}" Visibility="{Binding ShowsMenuPicker, Converter={StaticResource VisibleWhenTrue}}">
+                    <TextBlock Style="{StaticResource FieldLabelWide}" Text="Menu" />
+                    <ComboBox MinWidth="320"
+                              HorizontalAlignment="Left"
+                              VerticalAlignment="Center"
+                              AutomationProperties.Name="Menu"
+                              ItemsSource="{Binding MenuChoices}"
+                              SelectedIndex="{Binding SelectedMenu}" />
+                </DockPanel>
+                <!-- The menu's title, with the (i) for a menu on a memory card. -->
+                <Border Margin="0,4,0,0" Style="{StaticResource SettingsHead}">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock VerticalAlignment="Center"
+                                   Style="{StaticResource SettingsHeadText}"
+                                   Text="{Binding Heading}"
+                                   AutomationProperties.Name="{Binding Title}" />
+                        <c:InfoTip Margin="8,0,0,0"
+                                   VerticalAlignment="Center"
+                                   AutomationProperties.Name="More about this menu"
+                                   ToolTip="{Binding Tip}"
+                                   Visibility="{Binding HasTip, Converter={StaticResource VisibleWhenTrue}}" />
+                    </StackPanel>
+                </Border>
+                <!-- The file and its place, or in its place why Loadout leaves the menu as it is (AppWarn but for PSBBN's). -->
+                <TextBlock Margin="0,8,0,0" TextWrapping="Wrap" Text="{Binding FileLine}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Body}">
+                            <Setter Property="Foreground" Value="{DynamicResource AppText}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding FileLineIsWarning}" Value="True">
+                                    <Setter Property="Foreground" Value="{DynamicResource AppWarn}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <ItemsControl Focusable="False" ItemsSource="{Binding Notes}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Margin="0,4,0,0" Style="{StaticResource MenuNote}" Text="{Binding}" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+
+            <!-- The items in the launcher's order (PS2BBL's buttons in theirs), or the empty text. -->
+            <Grid Grid.Row="1" Margin="0,12,0,0" IsEnabled="{Binding IsIdle}">
+                <ListView x:Name="RowList"
+                          AutomationProperties.Name="{Binding Title}"
+                          c:TableColumns.Key="setup-menu"
+                          c:TableColumns.Fill="starts"
+                          ItemsSource="{Binding Rows}"
+                          SelectedIndex="{Binding SelectedRow}"
+                          SelectionMode="Single"
+                          ItemContainerStyle="{StaticResource MenuRowItem}">
+                    <ListView.View>
+                        <GridView AllowsColumnReorder="False">
+                            <GridViewColumn x:Name="NameColumn"
+                                            Header="Name"
+                                            c:TableColumns.Id="name"
+                                            c:TableColumns.MinWidth="160"
+                                            c:TableColumns.MaxAutoWidth="320"
+                                            c:TableColumns.MeasurePath="Name">
+                                <GridViewColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Grid>
+                                            <TextBlock Style="{StaticResource Text.Cell}"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       Text="{Binding Name, Mode=OneWay}"
+                                                       Visibility="{Binding IsSeparator, Converter={StaticResource CollapsedWhenTrue}}" />
+                                            <!-- An OSDMenu separator: its name, muted, and a rule. -->
+                                            <DockPanel Visibility="{Binding IsSeparator, Converter={StaticResource VisibleWhenTrue}}">
+                                                <TextBlock Margin="0,0,8,0" Style="{StaticResource SeparatorName}" Text="{Binding Name, Mode=OneWay}" />
+                                                <Rectangle Style="{StaticResource SeparatorRule}" />
+                                            </DockPanel>
+                                        </Grid>
+                                    </DataTemplate>
+                                </GridViewColumn.CellTemplate>
+                            </GridViewColumn>
+                            <GridViewColumn Header="Starts"
+                                            c:TableColumns.Id="starts"
+                                            c:TableColumns.MinWidth="200"
+                                            c:TableColumns.MaxAutoWidth="560"
+                                            c:TableColumns.MeasurePath="Starts">
+                                <GridViewColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Grid>
+                                            <!-- A program that isn't on the PS2 (" · missing"): in AppWarn, what to do in the row's tooltip. -->
+                                            <TextBlock TextTrimming="CharacterEllipsis"
+                                                       Text="{Binding Starts, Mode=OneWay}"
+                                                       Visibility="{Binding IsSeparator, Converter={StaticResource CollapsedWhenTrue}}">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Cell}">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding Missing}" Value="True">
+                                                                <Setter Property="Foreground" Value="{DynamicResource AppWarn}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                            <Rectangle Style="{StaticResource SeparatorRule}" Visibility="{Binding IsSeparator, Converter={StaticResource VisibleWhenTrue}}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </GridViewColumn.CellTemplate>
+                            </GridViewColumn>
+                        </GridView>
+                    </ListView.View>
+                </ListView>
+                <!-- L8: a menu with no items, under the list's header. -->
+                <TextBlock Margin="16,48,16,0"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Top"
+                           IsHitTestVisible="False"
+                           Style="{StaticResource Text.Body}"
+                           Foreground="{DynamicResource AppMuted}"
+                           TextWrapping="Wrap"
+                           Text="{Binding EmptyText}"
+                           Visibility="{Binding ShowsEmptyText, Converter={StaticResource VisibleWhenTrue}}" />
+            </Grid>
+
+            <!-- The toolbar: plain buttons that don't apply are disabled, never hidden, so they don't jump; PS2BBL has no
+                 names and no order, so Add…, Change button… and Remove. The refusal line beside it while the row selected
+                 is the last way to start Loadout Bay. -->
+            <DockPanel Grid.Row="2" Margin="0,8,0,0" IsEnabled="{Binding IsIdle}">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Style="{StaticResource ToolbarButton}"
+                            Content="{Binding AddLabel}"
+                            ToolTip="{Binding AddTip}"
+                            IsEnabled="{Binding CanAdd}"
+                            Command="{Binding AddCommand}" />
+                    <Button Style="{StaticResource ToolbarButton}"
+                            Content="Re_name…"
+                            IsEnabled="{Binding CanRename}"
+                            Command="{Binding RenameCommand}"
+                            Visibility="{Binding IsButtons, Converter={StaticResource CollapsedWhenTrue}}" />
+                    <Button Style="{StaticResource ToolbarButton}"
+                            Content="Move _up"
+                            IsEnabled="{Binding CanMoveUp}"
+                            Command="{Binding MoveUpCommand}"
+                            Visibility="{Binding IsButtons, Converter={StaticResource CollapsedWhenTrue}}" />
+                    <Button Style="{StaticResource ToolbarButton}"
+                            Content="Move _down"
+                            IsEnabled="{Binding CanMoveDown}"
+                            Command="{Binding MoveDownCommand}"
+                            Visibility="{Binding IsButtons, Converter={StaticResource CollapsedWhenTrue}}" />
+                    <Button Style="{StaticResource ToolbarButton}"
+                            Content="C_hange button…"
+                            ToolTip="{Binding ChangeButtonTip}"
+                            IsEnabled="{Binding CanChangeButton}"
+                            Command="{Binding ChangeButtonCommand}"
+                            Visibility="{Binding IsButtons, Converter={StaticResource VisibleWhenTrue}}" />
+                    <Button Style="{StaticResource ToolbarButton}"
+                            Content="_Remove"
+                            ToolTip="{Binding RemoveTip}"
+                            IsEnabled="{Binding CanRemove}"
+                            Command="{Binding RemoveCommand}" />
+                </StackPanel>
+                <!-- P2: at the toolbar's right end, so the list keeps its rows while the panel is closed. -->
+                <Button DockPanel.Dock="Right"
+                        Margin="16,0,0,0"
+                        Style="{StaticResource DetailsLink}"
+                        Content="{Binding DetailsLabel}"
+                        AutomationProperties.Name="{Binding DetailsLabel}"
+                        Command="{Binding DetailsCommand}" />
+                <TextBlock Margin="8,0,0,0" VerticalAlignment="Center" Style="{StaticResource MenuNote}" Text="{Binding RemoveWhy}" />
+            </DockPanel>
+
+            <!-- The details panel (P2, P11), read-only: the selected item's lines first, so they never scroll out of sight as
+                 the selection moves; at most about 220 px, its own scroll, and never more than leaves the list five rows
+                 (FitDetails), so the list above keeps its room. -->
+            <Border Grid.Row="3"
+                    Margin="0,8,0,0"
+                    Padding="12,6"
+                    Background="{DynamicResource AppSurface}"
+                    BorderBrush="{DynamicResource AppBorder}"
+                    BorderThickness="1"
+                    Visibility="{Binding ShowDetails, Converter={StaticResource VisibleWhenTrue}}">
+                <ScrollViewer x:Name="DetailsScroll" MaxHeight="220" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                    <ItemsControl Focusable="False" ItemsSource="{Binding Details}" ItemTemplate="{StaticResource DetailsBlockTemplate}" ItemContainerStyle="{StaticResource DetailsBlockItem}" />
+                </ScrollViewer>
+            </Border>
+
+            <!-- The save bar, left to right: Restore previous menu…, the bar line (in AppWarn when it says why Save is off),
+                 Undo changes, Save…. -->
+            <Border Grid.Row="4"
+                    Margin="0,12,0,0"
+                    Padding="0,12,0,0"
+                    BorderBrush="{DynamicResource AppDivider}"
+                    BorderThickness="0,1,0,0"
+                    IsEnabled="{Binding IsIdle}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Button Margin="0,0,16,0"
+                            Style="{StaticResource BarRestore}"
+                            Content="{Binding RestoreLabel}"
+                            AutomationProperties.Name="{Binding RestoreLabel}"
+                            ToolTip="{Binding RestoreToolTip}"
+                            IsEnabled="{Binding CanRestore}"
+                            Command="{Binding RestoreCommand}"
+                            Visibility="{Binding ShowsRestore, Converter={StaticResource VisibleWhenTrue}}" />
+                    <TextBlock Grid.Column="1" Margin="0,0,16,0" VerticalAlignment="Center" TextWrapping="Wrap" Text="{Binding BarLine}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Detail}">
+                                <Setter Property="Foreground" Value="{DynamicResource AppMuted}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding BarLineIsWarning}" Value="True">
+                                        <Setter Property="Foreground" Value="{DynamicResource AppWarn}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <!-- Alt+O: Alt+U is Move up's here. Change button… takes Alt+H, as the frame's Connect again has Alt+C. -->
+                    <Button Grid.Column="2"
+                            VerticalAlignment="Center"
+                            Content="Und_o changes"
+                            ToolTip="{Binding UndoTip}"
+                            IsEnabled="{Binding CanUndo}"
+                            Command="{Binding UndoCommand}" />
+                    <Button Grid.Column="3"
+                            Margin="8,0,0,0"
+                            VerticalAlignment="Center"
+                            Style="{StaticResource PrimaryButton}"
+                            Content="_Save…"
+                            ToolTip="{Binding SaveTip}"
+                            Command="{Binding SaveCommand}"
+                            Visibility="{Binding CanSave, Converter={StaticResource VisibleWhenTrue}}" />
+                    <Button Grid.Column="3"
+                            Margin="8,0,0,0"
+                            VerticalAlignment="Center"
+                            Content="Save…"
+                            IsEnabled="False"
+                            Visibility="{Binding CannotSave, Converter={StaticResource VisibleWhenTrue}}" />
+                </Grid>
+            </Border>
+        </Grid>
+        <!-- L2 and L3: no menu Loadout can change. -->
+        <c:ChamferBorder Style="{StaticResource EmptyState}" Visibility="{Binding ShowsCard, Converter={StaticResource VisibleWhenTrue}}">
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="440">
+                <TextBlock Style="{StaticResource EmptyHeadline}" Text="{Binding CardHeadline}" />
+                <TextBlock Style="{StaticResource EmptyDetail}" Text="{Binding CardDetail}" />
+            </StackPanel>
+        </c:ChamferBorder>
+        <!-- With no menu file but a launcher the PS2 shows it has: the link, and the panel with where Loadout looked. -->
+        <StackPanel Grid.Row="1" Visibility="{Binding ShowsCard, Converter={StaticResource VisibleWhenTrue}}">
+            <Button Margin="0,8,0,0"
+                    HorizontalAlignment="Right"
+                    Style="{StaticResource DetailsLink}"
+                    Content="{Binding DetailsLabel}"
+                    AutomationProperties.Name="{Binding DetailsLabel}"
+                    Command="{Binding DetailsCommand}"
+                    Visibility="{Binding HasDetails, Converter={StaticResource VisibleWhenTrue}}" />
+            <Border Margin="0,8,0,0"
+                    Padding="12,6"
+                    Background="{DynamicResource AppSurface}"
+                    BorderBrush="{DynamicResource AppBorder}"
+                    BorderThickness="1"
+                    Visibility="{Binding ShowsCardDetails, Converter={StaticResource VisibleWhenTrue}}">
+                <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                    <ItemsControl Focusable="False" ItemsSource="{Binding Details}" ItemTemplate="{StaticResource DetailsBlockTemplate}" ItemContainerStyle="{StaticResource DetailsBlockItem}" />
+                </ScrollViewer>
+            </Border>
+        </StackPanel>
+    </Grid>
+</UserControl>

@@ -7,7 +7,7 @@ You also need a way to start homebrew and run an ELF, such as FreeMcBoot or Free
 ## Start it
 
 1. Copy `loadout-bay.elf` to a USB drive formatted as FAT32. A memory card also works, but updates sent from Loadout can't be saved there.
-2. On the PS2, start `loadout-bay.elf` with your homebrew launcher, such as wLaunchELF. Any launcher that tells it where it was started from will do: it saves its settings and updates there.
+2. On the PS2, start `loadout-bay.elf` with your homebrew launcher, such as wLaunchELF. Any launcher that tells it where it was started from will do: it saves its settings there, and its updates over `loadout-bay.elf`, so keep the file's name.
 
 The screen shows what Loadout Bay is doing, the console's address and network settings, the hard disk's free space, and the free space in OPL's partition, where artwork, game settings, memory cards and Loadout Bay itself go. That turns amber below 8 MB, when another 8 MB memory card no longer fits, and says "Not made yet" until OPL has made the partition.
 
@@ -17,7 +17,7 @@ Press START to leave Loadout Bay. It restarts the PS2 into its main menu, or Fre
 
 ### From the hard disk
 
-Once Loadout Bay runs, Loadout's **Put Loadout Bay on the hard disk…** button (on Installed Games) copies it into `APPS/Loadout-Bay` in OPL's partition, with a `title.cfg`. OPL's partition is the one named in OPL's `conf_hdd.cfg`, or `+OPL` without one. OPL then lists it in its Apps menu when Settings → Applications Start Mode is on, and the USB drive is no longer needed. A `loadout-bay.cfg` for a fixed address goes in the same folder; the network settings on the console (Triangle) save it there.
+Once Loadout Bay runs, **Put on the hard disk…** on Loadout Bay's row of Loadout's Apps page copies it into `APPS/Loadout-Bay` in OPL's partition, with a `title.cfg`. OPL's partition is the one named in OPL's `conf_hdd.cfg`, or `+OPL` without one. OPL then lists it in its Apps menu when Settings → Applications Start Mode is on, and the USB drive is no longer needed. A `loadout-bay.cfg` for a fixed address goes in the same folder; the network settings on the console (Triangle) save it there.
 
 ## Network settings
 

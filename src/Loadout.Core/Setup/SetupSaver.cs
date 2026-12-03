@@ -1,0 +1,832 @@
+using System.Security.Cryptography;
+using Loadout.Apps;
+using Loadout.Bay;
+using Loadout.Core;
+using Loadout.Persistence;
+
+namespace Loadout.Setup;
+
+/// <summary>How a save or a restore of PS2 Setup ended (<see cref="SetupSaver.SaveAsync"/>).</summary>
+public enum SaveOutcome
+{
+    /// <summary>Every file is written and read back as it was sent.</summary>
+    Saved,
+
+    /// <summary>A file isn't as the read found it (O14, L12): nothing was written, and <see cref="SaveResult.Reread"/> holds the files as they are now.</summary>
+    ChangedOnPs2,
+
+    /// <summary>The memory card or the USB stick a file is on isn't in the PS2 any more, or the hard disk can't be reached (O13): nothing was written to that file.</summary>
+    PlaceGone,
+
+    /// <summary>There isn't room for a file where it goes (O15); the file is as it was.</summary>
+    NoRoom,
+
+    /// <summary>
+    /// Loadout Bay's guard refused a file (O16, <see cref="SaveResult.Detail"/> its reason), or the PS2 as it is now
+    /// would be left with no way to start Loadout Bay (<see cref="SetupSaver.NoWayLeft"/>) or with more files than Loadout
+    /// Bay's guard keeps track of (<see cref="SetupSaver.TooManyFiles"/>), then before anything is sent.
+    /// </summary>
+    Refused,
+
+    /// <summary>The connection was lost after a change was sent (O17): the note of the write stays, so the next Connect checks the file.</summary>
+    ConnectionLost,
+
+    /// <summary>The copy on this PC of a file the save replaces couldn't be kept: nothing was sent to the PS2.</summary>
+    CopyFailed,
+
+    /// <summary>Any other failure, <see cref="SaveResult.Detail"/> its message.</summary>
+    Failed,
+}
+
+/// <summary>
+/// How a save ended: its <see cref="Outcome"/>; <see cref="Detail"/>, the guard's reason or the failure's message (empty
+/// for <see cref="SaveOutcome.Saved"/> and <see cref="SaveOutcome.ChangedOnPs2"/>), never a value of a file; and, for
+/// <see cref="SaveOutcome.ChangedOnPs2"/>, <see cref="Reread"/>: the PS2 as it is now, its memory cards, USB stick and
+/// every file the read looks at read again (<c>IPCONFIG.DAT</c> too), with CONSOLE_INFO and the apps as read (O14's new
+/// read), else null.
+/// </summary>
+public sealed record SaveResult(SaveOutcome Outcome, string Detail, SetupSnapshot? Reread)
+{
+    /// <summary>
+    /// The file the outcome is about: the one that changed on the PS2, whose memory card or USB stick is gone, that had no
+    /// room, that the guard refused, whose copy failed, or where the save stopped; null for <see cref="SaveOutcome.Saved"/>.
+    /// </summary>
+    public string? Path { get; init; }
+
+    /// <summary>
+    /// The files this save changed on the PS2 before it stopped, in the order they were written: each whose write Loadout
+    /// Bay confirmed (read back or not, as sent or not), or that reads back as sent; all of them for
+    /// <see cref="SaveOutcome.Saved"/>. A stop on a later file of a save of two (OPL's two files, a menu's "Save writes
+    /// both") leaves the earlier one here, so the tabs say O13's, O15's and O16's "Nothing changed." only while this is
+    /// empty.
+    /// </summary>
+    public IReadOnlyList<string> Written { get; init; } = [];
+
+    /// <summary>
+    /// The files of <see cref="Written"/> that were there when the save wrote them, so it replaced them: each is kept as
+    /// Loadout Bay's backup and as a copy on this PC. A file the save made where there was none isn't one.
+    /// </summary>
+    public IReadOnlyList<string> Replaced { get; init; } = [];
+
+    /// <summary>
+    /// What the save made or wrote before its files, in order: each folder it made (<c>mc0:/OPL</c>) and each of OPL's
+    /// icon files it wrote (<c>mc0:/OPL/icon.sys</c>), so that a stop before a file is written still says what changed.
+    /// </summary>
+    public IReadOnlyList<string> Prepared { get; init; } = [];
+}
+
+/// <summary>
+/// What a save writes: <see cref="Files"/>, each file's whole new bytes by its path in the PATH commands' form, written in
+/// the dictionary's insertion order (a value is never null: a save never deletes); <see cref="NewCardFolder"/> true when
+/// the first file goes into an <c>OPL</c> folder Loadout makes on a memory card, with OPL's icon
+/// (<see cref="OplChoice.NewFolder"/>); any save or restore that writes into a memory card's <c>OPL</c> folder puts the
+/// icon files it lacks into it first, whatever this says, and never writes over one there; <see cref="Restore"/> true for
+/// a version brought back by Restore, which the log words so.
+/// </summary>
+public sealed record SaveRequest(IReadOnlyDictionary<string, byte[]?> Files, bool NewCardFolder, bool Restore)
+{
+    /// <summary>
+    /// True for the restore that brings the PS2 back as it was before a save cut short (P12, <see cref="CutShortFind"/>),
+    /// which the refuse rule never blocks.
+    /// </summary>
+    public bool AfterCutShort { get; init; }
+}
+
+/// <summary>
+/// Saves PS2 Setup's files to the PS2, and restores older versions the same way (the spec's "Edits stay on the PC until
+/// Save", "Copies on this PC, and Restore" and "A save cut short"): reads each file again first and writes nothing over
+/// what it didn't read, keeps a copy of each file it replaces on this PC before anything goes to the PS2, notes each
+/// write so that a save cut short is found at the next Connect, writes with the user's yes (Loadout Bay keeps the old file
+/// as its backup), and reads each file back.
+/// </summary>
+public static class SetupSaver
+{
+    /// <summary>
+    /// <see cref="SaveResult.Detail"/> for a save the refuse rule stops on the PS2 as it is now, which the tabs' own
+    /// controls judged on the PS2 as read.
+    /// </summary>
+    public const string NoWayLeft = "Loadout Bay could no longer be started after this.";
+
+    /// <summary>
+    /// <see cref="SaveResult.Detail"/> for a save or a restore of a start-up menu's file that would pass the files Loadout
+    /// Bay's guard keeps track of on the PS2 as it is now (<see cref="MenuTargets.GuardOver"/>), PA7's first sentence; the
+    /// tabs add what to do (<see cref="MenuTexts.GuardFullAtSave"/>).
+    /// </summary>
+    public const string TooManyFiles = "Loadout Bay keeps track of up to 512 files that start-up menus start, and this would pass it.";
+
+    /// <summary>
+    /// <see cref="SaveResult.Detail"/> for a save or a restore of a start-up menu's file while Loadout Bay, asked again,
+    /// says it couldn't read the launchers' settings (<see cref="BayConsoleInfo.ConfigUnparsed"/>, which it also says when
+    /// the files its guard keeps don't fit its answer), so what the file would add can't be counted: the words the page
+    /// then shows for every menu (<see cref="LauncherConfigs.CouldntReadSettings"/>), said of all the settings, and now.
+    /// </summary>
+    public const string CantCount = "Loadout couldn't read the settings your PS2 starts with now, so it leaves them as they are.";
+
+    private const string IconSysName = "icon.sys";
+
+    private const string OplIcnName = "opl.icn";
+
+    /// <summary>
+    /// Saves <paramref name="request"/>'s files through Loadout Bay at <paramref name="host"/>, in this order, on a
+    /// connection of its own: reads each file again and compares it with <paramref name="read"/> (a file there now and
+    /// not then, gone now and there then, or with other bytes gives <see cref="SaveOutcome.ChangedOnPs2"/>; a memory card
+    /// or USB stick no longer in, <see cref="SaveOutcome.PlaceGone"/>); lists the memory cards' and the USB stick's roots
+    /// and reads again, too, every other file the read looks at (OPL's settings files and <c>IPCONFIG.DAT</c> wherever OPL
+    /// may read them, and the launchers' files CONSOLE_INFO names) on each device that is in now, one put in since the
+    /// read too, so that a change made since counts without stopping the save; and judges the change by the refuse rule
+    /// (<see cref="BayWays.Refuses"/>) on the PS2 as it is now: those files, with CONSOLE_INFO and the apps in OPL's
+    /// <c>APPS</c> as <paramref name="read"/> has them, unless it is <see cref="SaveRequest.AfterCutShort"/>; for a
+    /// start-up menu's file (any file but OPL's settings, by its name, whether <paramref name="read"/> names it or not, so
+    /// a file a save cut short left missing too), a save and a restore alike, asks Loadout Bay for CONSOLE_INFO again and
+    /// refuses (<see cref="TooManyFiles"/>) when the values the request's files add would pass the files its guard keeps
+    /// track of now (<see cref="MenuTargets.GuardOver"/>, the count of Add item…), refuses (<see cref="CantCount"/>) when
+    /// it says it couldn't read the launchers' settings, so that can't be counted, or fails when it doesn't answer,
+    /// nothing written in any case; keeps
+    /// a copy on this PC of every file it replaces, all in one folder under <paramref name="copiesRoot"/>
+    /// (<see cref="SetupCopies.SaveFolder"/>), a root that isn't a full path failing as a copy that can't be written;
+    /// notes each write in <paramref name="store"/> with the size and SHA-256 about to be written; makes each file's folder
+    /// that isn't there, then writes OPL's <c>icon.sys</c> and <c>opl.icn</c> into each memory card's <c>OPL</c> folder it
+    /// writes into where its listing lacks them (one it made, one another tool made, one cut short between its PATH_MKDIR
+    /// and the icon; a save, a restore, the restore after a save cut short alike, as OPL does when it makes the folder),
+    /// never over one there; writes each file with the user's yes; then reads each back and clears its note. The notes are
+    /// kept before the folder and the icons, so a save cut short between them is found at the next Connect as any other.
+    /// The result names the files it replaced (<see cref="SaveResult.Replaced"/>) and the folders and icon files it made
+    /// before them (<see cref="SaveResult.Prepared"/>). After a failure Loadout Bay answered, each
+    /// note is cleared whose file reads back as it was or as sent; a lost connection keeps them.
+    /// <paramref name="cancellationToken"/> stops it, with an <see cref="OperationCanceledException"/>, only until the
+    /// copies are kept, while nothing has changed: a save isn't stopped halfway. One log line per file ("Saved
+    /// conf_opl.cfg on memory card 1."), never a value.
+    /// </summary>
+    /// <exception cref="ArgumentException">The request has no file, a file with no bytes or null for one (a save never deletes), or a path Loadout Bay doesn't take; or a new card folder for a file that isn't on a memory card.</exception>
+    public static async Task<SaveResult> SaveAsync(
+        string host,
+        SetupSnapshot read,
+        SaveRequest request,
+        SetupCopyStore store,
+        string copiesRoot,
+        Func<DateTimeOffset> now,
+        OperationLog log,
+        CancellationToken cancellationToken,
+        int port = BayWire.Port)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(host);
+        ArgumentNullException.ThrowIfNull(read);
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(copiesRoot);
+        ArgumentNullException.ThrowIfNull(now);
+        ArgumentNullException.ThrowIfNull(log);
+        var save = new Save(host, read, request, Files(request), store, copiesRoot, now, log);
+        LoadoutBayClient bay;
+        try
+        {
+            bay = await LoadoutBayClient.ConnectAsync(host, port, cancellationToken).ConfigureAwait(false);
+        }
+        catch (LoadoutBayException ex)
+        {
+            return save.End(SaveOutcome.Failed, ex.Message, save.First);
+        }
+
+        using (bay)
+        {
+            return await save.RunAsync(bay, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    // The request's files in their order, each checked.
+    private static List<(string Path, byte[] Content)> Files(SaveRequest request)
+    {
+        if (request.Files.Count == 0)
+        {
+            throw new ArgumentException("A save writes at least one file.", nameof(request));
+        }
+
+        var files = new List<(string Path, byte[] Content)>();
+        foreach (var (path, content) in request.Files)
+        {
+            if (!BayWire.IsPath(path))
+            {
+                throw new ArgumentException("\"" + path + "\" is no path Loadout Bay takes.", nameof(request));
+            }
+
+            if (content is null)
+            {
+                throw new ArgumentException("A save never deletes a file, and " + path + " has no content.", nameof(request));
+            }
+
+            if (content.Length == 0)
+            {
+                throw new ArgumentException("Loadout Bay does not write empty files, and " + path + " has no bytes.", nameof(request));
+            }
+
+            files.Add((path, content));
+        }
+
+        if (request.NewCardFolder && OplFiles.PlaceOf(files[0].Path) is not (OplPlace.Card1 or OplPlace.Card2))
+        {
+            throw new ArgumentException("A new OPL folder with OPL's icon goes only on a memory card.", nameof(request));
+        }
+
+        return files;
+    }
+
+    internal static string Sha256(byte[] content) => Convert.ToHexStringLower(SHA256.HashData(content));
+
+    // A file by its name and its place, for the log: "conf_opl.cfg on memory card 1".
+    internal static string Named(string path) => LauncherConfigs.FileName(path) + " " + LauncherConfigs.Place(path);
+
+    // The folder a file is in, as Loadout Bay lists it: the stick's root (mass0:/) and a card's keep their slash.
+    internal static string FolderOf(string path)
+    {
+        var slash = path.LastIndexOf('/');
+        return path[..slash].EndsWith(':') ? path[..(slash + 1)] : path[..slash];
+    }
+
+    internal static string NameOf(string path) => path[(path.LastIndexOf('/') + 1)..];
+
+    // The root of the memory card or the USB stick a file is on, which must be in the PS2; null on the hard disk.
+    internal static string? DeviceRoot(string path) =>
+        path.StartsWith("mc0:", StringComparison.OrdinalIgnoreCase) ? "mc0:/"
+        : path.StartsWith("mc1:", StringComparison.OrdinalIgnoreCase) ? "mc1:/"
+        : path.StartsWith("mass", StringComparison.OrdinalIgnoreCase) ? path[..(path.IndexOf(':', StringComparison.Ordinal) + 1)] + "/"
+        : null;
+
+    internal static bool SameBytes(byte[]? a, byte[]? b) => a is null ? b is null : b is not null && a.AsSpan().SequenceEqual(b);
+
+    // A file's bytes, read through Loadout Bay; null when it isn't there.
+    internal static async Task<byte[]?> ReadOrNullAsync(LoadoutBayClient bay, string path, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await bay.ReadPathAsync(path, cancellationToken).ConfigureAwait(false);
+        }
+        catch (LoadoutBayException ex) when (ex.Status == BayWire.StatusNotFound)
+        {
+            return null;
+        }
+    }
+
+    // A folder's listing: a folder that isn't there lists nothing (Missing); a memory card or USB stick that isn't in
+    // the PS2, or a hard disk Loadout Bay can't reach, is Gone. Any other failure of Loadout Bay's throws.
+    internal static async Task<Listing> ListAsync(LoadoutBayClient bay, string folder, bool deviceRoot, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return new Listing(folder, await bay.ListPathAsync(folder, cancellationToken).ConfigureAwait(false), Missing: false, Gone: false);
+        }
+        catch (LoadoutBayException ex) when (ex.Status == BayWire.StatusNoDevice || (deviceRoot && ex.Status is BayWire.StatusNotFound or BayWire.StatusIo))
+        {
+            return new Listing(folder, [], Missing: true, Gone: true);
+        }
+        catch (LoadoutBayException ex) when (ex.Status == BayWire.StatusNotFound)
+        {
+            return new Listing(folder, [], Missing: true, Gone: false);
+        }
+    }
+
+    /// <summary>What a folder's listing found; names match as the device matches them (the stick's in any case).</summary>
+    internal sealed record Listing(string Folder, IReadOnlyList<BayPathEntry> Entries, bool Missing, bool Gone)
+    {
+        public bool Has(string name)
+        {
+            var comparison = Folder.StartsWith("mass", StringComparison.OrdinalIgnoreCase) ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            return Entries.Any(entry => !entry.IsFolder && string.Equals(entry.Name, name, comparison));
+        }
+    }
+
+    // One save as it runs.
+    private sealed class Save(
+        string host,
+        SetupSnapshot read,
+        SaveRequest request,
+        List<(string Path, byte[] Content)> files,
+        SetupCopyStore store,
+        string copiesRoot,
+        Func<DateTimeOffset> now,
+        OperationLog log)
+    {
+        // The roots of the memory cards and the USB stick, listed as SetupReader lists them.
+        private static readonly string[] DeviceRoots = ["mc0:/", "mc1:/", "mass0:/"];
+
+        // Each file as it is now, by path, once read again.
+        private readonly Dictionary<string, SetupFile> _now = new(StringComparer.OrdinalIgnoreCase);
+
+        // The other files whose memory card or USB stick isn't in now.
+        private readonly HashSet<string> _absent = new(StringComparer.OrdinalIgnoreCase);
+
+        // The folders made and OPL's icon files written before the files, in order.
+        private readonly List<string> _prepared = [];
+
+        // The folders listed, by folder.
+        private readonly Dictionary<string, Listing> _listings = new(StringComparer.OrdinalIgnoreCase);
+
+        // The files read back as sent, each logged once; and those whose write Loadout Bay confirmed.
+        private readonly HashSet<string> _written = new(StringComparer.OrdinalIgnoreCase);
+
+        private readonly HashSet<string> _confirmed = new(StringComparer.OrdinalIgnoreCase);
+
+        public string First => files[0].Path;
+
+        public async Task<SaveResult> RunAsync(LoadoutBayClient bay, CancellationToken cancellationToken)
+        {
+            // 1. The PS2 as it is now: the memory cards' and the USB stick's roots, then each file saved, never written
+            // over unless it is as read.
+            var at = First;
+            try
+            {
+                foreach (var root in DeviceRoots)
+                {
+                    await ListingAsync(bay, root, deviceRoot: true, cancellationToken).ConfigureAwait(false);
+                }
+
+                foreach (var (path, _) in files)
+                {
+                    at = path;
+                    if (await FileNowAsync(bay, path, cancellationToken).ConfigureAwait(false) is not { } file)
+                    {
+                        return End(SaveOutcome.PlaceGone, string.Empty, path);
+                    }
+
+                    _now[path] = file;
+                }
+            }
+            catch (LoadoutBayException ex) when (ex.Status == BayWire.StatusNoDevice)
+            {
+                return End(SaveOutcome.PlaceGone, ex.Message, at);
+            }
+            catch (LoadoutBayException ex)
+            {
+                return End(SaveOutcome.Failed, ex.Message, at);
+            }
+
+            // Every other file the read looks at (SetupReader.SettingsPaths), on every device that is in now, one put in
+            // since too: one changed on the TV since doesn't stop the save, it is judged as it is now. One on a card or the
+            // stick that is out is as the read leaves such a file: not there. A file the read didn't have is judged by the
+            // guard as the read judges it (not IPCONFIG.DAT, which Loadout only reads).
+            var ipConfig = SetupReader.IpConfigFiles(read.Info).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var others = SetupReader.SettingsPaths(read.Info).Concat(read.Files.Keys)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Where(path => !_now.ContainsKey(path) && BayWire.IsPath(path))
+                .ToList();
+            try
+            {
+                foreach (var path in others)
+                {
+                    try
+                    {
+                        if (await FileNowAsync(bay, path, cancellationToken).ConfigureAwait(false) is not { } file)
+                        {
+                            _absent.Add(path);
+                        }
+                        else if (read.Files.ContainsKey(path) || ipConfig.Contains(path))
+                        {
+                            _now[path] = file;
+                        }
+                        else
+                        {
+                            var (pathClass, reason) = await bay.ClassifyPathAsync(path, cancellationToken).ConfigureAwait(false);
+                            _now[path] = file with { Class = pathClass, Reason = reason };
+                        }
+                    }
+                    catch (LoadoutBayException ex) when (ex.Status == BayWire.StatusNoDevice)
+                    {
+                        _absent.Add(path);
+                    }
+                    catch (LoadoutBayException ex) when (ex.Status != 0)
+                    {
+                        _now[path] = read.File(path) with { Content = null, Error = ex.Message };
+                    }
+                }
+            }
+            catch (LoadoutBayException ex)
+            {
+                // The connection went while another file was read: the save is named, never a file it doesn't write.
+                return End(SaveOutcome.Failed, ex.Message, First);
+            }
+
+            var reread = Reread();
+            foreach (var (path, _) in files)
+            {
+                if (!SameBytes(read.File(path).Content, _now[path].Content))
+                {
+                    return End(SaveOutcome.ChangedOnPs2, string.Empty, path) with { Reread = reread };
+                }
+            }
+
+            // 2. The refuse rule, on the PS2 as it is now; a restore after a save cut short brings it back as it was.
+            if (!request.AfterCutShort && BayWays.Refuses(reread, request.Files))
+            {
+                return End(SaveOutcome.Refused, NoWayLeft, First);
+            }
+
+            // 3. The files Loadout Bay's guard keeps track of, on the PS2 as it is now: one more than it can keep leaves the
+            // PS2's whole start-up unread to it, so a start-up menu's file is never written past them, whatever the page
+            // last read (a read that failed after another menu's save, the Apps page's item in another file).
+            if (await GuardOverAsync(bay, cancellationToken).ConfigureAwait(false) is { } over)
+            {
+                return over;
+            }
+
+            // 4. A copy on this PC of every file replaced, all in one folder, before anything goes to the PS2. A cancel
+            // counts until here, where nothing has been changed yet.
+            cancellationToken.ThrowIfCancellationRequested();
+            var when = now();
+            var copies = new SaveCopies(store, copiesRoot, when);
+            foreach (var (path, _) in files)
+            {
+                if (_now[path].Content is { } old && copies.Keep(path, old) is { } failure)
+                {
+                    return End(SaveOutcome.CopyFailed, failure, path);
+                }
+            }
+
+            // 5. The notes, so a save cut short is found at the next Connect through this address.
+            at = First;
+            try
+            {
+                foreach (var (path, content) in files)
+                {
+                    at = path;
+                    store.Note(new PendingWrite(host, path, content.LongLength, Sha256(content), when));
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                ClearNotes();
+                return End(SaveOutcome.CopyFailed, ex.Message, at);
+            }
+
+            // 6. The folders, OPL's icons, then the files, with the user's yes; nothing stops them halfway.
+            at = First;
+            var committing = false;
+            (SaveOutcome Outcome, string Detail)? stopped = null;
+            try
+            {
+                var folders = files.Select(file => FolderOf(file.Path)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                foreach (var folder in folders.Where(folder => _listings[folder].Missing))
+                {
+                    await bay.MakeFolderAsync(folder, confirmed: true, CancellationToken.None).ConfigureAwait(false);
+                    _prepared.Add(folder);
+                }
+
+                // A memory card's OPL folder written into gets the icon files it lacks first, as OPL gives the one it
+                // makes, so the PS2's browser shows it properly: one made here, one another tool made, one cut short
+                // between its PATH_MKDIR and the icon. One there is never written over. The icon goes before icon.sys,
+                // which names it, so a card that fills up between them never holds an icon.sys without its icon.
+                foreach (var folder in folders.Where(IsCardOplFolder))
+                {
+                    foreach (var (name, icon) in new[] { (OplIcnName, OplFiles.OplIcn), (IconSysName, OplFiles.IconSys) })
+                    {
+                        if (!_listings[folder].Has(name))
+                        {
+                            await bay.WritePathAsync(folder + "/" + name, icon, confirmed: true, null, null, CancellationToken.None).ConfigureAwait(false);
+                            _prepared.Add(folder + "/" + name);
+                        }
+                    }
+                }
+
+                foreach (var (path, content) in files)
+                {
+                    at = path;
+                    committing = false;
+                    await bay.WritePathAsync(path, content, confirmed: true, null, () => committing = true, CancellationToken.None).ConfigureAwait(false);
+                    _confirmed.Add(path);
+                }
+            }
+            catch (BayGuardException ex)
+            {
+                stopped = (SaveOutcome.Refused, ex.Reason.Length > 0 ? ex.Reason : ex.Message);
+            }
+            catch (LoadoutBayException ex) when (ex.Status == 0 || (ex.Status == BayWire.StatusNoDevice && committing))
+            {
+                // The file may be cut short: its note stays for the next Connect.
+                return End(SaveOutcome.ConnectionLost, ex.Message, at);
+            }
+            catch (LoadoutBayException ex) when (ex.Status == BayWire.StatusNoSpace)
+            {
+                stopped = (SaveOutcome.NoRoom, ex.Message);
+            }
+            catch (LoadoutBayException ex) when (ex.Status == BayWire.StatusNoDevice)
+            {
+                stopped = (SaveOutcome.PlaceGone, ex.Message);
+            }
+            catch (LoadoutBayException ex)
+            {
+                stopped = (SaveOutcome.Failed, ex.Message);
+            }
+
+            if (stopped is { } failed)
+            {
+                // A card pulled as it was written may be another card in the slot by now: nothing is taken away there.
+                if (failed.Outcome != SaveOutcome.PlaceGone)
+                {
+                    await UndoNewFoldersAsync(bay).ConfigureAwait(false);
+                }
+
+                await SettleAsync(bay).ConfigureAwait(false);
+                return End(failed.Outcome, failed.Detail, at);
+            }
+
+            // 7. Each file read back as written.
+            try
+            {
+                foreach (var (path, content) in files)
+                {
+                    at = path;
+                    if (!SameBytes(await ReadOrNullAsync(bay, path, CancellationToken.None).ConfigureAwait(false), content))
+                    {
+                        return End(SaveOutcome.Failed, Named(path) + " doesn't read back as Loadout Bay wrote it.", path);
+                    }
+
+                    ReadBackAsSent(path);
+                }
+            }
+            catch (LoadoutBayException ex) when (ex.Status == 0)
+            {
+                return End(SaveOutcome.ConnectionLost, ex.Message, at);
+            }
+            catch (LoadoutBayException ex)
+            {
+                return End(SaveOutcome.Failed, ex.Message, at);
+            }
+
+            return new SaveResult(SaveOutcome.Saved, string.Empty, null) { Written = Written(), Replaced = Replaced(), Prepared = [.. _prepared] };
+        }
+
+        // A failed save's result, with one log line for the file it is about; never a value.
+        public SaveResult End(SaveOutcome outcome, string detail, string path)
+        {
+            var why = outcome switch
+            {
+                SaveOutcome.ChangedOnPs2 => "it changed on the PS2 since Loadout read it.",
+                SaveOutcome.PlaceGone => Gone(path),
+                SaveOutcome.ConnectionLost => "the connection was lost while it was written; Connect again checks it.",
+                SaveOutcome.CopyFailed => "Loadout couldn't keep a copy of it on this PC, so nothing was sent. " + detail,
+                _ => detail,
+            };
+            why = why.Trim();
+            log.Add("Couldn't " + (request.Restore ? "restore " : "save ") + Named(path) + ": " + (why.EndsWith('.') ? why : why + "."));
+            return new SaveResult(outcome, detail, null) { Path = path, Written = Written(), Replaced = Replaced(), Prepared = [.. _prepared] };
+        }
+
+        // A save that stopped before any of its files went into a memory card's OPL folder it made takes that folder away
+        // again, so a card too full for the save ends as it was. It lists the folder first and takes away only what this
+        // save wrote there, one file at a time: OPL's icon files it wrote, as it wrote them, and the .part of its own files;
+        // then the folder, only once it lists empty. Anything else there (another card's OPL folder in the slot by now, a
+        // file of the save's own name it never finished) leaves the folder and all in it as they are. Prepared names what
+        // is still there, so the result says what the card holds.
+        private async Task UndoNewFoldersAsync(LoadoutBayClient bay)
+        {
+            var written = Written();
+            foreach (var folder in _prepared.Where(IsCardOplFolder).ToList())
+            {
+                if (written.Exists(path => string.Equals(FolderOf(path), folder, StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var listing = await ListAsync(bay, folder, deviceRoot: false, CancellationToken.None).ConfigureAwait(false);
+                    if (listing.Missing || listing.Entries.Any(entry => !Own(folder, entry)))
+                    {
+                        continue;
+                    }
+
+                    foreach (var entry in listing.Entries)
+                    {
+                        var path = folder + "/" + entry.Name;
+                        await bay.DeletePathAsync(path, confirmed: true, CancellationToken.None).ConfigureAwait(false);
+                        _prepared.RemoveAll(made => string.Equals(made, path, StringComparison.Ordinal));
+                    }
+
+                    if ((await ListAsync(bay, folder, deviceRoot: false, CancellationToken.None).ConfigureAwait(false)) is { Missing: false, Entries.Count: 0 })
+                    {
+                        await bay.DeletePathAsync(folder, confirmed: true, CancellationToken.None).ConfigureAwait(false);
+                        _prepared.RemoveAll(made => string.Equals(made, folder, StringComparison.Ordinal));
+                    }
+                }
+                catch (LoadoutBayException)
+                {
+                    // What Loadout Bay couldn't list or take away stays, and Prepared still names it.
+                }
+            }
+        }
+
+        // An entry of an OPL folder this save made that is this save's own: an icon file it wrote there, the size it wrote,
+        // or the .part of one of its files.
+        private bool Own(string folder, BayPathEntry entry)
+        {
+            if (entry.IsFolder)
+            {
+                return false;
+            }
+
+            var path = folder + "/" + entry.Name;
+            if (_prepared.Contains(path, StringComparer.Ordinal))
+            {
+                return entry.Size == (entry.Name == OplIcnName ? OplFiles.OplIcn : OplFiles.IconSys).Length;
+            }
+
+            return files.Exists(file => string.Equals(file.Path + ".part", path, StringComparison.Ordinal));
+        }
+
+        // The files written, in their order: each whose write Loadout Bay confirmed, or that reads back as sent.
+        private List<string> Written() => [.. files.Select(file => file.Path).Where(path => _written.Contains(path) || _confirmed.Contains(path))];
+
+        // The files written that were there when they were written, each kept as Loadout Bay's backup and a copy on this PC.
+        private List<string> Replaced() => [.. Written().Where(path => _now.TryGetValue(path, out var file) && file.Content is not null)];
+
+        // A memory card's OPL folder, where OPL keeps its settings and its icon.
+        private static bool IsCardOplFolder(string folder) => folder is "mc0:/OPL" or "mc1:/OPL";
+
+        // A file as it is now: its folder's listing and its bytes; null when its memory card or USB stick isn't in, or
+        // Loadout Bay can't reach the hard disk.
+        private async Task<SetupFile?> FileNowAsync(LoadoutBayClient bay, string path, CancellationToken cancellationToken)
+        {
+            if (DeviceRoot(path) is { } root && (await ListingAsync(bay, root, deviceRoot: true, cancellationToken).ConfigureAwait(false)).Gone)
+            {
+                return null;
+            }
+
+            var listing = await ListingAsync(bay, FolderOf(path), deviceRoot: false, cancellationToken).ConfigureAwait(false);
+            if (listing.Gone)
+            {
+                return null;
+            }
+
+            var name = NameOf(path);
+            var content = listing.Has(name) ? await ReadOrNullAsync(bay, path, cancellationToken).ConfigureAwait(false) : null;
+            return read.File(path) with { Content = content, HasBak = listing.Has(name + ".bak"), HasPart = listing.Has(name + ".part"), Error = null };
+        }
+
+        // A folder's listing, once per save.
+        private async Task<Listing> ListingAsync(LoadoutBayClient bay, string folder, bool deviceRoot, CancellationToken cancellationToken)
+        {
+            if (!_listings.TryGetValue(folder, out var listing))
+            {
+                listing = await ListAsync(bay, folder, deviceRoot, cancellationToken).ConfigureAwait(false);
+                _listings[folder] = listing;
+            }
+
+            return listing;
+        }
+
+        // Step 3: null when the save writes no start-up menu's file, or when what it writes fits the files Loadout Bay's
+        // guard keeps track of; else the save's end, with nothing written. A start-up menu's file is any file but OPL's
+        // settings, by its name: not only one the read names, as Loadout Bay names only the launchers' files it finds, and
+        // the restore after a save cut short between its two renames writes one that isn't there. CONSOLE_INFO is asked
+        // again on this connection, whose first PATH command had Loadout Bay find it afresh, and the values each such file
+        // holds that it doesn't hold on the PS2 now are counted over that list as Add item… counts (MenuTargets.GuardOver):
+        // the file's other values are in the list already, and a file not there adds all of its own. A Loadout Bay that
+        // says it couldn't read the launchers' settings, which it also says when the files its guard keeps don't fit its
+        // answer, names none of them, so nothing can be counted and the file isn't written; one that doesn't answer stops
+        // the save as one that can't be reached does.
+        private async Task<SaveResult?> GuardOverAsync(LoadoutBayClient bay, CancellationToken cancellationToken)
+        {
+            var menus = files.Where(file => !OplFiles.IsOplsFile(file.Path)).ToList();
+            if (menus.Count == 0)
+            {
+                return null;
+            }
+
+            BayConsoleInfo info;
+            try
+            {
+                info = await bay.GetConsoleInfoAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (LoadoutBayException ex)
+            {
+                return End(SaveOutcome.Failed, ex.Message, menus[0].Path);
+            }
+
+            if (info.ConfigUnparsed)
+            {
+                return End(SaveOutcome.Refused, CantCount, menus[0].Path);
+            }
+
+            var added = menus.SelectMany(file => MenuTargets.GuardValues(file.Content)
+                .Except(_now[file.Path].Content is { } now ? MenuTargets.GuardValues(now) : [], StringComparer.OrdinalIgnoreCase));
+            return MenuTargets.GuardOver(info, added) ? End(SaveOutcome.Refused, TooManyFiles, menus[0].Path) : null;
+        }
+
+        // The PS2 as it is now: the read's CONSOLE_INFO and apps, with the memory cards, the USB stick and every file read
+        // again as they are now; a file on a card or the stick that is out isn't there, as the read leaves it. Only the
+        // files' folders were listed again, so it holds no listings (SetupSnapshot.Listings).
+        private SetupSnapshot Reread()
+        {
+            var all = new Dictionary<string, SetupFile>(read.Files, StringComparer.OrdinalIgnoreCase);
+            foreach (var (path, file) in _now)
+            {
+                all[path] = file;
+            }
+
+            foreach (var path in _absent)
+            {
+                all.Remove(path);
+            }
+
+            bool In(string root) => !_listings[root].Gone;
+            bool HasOplFolder(string root) =>
+                In(root) && _listings[root].Entries.Any(entry => entry.IsFolder && string.Equals(entry.Name, "OPL", StringComparison.Ordinal));
+            return new SetupSnapshot(
+                read.Host, read.BayVersion, read.Info, read.Apps, In("mc0:/"), In("mc1:/"), HasOplFolder("mc0:/"), HasOplFolder("mc1:/"), In("mass0:/"), all);
+        }
+
+        // After a failure Loadout Bay answered: each note whose file reads back as sent (logged as written) or as it was
+        // is cleared; one that can't be read stays for the next Connect.
+        private async Task SettleAsync(LoadoutBayClient bay)
+        {
+            foreach (var (path, content) in files)
+            {
+                try
+                {
+                    var back = await ReadOrNullAsync(bay, path, CancellationToken.None).ConfigureAwait(false);
+                    if (SameBytes(back, content))
+                    {
+                        ReadBackAsSent(path);
+                    }
+                    else if (SameBytes(back, _now[path].Content))
+                    {
+                        ClearNote(path);
+                    }
+                }
+                catch (LoadoutBayException)
+                {
+                    // Left for the next Connect, which reads it again.
+                }
+            }
+        }
+
+        // A file read back as sent: written, its note cleared and its line logged.
+        private void ReadBackAsSent(string path)
+        {
+            ClearNote(path);
+            if (_written.Add(path))
+            {
+                log.Add((request.Restore ? "Restored " : "Saved ") + Named(path) + ".");
+            }
+        }
+
+        private void ClearNotes()
+        {
+            foreach (var (path, _) in files)
+            {
+                ClearNote(path);
+            }
+        }
+
+        private void ClearNote(string path)
+        {
+            try
+            {
+                store.Clear(host, path);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // A note that stays is checked at the next Connect, which clears it for a file as written.
+            }
+        }
+
+        // Why a file's place is gone, for the log.
+        private static string Gone(string path) => OplFiles.PlaceOf(path) switch
+        {
+            OplPlace.Card1 => "memory card 1 isn't in the PS2.",
+            OplPlace.Card2 => "memory card 2 isn't in the PS2.",
+            OplPlace.Stick => "the USB stick isn't in the PS2.",
+            _ => "Loadout Bay can't reach the PS2's hard disk.",
+        };
+    }
+}
+
+/// <summary>
+/// One save's copies on this PC of the files it replaces (<see cref="SetupCopies"/>), all in one folder under its root,
+/// made at the first copy: PS2 Setup's saves and restores, and the Apps page's writes of a launcher's settings
+/// (settled open item 2). A root that isn't a full path, as when Windows can't name the Documents folder, fails like a
+/// copy that can't be written, so nothing goes under the current folder.
+/// </summary>
+internal sealed class SaveCopies(SetupCopyStore store, string root, DateTimeOffset when)
+{
+    private string? _folder;
+
+    /// <summary>Keeps a copy of <paramref name="content"/>, the file at <paramref name="ps2Path"/>: null when it is kept, else why not.</summary>
+    public string? Keep(string ps2Path, byte[] content)
+    {
+        if (!Path.IsPathFullyQualified(root))
+        {
+            return "Windows didn't name a Documents folder for the copies.";
+        }
+
+        try
+        {
+            _folder ??= SetupCopies.SaveFolder(root, when);
+            SetupCopies.Keep(store, _folder, ps2Path, content, when);
+            return null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The disk refused or is full, a file is in the way, or the record couldn't be written: no copy, no save.
+            return ex.Message;
+        }
+    }
+}

@@ -6,6 +6,7 @@
 
 #include "config.h"
 #include "files.h"
+#include "paths.h"
 
 #include <elf_loader_common.h>
 #include <errno.h>
@@ -58,6 +59,11 @@ void upgrade_init(int argc, char *argv[])
 const char *upgrade_tag(void)
 {
     return start_tag;
+}
+
+const char *upgrade_start_path(void)
+{
+    return start_path;
 }
 
 int upgrade_begin(u32 size)
@@ -277,7 +283,14 @@ int upgrade_save(void)
         return status;
     }
 
-    // Only the ELF file this copy runs from, on a USB drive or the hard disk.
+    // Only the ELF file this copy runs from, on a USB drive or the hard disk: Loadout Bay's own file, where the
+    // guard's boot rules don't say Never, so this never writes over a boot file or a driver a launcher loads.
+    status = paths_save_allowed(start_path);
+    if (status < 0)
+    {
+        return status;
+    }
+
     char partition[40];
     char inner[PATH_BYTES];
     if (config_split_hdd_path(start_path, partition, sizeof(partition), inner, sizeof(inner)))

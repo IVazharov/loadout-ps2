@@ -32,7 +32,13 @@ unsigned int disk_size_gb(void);
 // Returns 0, -ENODEV without a usable disk, or -EIO.
 int disk_space(u64 *total_sectors, u64 *free_sectors);
 
-// Puts the free space on the screen. Without an answer from the disk, the screen keeps what it had.
+// disk_space within where new partitions must end (setup_apa_limit), when the disk has such an end: the total at
+// most that end, the free sectors at most the room between the partition list's end and it, as only that takes a new
+// partition (jail_check_room), and none when no place is known to be safe. *cause is the end's JAIL_CAUSE_. Returns
+// 0, -ENODEV without a usable disk, or -EIO.
+int disk_room(u64 *total_sectors, u64 *free_sectors, int *cause);
+
+// Puts disk_room's free space on the screen. Without an answer from the disk, the screen keeps what it had.
 void disk_show_free(void);
 
 // Creates the test partition for total_bytes of data. Each block is written to

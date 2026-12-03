@@ -51,11 +51,25 @@ public sealed record AppSettings(
     }
 }
 
+/// <summary>What an install to a FAT32 drive does with a game over its 4 GB, for OPL (NHDDL reads neither way).</summary>
+public enum LargeGames
+{
+    /// <summary>Not installed.</summary>
+    LeaveOut,
+
+    /// <summary>Split into 1 GB parts (USBExtreme), which every OPL plays.</summary>
+    Split,
+
+    /// <summary>Compressed as ZSO, which OPL 1.2 plays, when that brings it under 4 GB.</summary>
+    Zso,
+}
+
 /// <summary>
 /// What a page's installs bring along: each game's artwork, a memory card of a size for each game, and the check,
-/// in which Loadout Bay reads the game back and compares it before it counts as installed.
+/// in which Loadout Bay reads the game back and compares it before it counts as installed. For one install to a FAT32
+/// drive, <c>Large</c> says what becomes of games over 4 GB for OPL; it is never saved.
 /// </summary>
-public sealed record InstallOptions(bool SendArtwork = true, bool MemoryCards = false, int MemoryCardSize = VmcImage.DefaultSize, bool Check = true)
+public sealed record InstallOptions(bool SendArtwork = true, bool MemoryCards = false, int MemoryCardSize = VmcImage.DefaultSize, bool Check = true, LargeGames Large = LargeGames.LeaveOut)
 {
     public static InstallOptions Defaults { get; } = new();
 

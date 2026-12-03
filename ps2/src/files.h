@@ -58,6 +58,10 @@ int files_runs(u32 folder, const char *name, u32 *runs);
 // Returns 0 or a negative errno.
 int files_space(u64 *free_bytes);
 
+// The free space in a partition, in bytes, with it mounted read-only and then unmounted (closing a
+// mounted one first). Returns 0 or a negative errno.
+int files_partition_space(const char *partition, u64 *free_bytes);
+
 // Deletes a file. Returns 0, -ENOENT, or a negative errno.
 int files_delete(u32 folder, const char *name);
 
@@ -69,8 +73,14 @@ void files_close(void);
 // new while an install has the disk.
 void files_show_space(void);
 
+// The name of OPL's partition, found as the top of this file says, into name (room for 33 bytes),
+// closing a mounted partition first; "+OPL" also when OPL hasn't made it yet.
+// Returns 0, -ENOTDIR when conf_hdd.cfg names one OPL's files can't be put in, or -EBUSY during an install.
+int files_opl_partition(char *name);
+
 // Mounts a hard disk partition at pfs0:, closing OPL's first, so a path on it
-// reads "pfs0:<path>". files_close unmounts it. Returns 0 or a negative errno.
+// reads "pfs0:<path>". files_close unmounts it. A partition this mounted before,
+// in the same mode, stays mounted. Returns 0 or a negative errno.
 int files_mount_partition(const char *partition, int writable);
 
 #endif

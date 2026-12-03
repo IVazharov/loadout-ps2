@@ -12,7 +12,8 @@ namespace Loadout.App;
 /// <summary>
 /// The Artwork page. Download fetches the covers, icons, backgrounds, and screenshots of the installed
 /// games into the artwork cache; Send to PS2 writes the cached files the PS2 lacks into OPL's ART folder
-/// through Loadout Bay, or every one of them when the user asks to replace what is there.
+/// through Loadout Bay, or every one of them when the user asks to replace what is there. With a drive picked in the
+/// target picker, the page lists the drive's games and Copy to X: writes their artwork into the drive's ART folder.
 /// </summary>
 public sealed class ArtworkViewModel : ObservableObject, IDisposable
 {
@@ -20,6 +21,8 @@ public sealed class ArtworkViewModel : ObservableObject, IDisposable
     private readonly ArtworkDownloader _downloader;
     private readonly Func<string> _hostFor;
     private readonly Func<IReadOnlyList<InstalledGameRow>> _installed;
+    private readonly Func<Loadout.Drives.DriveTarget?> _drive;
+    private readonly Func<IReadOnlyList<Loadout.Drives.DriveGame>> _driveGames;
     private readonly OperationLog _log;
     private readonly AsyncRelayCommand _download;
     private readonly AsyncRelayCommand _send;
@@ -34,13 +37,17 @@ public sealed class ArtworkViewModel : ObservableObject, IDisposable
         ArtworkDownloader downloader,
         Func<string> hostFor,
         Func<IReadOnlyList<InstalledGameRow>> installed,
-        OperationLog log)
+        OperationLog log,
+        Func<Loadout.Drives.DriveTarget?>? drive = null,
+        Func<IReadOnlyList<Loadout.Drives.DriveGame>>? driveGames = null)
     {
         _cache = cache ?? throw new ArgumentNullException(nameof(cache));
         _downloader = downloader ?? throw new ArgumentNullException(nameof(downloader));
         _hostFor = hostFor ?? throw new ArgumentNullException(nameof(hostFor));
         _installed = installed ?? throw new ArgumentNullException(nameof(installed));
         _log = log ?? throw new ArgumentNullException(nameof(log));
+        _drive = drive ?? (() => null);
+        _driveGames = driveGames ?? (() => []);
         _download = new AsyncRelayCommand(DownloadAsync);
         _send = new AsyncRelayCommand(SendAsync);
         CancelCommand = new RelayCommand(() => _work?.Cancel());
@@ -60,10 +67,26 @@ public sealed class ArtworkViewModel : ObservableObject, IDisposable
         ? "_Download artwork"
         : string.Create(CultureInfo.CurrentCulture, $"_Download artwork ({_picked.Count})");
 
-    /// <summary>Send to PS2's label: with games picked, it sends theirs only and says how many.</summary>
-    public string SendLabel => _picked.Count == 0
-        ? "_Send to PS2"
-        : string.Create(CultureInfo.CurrentCulture, $"_Send to PS2 ({_picked.Count})");
+    /// <summary>Send to PS2's label (Copy to X: for a drive): with games picked, it sends theirs only and says how many.</summary>
+    public string SendLabel => (_drive() is { } drive ? "_Copy to " + drive.Letter : "_Send to PS2")
+        + (_picked.Count == 0 ? string.Empty : string.Create(CultureInfo.CurrentCulture, $" ({_picked.Count})"));
+
+    /// <summary>What Send does, for its tooltip.</summary>
+    public string SendTip => _drive() is { } drive
+        ? "Writes the cached artwork " + drive.Letter + " doesn't have yet into its ART folder, where OPL and NHDDL read it: of the games picked in the list, or of every game when none is picked. Download artwork first fetches it."
+        : "Writes the cached artwork the PS2 doesn't have yet into OPL's ART folder, through Loadout Bay at the address in Settings: of the games picked in the list, or of every game when none is picked. Download artwork first fetches it.";
+
+    /// <summary>The replace tick's text.</summary>
+    public string ReplaceLabel => "Replace artwork already on " + (_drive() is { } drive ? drive.Letter : "the PS2");
+
+    /// <summary>True while a drive is picked: the empty state then points to Install.</summary>
+    public bool ForDrive => _drive() is not null;
+
+    public string EmptyHeadline => _drive() is { } drive ? "No games on " + drive.Name + " (" + drive.Letter + ")" : "No installed games yet";
+
+    public string EmptyDetail => _drive() is not null
+        ? "Artwork is fetched for the games on the drive. Install games to it first."
+        : "Artwork is fetched for the games on the PS2. Connect on Installed Games to read their list.";
 
     /// <summary>The games picked in the list, as the list says each time its picking changes; none picked means every game.</summary>
     public void SetPicked(IReadOnlyList<ArtworkRow> picked)
@@ -93,6 +116,9 @@ public sealed class ArtworkViewModel : ObservableObject, IDisposable
         private set => SetField(ref _status, value);
     }
 
+    /// <summary>Drops the Done line's Eject when another target is picked or the drive is gone.</summary>
+    public void KeepEjectFor(Loadout.Drives.DriveTarget? picked) => Status = Status.KeepEjectFor(picked);
+
     /// <summary>The page header's summary, such as "38 OF 42 CACHED".</summary>
     public string Summary => Games.Count == 0
         ? ""
@@ -109,6 +135,12 @@ public sealed class ArtworkViewModel : ObservableObject, IDisposable
     /// <summary>Shows the installed games with what the cache holds for each. The page calls this when it opens.</summary>
     public void Refresh()
     {
+        OnPropertyChanged(nameof(SendLabel));
+        OnPropertyChanged(nameof(SendTip));
+        OnPropertyChanged(nameof(ReplaceLabel));
+        OnPropertyChanged(nameof(ForDrive));
+        OnPropertyChanged(nameof(EmptyHeadline));
+        OnPropertyChanged(nameof(EmptyDetail));
         _cached = 0;
         var rows = new List<ArtworkRow>();
         foreach (var game in AllTargets())
@@ -150,10 +182,16 @@ public sealed class ArtworkViewModel : ObservableObject, IDisposable
 
     private PageStatus IdleStatus() =>
         Games.Count == 0
-            ? PageStatus.Idle("No installed games yet", "Connect on Installed Games first.")
+            ? _drive() is { } drive
+                ? PageStatus.Idle("No games on " + drive.Name + " (" + drive.Letter + ")", "Install games to it first.")
+                : PageStatus.Idle("No installed games yet", "Connect on Installed Games first.")
             : PageStatus.Idle(
                 string.Create(CultureInfo.CurrentCulture, $"Artwork is cached for {_cached} of {Games.Count} games"),
-                _cached < Games.Count ? "Download artwork fetches what is missing." : "Send to PS2 copies it into OPL's ART folder.");
+                _cached < Games.Count ? "Download artwork fetches what is missing." : SendHint());
+
+    private string SendHint() => _drive() is { } drive
+        ? "Copy to " + drive.Letter + " copies it into the drive's ART folder."
+        : "Send to PS2 copies it into OPL's ART folder.";
 
     // The picked games, or every one when none is picked.
     private List<ArtworkGame> Targets()
@@ -162,11 +200,14 @@ public sealed class ArtworkViewModel : ObservableObject, IDisposable
         return _picked.Count == 0 ? all : [.. all.Where(game => _picked.Any(row => row.DiscId == game.DiscId.Canonical))];
     }
 
-    // Whole games with a disc ID, once each: art is named after the disc, not the partition.
+    // Whole games with a disc ID, once each: art is named after the disc, not the partition. With a drive picked, the
+    // games on the drive.
     private List<ArtworkGame> AllTargets() =>
-        _installed()
-            .Where(BayGameChanges.CanEdit)
-            .Select(row => DiscId.TryParse(row.DiscId, out var discId) ? new ArtworkGame(discId, row.Title) : null)
+        (_drive() is not null
+            ? _driveGames().Select(game => DiscId.TryParse(game.DiscId, out var discId) ? new ArtworkGame(discId, game.Title) : null)
+            : _installed()
+                .Where(BayGameChanges.CanEdit)
+                .Select(row => DiscId.TryParse(row.DiscId, out var discId) ? new ArtworkGame(discId, row.Title) : null))
             .OfType<ArtworkGame>()
             .DistinctBy(game => game.DiscId)
             .OrderBy(game => game.Title, StringComparer.CurrentCultureIgnoreCase)
@@ -197,7 +238,7 @@ public sealed class ArtworkViewModel : ObservableObject, IDisposable
 
             Status = PageStatus.Ok(
                 string.Create(CultureInfo.CurrentCulture, $"Artwork is cached for {withArt} of {games.Count} games"),
-                withArt < games.Count ? "Games without it have none online." : "Send to PS2 copies it into OPL's ART folder.");
+                withArt < games.Count ? "Games without it have none online." : SendHint());
         }
         catch (OperationCanceledException)
         {
@@ -217,6 +258,12 @@ public sealed class ArtworkViewModel : ObservableObject, IDisposable
 
     private async Task SendAsync()
     {
+        if (_drive() is { } drive)
+        {
+            await CopyAsync(drive);
+            return;
+        }
+
         var host = _hostFor().Trim();
         var games = Targets();
         if (!IsIdle || host.Length == 0 || games.Count == 0)
@@ -262,6 +309,85 @@ public sealed class ArtworkViewModel : ObservableObject, IDisposable
         }
 
         _log.Add(Status.LogLine);
+    }
+
+    // The drive's version of Send: the cached files it lacks go into its ART folder.
+    private async Task CopyAsync(Loadout.Drives.DriveTarget drive)
+    {
+        var games = Targets();
+        if (!IsIdle || games.Count == 0)
+        {
+            Status = games.Count == 0 ? IdleStatus() : Status;
+            return;
+        }
+
+        using var work = Begin();
+        var where = drive.Name + " (" + drive.Letter + ")";
+        var copying = "Copying artwork to " + where;
+        Status = PageStatus.Busy(copying, "Reading which artwork it has.");
+        var progress = new Progress<ArtworkSendProgress>(step => Status = PageStatus.Busy(
+            copying,
+            step.CurrentFile.Length == 0
+                ? Status.Detail
+                : string.Create(CultureInfo.CurrentCulture, $"File {step.FilesDone + 1} of {step.FilesTotal}: {step.CurrentFile} · {Mb(step.BytesDone)} of {Mb(step.BytesTotal)} MB"),
+            step.BytesTotal == 0 ? 100 : step.BytesDone * 100.0 / step.BytesTotal));
+        try
+        {
+            var replace = ReplaceExisting;
+            var result = await Task.Run(() => Loadout.Drives.DriveArtwork.Copy(drive.Root, games, _cache, replace, progress, work.Token), work.Token);
+            foreach (var failure in result.Failed)
+            {
+                _log.Add(failure.File.RemoteName + " was not copied to " + where + ". " + failure.Reason);
+            }
+
+            // Once files went to the drive, the Done line offers to eject it.
+            Status = result.Sent.Count > 0 && _drive()?.Key == drive.Key ? CopyStatus(result, where) with { Eject = drive } : CopyStatus(result, where);
+        }
+        catch (OperationCanceledException)
+        {
+            Status = PageStatus.Warn("Copying cancelled", "The files copied so far stay on " + where + ".");
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            Status = PageStatus.Error("Artwork wasn't copied to " + where, ex.Message);
+        }
+        finally
+        {
+            End();
+        }
+
+        _log.Add(Status.LogLine);
+    }
+
+    private static PageStatus CopyStatus(ArtworkSendResult result, string where)
+    {
+        var plan = result.Plan;
+        var headline = plan.ToSend.Count == 0
+            ? where + " already has all the cached artwork"
+            : string.Create(CultureInfo.CurrentCulture, $"Copied {result.Sent.Count} of {plan.ToSend.Count} files to {where}");
+        var detail = new List<string>();
+        if (plan.ToSend.Count > 0)
+        {
+            detail.Add(Mb(plan.Bytes) + " MB.");
+        }
+
+        if (plan.AlreadyOnPs2 > 0)
+        {
+            detail.Add(string.Create(CultureInfo.CurrentCulture, $"{plan.AlreadyOnPs2} files were already on the drive and were kept."));
+        }
+
+        if (plan.WithoutArt.Count > 0)
+        {
+            detail.Add(string.Create(CultureInfo.CurrentCulture, $"{plan.WithoutArt.Count} games have no cached artwork: Download first."));
+        }
+
+        if (result.Failed.Count > 0)
+        {
+            detail.Add(string.Create(CultureInfo.CurrentCulture, $"{result.Failed.Count} files could not be written: see Logs."));
+            return PageStatus.Warn(headline, string.Join(" ", detail));
+        }
+
+        return PageStatus.Ok(headline, string.Join(" ", detail));
     }
 
     private static PageStatus SendStatus(ArtworkSendResult result)

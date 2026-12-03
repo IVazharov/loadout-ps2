@@ -44,6 +44,12 @@ int apaJournalReset(s32 device)
 	return apaJournalFlush(device);
 }
 
+void apaJournalInit(void)
+{	// Loadout: the journal's magic in memory only, for a disk that is not formatted.
+	memset(&journalBuf, 0, sizeof(apa_journal_t));
+	journalBuf.magic=APAL_MAGIC;
+}
+
 int apaJournalWrite(apa_cache_t *clink)
 {
 	clink->header->checksum=journalCheckSum(clink->header);

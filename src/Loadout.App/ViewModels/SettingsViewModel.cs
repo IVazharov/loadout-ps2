@@ -397,7 +397,13 @@ public sealed class SettingsViewModel : ObservableObject
             run.Dispose();
         }
 
-        if (result.NoNetwork)
+        if (result.Off)
+        {
+            CutNote = "";
+            SetNote(AddressNoteKind.Plain, NetworkSearch.OffLine);
+            _log.Add("Find Bay: " + NetworkSearch.OffLine);
+        }
+        else if (result.NoNetwork)
         {
             CutNote = "";
             SetNote(AddressNoteKind.NoNetwork, BaySearch.NoNetwork);

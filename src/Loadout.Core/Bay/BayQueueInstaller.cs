@@ -17,6 +17,9 @@ public enum BayInstallOutcome
     Failed,
     Cancelled,
     NotRun,
+
+    /// <summary>Installing to a drive: the game is larger than its file system allows in one file (FAT32: 4 GB).</summary>
+    TooLargeForFileSystem,
 }
 
 public sealed record BayQueueResult(QueuePreviewItem Item, BayInstallOutcome Outcome, string Message)
@@ -157,6 +160,28 @@ public static class BayQueueInstaller
         HashSet<string>? artOnPs2 = null;
         var connected = true;
         var lostAGame = false;
+        // Where new partitions must end, asked once a run, at the first game it may keep out: the free space counts only
+        // the room within it, so a game the free space can't hold, or one Loadout Bay refuses past it, is told by cause.
+        var limitAsked = false;
+        BayDiskLimit? limit = null;
+        async Task<BayDiskLimit?> LimitAsync()
+        {
+            if (!limitAsked)
+            {
+                limitAsked = true;
+                try
+                {
+                    limit = BayDiskLimit.OnDisk((await BayLibrary.ConsoleInfoAsync(bay, CancellationToken.None).ConfigureAwait(false))?.Limit, space);
+                }
+                catch (LoadoutBayException)
+                {
+                    // The connection went while asking: the next request finds that out, and the words stay plain.
+                }
+            }
+
+            return limit;
+        }
+
         void Add(BayQueueResult result)
         {
             results.Add(result);
@@ -193,7 +218,9 @@ public static class BayQueueInstaller
             var needed = (ulong)request.TotalBytes / FreeSpace.ApaSectorSizeBytes;
             if (!replacing && needed > space.FreeSectors)
             {
-                Add(new BayQueueResult(item, BayInstallOutcome.DoesNotFit, Name(item) + " was skipped: it needs " + Gb(needed * FreeSpace.ApaSectorSizeBytes) + " GB and the PS2 has " + Gb(space.FreeBytes) + " GB free."));
+                var why = (await LimitAsync().ConfigureAwait(false))?.TooLarge
+                    ?? "it needs " + Gb(needed * FreeSpace.ApaSectorSizeBytes) + " GB and the PS2 has " + Gb(space.FreeBytes) + " GB free.";
+                Add(new BayQueueResult(item, BayInstallOutcome.DoesNotFit, Name(item) + " was skipped: " + why));
                 continue;
             }
 
@@ -254,9 +281,11 @@ public static class BayQueueInstaller
                     BayWire.StatusCopyDiffers => BayInstallOutcome.CheckFailed,
                     _ => BayInstallOutcome.Failed,
                 };
-                // A game that was sent and failed its check was not skipped.
+                // A game that was sent and failed its check was not skipped. A game past where new partitions must end
+                // is told by the cause: an APA-Jail disk's area, or the 128 GB Sony's software reads.
                 var verb = outcome is BayInstallOutcome.Failed or BayInstallOutcome.CheckFailed ? " failed: " : " was skipped: ";
-                Add(new BayQueueResult(item, outcome, Name(item) + verb + ex.Message)
+                var why = ex.Status == BayWire.StatusTooLarge ? (await LimitAsync().ConfigureAwait(false))?.TooLarge ?? ex.Message : ex.Message;
+                Add(new BayQueueResult(item, outcome, Name(item) + verb + why)
                 {
                     PartialCopyLeft = ex.PartialCopyLeft,
                 });

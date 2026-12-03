@@ -21,19 +21,23 @@ internal sealed class DesktopNotifier : IDisposable
 
     private readonly Window _window;
     private readonly Action _opened;
+    private Action _clicked;
     private Forms.NotifyIcon? _icon;
 
     /// <param name="window">Loadout's window: notifications come only while it isn't in front.</param>
-    /// <param name="opened">Called when the user clicks the notification, after the window comes to the front.</param>
+    /// <param name="opened">Called when the user clicks a notification shown without its own page, after the window comes to the front.</param>
     public DesktopNotifier(Window window, Action opened)
     {
         _window = window ?? throw new ArgumentNullException(nameof(window));
         _opened = opened ?? throw new ArgumentNullException(nameof(opened));
+        _clicked = _opened;
         _window.Activated += (_, _) => HideIcon();
     }
 
-    public void Show(string title, string text, bool needsUser)
+    /// <param name="opened">Opens the page the notification is about when it is clicked; the constructor's page when null.</param>
+    public void Show(string title, string text, bool needsUser, Action? opened = null)
     {
+        _clicked = opened ?? _opened;
         if (_window.IsActive)
         {
             if (needsUser)
@@ -87,7 +91,7 @@ internal sealed class DesktopNotifier : IDisposable
         }
 
         _window.Activate();
-        _opened();
+        _clicked();
     }
 
     // Flashes the taskbar button until the window comes to the front.

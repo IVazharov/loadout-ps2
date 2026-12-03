@@ -42,4 +42,29 @@ public sealed record PageStatus(StatusKind Kind, string Headline, string Detail 
 
     /// <summary>The line the Logs page keeps of it.</summary>
     public string LogLine => Detail.Length == 0 ? Headline + "." : Headline + ". " + Detail;
+
+    /// <summary>A second line for the whole of a batch, such as "All 3: 3.24 of 9.71 GB", or empty.</summary>
+    public string Overall { get; init; } = "";
+
+    /// <summary>How far the whole batch is, 0 to 100, under <see cref="Overall"/>; null for none.</summary>
+    public double? OverallPercent { get; init; }
+
+    /// <summary>The drive a finished status offers to eject ("Eject X:" laid over the panel's end), or null.</summary>
+    public Loadout.Drives.DriveTarget? Eject { get; init; }
+
+    public bool OffersEject => Eject is not null;
+
+    public string EjectLabel => Eject is { } drive ? "Eject " + drive.Letter : string.Empty;
+
+    /// <summary>
+    /// A link the panel lays over its end, such as "Open PS2 Setup" beside a save of PS2 Setup cut short (P12 on another
+    /// page), which raises the panel's LinkClicked; empty for none.
+    /// </summary>
+    public string Link { get; init; } = "";
+
+    /// <summary>The same status without its eject offer when it was for another drive than the one picked now.</summary>
+    public PageStatus KeepEjectFor(Loadout.Drives.DriveTarget? picked) =>
+        Eject is { } drive && (picked is null || !string.Equals(drive.Root, picked.Root, StringComparison.OrdinalIgnoreCase))
+            ? this with { Eject = null }
+            : this;
 }

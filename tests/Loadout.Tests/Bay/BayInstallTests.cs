@@ -69,6 +69,36 @@ public sealed class BayInstallTests
     }
 
     [Fact]
+    public async Task AGameWithoutRoomOnTheDiskIsRefusedAsNotFitting()
+    {
+        // ENOSPC: the parts don't fit, or would need more than 64 sub-partitions on a fragmented disk.
+        using var bay = new FakeLoadoutBay(disk: Disk) { InstallBeginStatus = -28 };
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+
+        var error = await Assert.ThrowsAsync<LoadoutBayException>(
+            () => client.InstallAsync(MoonWars, new MemoryStream(Sectors(10)), dataPort: bay.DataPort));
+
+        Assert.Equal(BayWire.StatusNoSpace, error.Status);
+        Assert.Equal("The game does not fit in the free space on the PS2's hard disk.", error.Message);
+        Assert.DoesNotContain(BayWire.CommandInstallEnd, bay.Commands);
+    }
+
+    [Fact]
+    public async Task AGameThatWouldEndPastTheApaAreaIsRefusedWithoutRoom()
+    {
+        // EFBIG: on a PSBBN Definitive (APA-Jail) disk, the game's partitions would end past the PS2's part.
+        using var bay = new FakeLoadoutBay(disk: Disk) { InstallBeginStatus = -27 };
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+
+        var error = await Assert.ThrowsAsync<LoadoutBayException>(
+            () => client.InstallAsync(MoonWars, new MemoryStream(Sectors(10)), dataPort: bay.DataPort));
+
+        Assert.Equal(BayWire.StatusTooLarge, error.Status);
+        Assert.Equal("There isn't room in the PS2's part of this disk for this game.", error.Message);
+        Assert.DoesNotContain(BayWire.CommandInstallEnd, bay.Commands);
+    }
+
+    [Fact]
     public async Task AnImageShorterThanItsSectorsIsEndedButNotInstalled()
     {
         using var bay = new FakeLoadoutBay(disk: Disk);

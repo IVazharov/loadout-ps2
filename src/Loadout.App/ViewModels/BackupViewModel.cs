@@ -194,6 +194,7 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
     private DateTime _filesTried;
     private bool _alsoInstall;
     private string _installLine = string.Empty;
+    private Loadout.Drives.DriveTarget? _installEject;
     private TaskbarItemProgressState _taskbarState;
     private double _taskbarProgress;
     private string? _detailsReport;
@@ -254,6 +255,13 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
         SaveReportCommand = new RelayCommand(SaveReport);
         CancelInstallCommand = new RelayCommand(CancelInstalls);
         SkipCheckCommand = new RelayCommand(() => _installer.SkipCheck());
+        _installer.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(InstallViewModel.TargetName))
+            {
+                TargetChanged();
+            }
+        };
         Describe = DescribeSectors;
         _poll = new DispatcherTimer(DispatcherPriority.Background) { Interval = PollEvery };
         _poll.Tick += (_, _) => _ = PollAsync();
@@ -386,6 +394,34 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
     /// <summary>A complete backup is picked in the list, so it can go to the PS2.</summary>
     public bool CanInstallBackup => _picked.Any(r => r.Result != DiscBackupResult.Incomplete);
 
+    /// <summary>Where this page's installs go, as the target picker says: "on the PS2", or "on USBSTICK (X:)".</summary>
+    private string OnTarget => "on " + _installer.TargetName;
+
+    /// <summary>The Also install tick, which follows the target picker.</summary>
+    public string AlsoInstallLabel => _installer.TargetDrive is { } drive ? "Also _install to " + drive.Letter : "Also _install on PS2";
+
+    public string AlsoInstallTip => "Installs each disc " + OnTarget + " as it is copied, with the ticks under Installs from this page: artwork, memory cards and the install check. If the copy meets a weak area, that install is cancelled, what it had written is removed, and the finished copy is installed instead.";
+
+    /// <summary>The Install button and menu item, which follow the target picker.</summary>
+    public string InstallLabel => _installer.TargetDrive is { } drive ? "I_nstall to " + drive.Letter : "I_nstall on PS2";
+
+    public string InstallTip => "Installs the selected copies " + OnTarget + ", one after another, with this page's install options: artwork, memory cards and the install check.";
+
+    public string CancelInstallTip => "Cancels the installs " + OnTarget + " that this page started. What they had written is removed, during the check too.";
+
+    public string SkipCheckTip => "Stops reading the game back and keeps it " + OnTarget + ", installed but not checked. Cancel install removes it instead.";
+
+    /// <summary>The list's column of what is already on the target.</summary>
+    public string OnTargetHeader => _installer.TargetDrive is { } drive ? "On " + drive.Letter : "On PS2";
+
+    private void TargetChanged()
+    {
+        foreach (var name in new[] { nameof(AlsoInstallLabel), nameof(AlsoInstallTip), nameof(InstallLabel), nameof(InstallTip), nameof(CancelInstallTip), nameof(SkipCheckTip), nameof(OnTargetHeader) })
+        {
+            OnPropertyChanged(name);
+        }
+    }
+
     /// <summary>An install on the PS2 that this page started is under way, or waits for its turn.</summary>
     public bool IsInstallingOnPs2 => _ps2.Count > 0;
 
@@ -423,7 +459,7 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
         {
             if (SetField(ref _alsoInstall, value))
             {
-                _log.Add(value ? "Back up discs also installs each disc on the PS2." : "Back up discs no longer installs the discs on the PS2.");
+                _log.Add(value ? "Back up discs also installs each disc " + OnTarget + "." : "Back up discs no longer installs the discs " + OnTarget + ".");
                 if (!value)
                 {
                     foreach (var install in _ps2.Where(i => i.ByTick).ToList())
@@ -445,11 +481,39 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
             {
                 OnPropertyChanged(nameof(HasInstallLine));
                 OnPropertyChanged(nameof(HasPanel));
+                InstallEject = null;
             }
         }
     }
 
     public bool HasInstallLine => _installLine.Length > 0;
+
+    /// <summary>The drive the install line's "Eject X:" is for, after a disc was installed there; else null.</summary>
+    public Loadout.Drives.DriveTarget? InstallEject
+    {
+        get => _installEject;
+        private set
+        {
+            if (SetField(ref _installEject, value))
+            {
+                OnPropertyChanged(nameof(OffersInstallEject));
+                OnPropertyChanged(nameof(InstallEjectLabel));
+            }
+        }
+    }
+
+    public bool OffersInstallEject => _installEject is not null;
+
+    public string InstallEjectLabel => _installEject is { } drive ? "Eject " + drive.Letter : string.Empty;
+
+    /// <summary>Drops the install line's Eject when another target is picked or the drive is gone.</summary>
+    public void KeepEjectFor(Loadout.Drives.DriveTarget? picked)
+    {
+        if (_installEject is { } drive && (picked is null || !string.Equals(drive.Root, picked.Root, StringComparison.OrdinalIgnoreCase)))
+        {
+            InstallEject = null;
+        }
+    }
 
     /// <summary>The panel under the status shows the disc map, the install line, or both.</summary>
     public bool HasPanel => HasMap || HasInstallLine;
@@ -2066,8 +2130,8 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
 
     private void SetMap(IReadOnlyList<DiscMapRange> ranges, long sectors, DiscMedia media, long layer0, long current, IReadOnlyList<double>? cleanedRingsMm = null)
     {
-        var (install, check) = MarkerSectors();
-        Map = new DiscMapView(ranges, sectors, media, layer0, current) { CleanedRingsMm = cleanedRingsMm ?? [], InstallSector = install, CheckSector = check };
+        var (install, check, label) = MarkerSectors();
+        Map = new DiscMapView(ranges, sectors, media, layer0, current) { CleanedRingsMm = cleanedRingsMm ?? [], InstallSector = install, CheckSector = check, InstallLabel = label };
         MapShown();
         var totals = DiscMapShades.Totals(ranges);
         var notRead = (System.Windows.Media.Brush)System.Windows.Application.Current.FindResource("AppTrack");
@@ -2236,7 +2300,7 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
 
         var install = new Ps2Install(identity, feed, byTick: true);
         var stride = files.IsCd ? 2352 : DiscSectors.Size;
-        _log.Add($"Installing {chosen.Title} on the PS2 as it is copied.");
+        _log.Add($"Installing {chosen.Title} {OnTarget} as it is copied.");
         _ = RunPs2InstallAsync(install, item, _ => new DiscCopyFeedStream(feed, files.Image, stride));
         return install;
     }
@@ -2253,7 +2317,7 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            InstallLine = $"{backup.Files.Name} was not installed on the PS2: {ex.Message}";
+            InstallLine = $"{backup.Files.Name} was not installed {OnTarget}: {ex.Message}";
             _log.Add(InstallLine);
         }
     }
@@ -2267,7 +2331,7 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
         var found = items.Count > 0 ? items[0] : null;
         if (found is not { Status: QueueItemStatus.Ready } item)
         {
-            InstallLine = $"{backup.Files.Name} can't be installed on the PS2 ({found?.StatusLabel ?? "not a game image"}).";
+            InstallLine = $"{backup.Files.Name} can't be installed {OnTarget} ({found?.StatusLabel ?? "not a game image"}).";
             _log.Add(InstallLine);
             return null;
         }
@@ -2280,7 +2344,7 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
 
         if (_namer.ForInstall(item, "_Install", "Cancel") is not { } named)
         {
-            InstallLine = $"{backup.Files.Name} was not installed on the PS2: {item.DiscId} was given no name.";
+            InstallLine = $"{backup.Files.Name} was not installed {OnTarget}: {item.DiscId} was given no name.";
             _log.Add(InstallLine);
             return null;
         }
@@ -2302,7 +2366,7 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
 
         var skipped = rows.Except(complete).ToList();
         if (skipped.Count > 0 && !_confirm(new Question(
-            $"Install {Copies(complete.Count)} on the PS2?",
+            $"Install {Copies(complete.Count)} {OnTarget}?",
             string.Create(CultureInfo.CurrentCulture, $"{skipped.Count} of the {rows.Count} picked copies {(skipped.Count == 1 ? "is" : "are")} skipped:"),
             "_Install",
             "Cancel",
@@ -2313,7 +2377,7 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
 
         foreach (var row in complete)
         {
-            _log.Add($"Installing {row.Name} on the PS2 from its backup.");
+            _log.Add($"Installing {row.Name} {OnTarget} from its backup.");
         }
 
         _ = InstallManyAsync([.. complete.Select(r => r.Backup)]);
@@ -2333,7 +2397,7 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
             {
-                InstallLine = $"{backup.Files.Name} was not installed on the PS2: {ex.Message}";
+                InstallLine = $"{backup.Files.Name} was not installed {OnTarget}: {ex.Message}";
                 _log.Add(InstallLine);
             }
         }
@@ -2347,7 +2411,7 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            InstallLine = $"{backup.Files.Name} was not installed on the PS2: {ex.Message}";
+            InstallLine = $"{backup.Files.Name} was not installed {OnTarget}: {ex.Message}";
             _log.Add(InstallLine);
         }
     }
@@ -2369,11 +2433,14 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
     // Through the Install page's queue, which runs one install at a time: this one waits for its turn there.
     private async Task RunPs2InstallAsync(Ps2Install install, QueuePreviewItem item, Func<QueuePreviewItem, Stream>? open)
     {
+        install.Where = _installer.TargetName;
+        install.Marker = _installer.TargetShort;
+        install.ToDrive = _installer.TargetDrive is not null;
         _ps2.Add(install);
         OnPropertyChanged(nameof(IsInstallingOnPs2));
         if (_ps2.Count == 1)
         {
-            InstallLine = "On the PS2: starting the install of " + item.DetectedTitle + "…";
+            InstallLine = "On " + install.Where + ": starting the install of " + item.DetectedTitle + "…";
         }
 
         BayQueueResult? result;
@@ -2398,28 +2465,38 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
         }
 
         var title = item.DetectedTitle;
-        var removed = result is { PartialCopyLeft: true }
-            ? " Loadout Bay could not remove what it had of it; the next install of it replaces that."
-            : " Loadout Bay removed what it had of it.";
+        var removed = install.ToDrive
+            ? " What was written of it was deleted."
+            : result is { PartialCopyLeft: true }
+                ? " Loadout Bay could not remove what it had of it; the next install of it replaces that."
+                : " Loadout Bay removed what it had of it.";
+        var on = "on " + install.Where;
         var line = notStarted is not null
-            ? $"{title} was not installed on the PS2: {notStarted}."
+            ? $"{title} was not installed {on}: {notStarted}."
             : result?.Outcome switch
             {
                 null => null,
-                BayInstallOutcome.Installed => $"{title} is installed on the PS2{(result.PartitionName is { } name ? " as " + name : string.Empty)}."
+                BayInstallOutcome.Installed => $"{title} is installed {on}{(result.PartitionName is { } name ? " as " + name : string.Empty)}."
                     + (result.CheckSkipped ? " It was not checked: its check was skipped." : string.Empty),
-                BayInstallOutcome.AlreadyOnPs2 => $"{title} is already on the PS2.",
+                BayInstallOutcome.AlreadyOnPs2 => $"{title} is already {on}.",
                 BayInstallOutcome.Cancelled when install.Superseded => null,
-                BayInstallOutcome.Cancelled when install.CopyStopped => $"The install of {title} on the PS2 stopped with the copy.{removed}",
+                BayInstallOutcome.Cancelled when install.CopyStopped => $"The install of {title} {on} stopped with the copy.{removed}",
                 BayInstallOutcome.Cancelled when install.Feed is { IsBroken: true } && !install.CancelledHere =>
-                    $"The install of {title} on the PS2 stopped at the copy's first weak area.{removed} The finished copy is installed once it is complete.",
-                BayInstallOutcome.Cancelled => $"The install of {title} on the PS2 was cancelled.{removed}",
+                    $"The install of {title} {on} stopped at the copy's first weak area.{removed} The finished copy is installed once it is complete.",
+                BayInstallOutcome.Cancelled => $"The install of {title} {on} was cancelled.{removed}",
                 _ => result.Message,
             };
         if (line is not null)
         {
             InstallLine = line;
             _log.Add("Back up discs: " + line);
+
+            // A disc now on the picked drive: the line offers to eject it.
+            if (install.ToDrive && result?.Outcome is BayInstallOutcome.Installed or BayInstallOutcome.AlreadyOnPs2
+                && _installer.TargetDrive is { } picked && install.Where == picked.Name + " (" + picked.Letter + ")")
+            {
+                InstallEject = picked;
+            }
         }
 
         // The install read the PS2's list back, so the list's On PS2 column follows it.
@@ -2436,7 +2513,7 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
 
         if (status is null)
         {
-            InstallLine = "On the PS2: waiting for the install under way to end…";
+            InstallLine = "On " + install.Where + ": waiting for the install under way to end…";
             return;
         }
 
@@ -2458,13 +2535,15 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
                 var first = install.FirstChecked.Value;
                 var seconds = (now - first.At).TotalSeconds;
                 var pace = seconds >= 2 ? (checkedBytes - first.Bytes) / seconds : 0;
-                InstallLine = $"On the PS2: checking {Size((long)checkedBytes)} of {Size((long)status.TotalBytes)}"
+                InstallLine = $"On {install.Where}: checking {Size((long)checkedBytes)} of {Size((long)status.TotalBytes)}"
                     + (pace > 0 ? string.Create(CultureInfo.CurrentCulture, $" · {pace / 1_000_000:0.0} MB/s · about {Left((status.TotalBytes - checkedBytes) / pace)} left") : string.Empty);
                 install.CheckSector = (long)(checkedBytes / DiscSectors.Size);
             }
             else
             {
-                InstallLine = "On the PS2: all sent; Loadout Bay reads it back to check it…";
+                InstallLine = install.ToDrive
+                    ? "On " + install.Where + ": all written; reading it back to check it…"
+                    : "On the PS2: all sent; Loadout Bay reads it back to check it…";
             }
         }
         else
@@ -2479,7 +2558,7 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
             var rate = install.FirstWritten is { } first && (now - first.At).TotalSeconds >= 2
                 ? (written - first.Bytes) / 1_000_000.0 / (now - first.At).TotalSeconds
                 : 0;
-            InstallLine = $"On the PS2: {Size((long)written)} of {Size((long)status.TotalBytes)}{(rate > 0 ? string.Create(CultureInfo.CurrentCulture, $" · {rate:0.0} MB/s") : string.Empty)}";
+            InstallLine = $"On {install.Where}: {Size((long)written)} of {Size((long)status.TotalBytes)}{(rate > 0 ? string.Create(CultureInfo.CurrentCulture, $" · {rate:0.0} MB/s") : string.Empty)}";
             install.Sector = (long)(written / DiscSectors.Size);
             install.CheckSector = -1;
         }
@@ -2496,21 +2575,21 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
 
     // The bar's markers for the install that follows the disc on the map: how far it has got (PS2), or while it is
     // checked, how far its check has got (CHECK), which then takes the PS2 marker's place; -1 when none shows.
-    private (long Install, long Check) MarkerSectors()
+    private (long Install, long Check, string Label) MarkerSectors()
     {
         var shown = _selected?.Disc.Identity;
         var install = shown is null ? null : _ps2.FirstOrDefault(i => i.Feed is not null && i.Identity is { } id && id.IsSameDisc(shown));
-        return install is null ? (-1, -1)
-            : install.CheckSector >= 0 ? (-1, install.CheckSector)
-            : (install.Sector, -1);
+        return install is null ? (-1, -1, "PS2")
+            : install.CheckSector >= 0 ? (-1, install.CheckSector, install.Marker)
+            : (install.Sector, -1, install.Marker);
     }
 
     private void RefreshMarker()
     {
-        var (sector, check) = MarkerSectors();
-        if (_map.Sectors > 0 && (_map.InstallSector != sector || _map.CheckSector != check))
+        var (sector, check, label) = MarkerSectors();
+        if (_map.Sectors > 0 && (_map.InstallSector != sector || _map.CheckSector != check || _map.InstallLabel != label))
         {
-            Map = _map with { InstallSector = sector, CheckSector = check };
+            Map = _map with { InstallSector = sector, CheckSector = check, InstallLabel = label };
         }
     }
 
@@ -2626,6 +2705,14 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
 
         /// <summary>Everything was sent and Loadout Bay checks it, or did.</summary>
         public bool SawCheck { get; set; }
+
+        /// <summary>Where it goes: "the PS2", or a drive's name and letter.</summary>
+        public string Where { get; set; } = "the PS2";
+
+        /// <summary>The map's marker for it: PS2, or the drive's letter.</summary>
+        public string Marker { get; set; } = "PS2";
+
+        public bool ToDrive { get; set; }
 
         public void Dispose()
         {

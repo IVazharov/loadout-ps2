@@ -68,6 +68,9 @@ public sealed record DiscMapView(IReadOnlyList<DiscMapRange> Ranges, long Sector
     /// <summary>How far an install on the PS2 that follows the copy has got, as a sector; -1 when none follows it.</summary>
     public long InstallSector { get; init; } = -1;
 
+    /// <summary>The install marker's label: PS2, or the drive's letter.</summary>
+    public string InstallLabel { get; init; } = "PS2";
+
     /// <summary>While Loadout Bay checks that install: how far the check has got, as a sector; -1 otherwise.</summary>
     public long CheckSector { get; init; } = -1;
 
@@ -321,7 +324,7 @@ public sealed class DiscMapBar : DiscMapElement
             // place: a small triangle under the bar, pointing up at it, with PS2 or CHECK centred under it.
             if (view.InstallSector >= 0 && view.InstallSector <= view.Sectors)
             {
-                _installMarker = DrawUnderBar(drawingContext, view.InstallSector, view.Sectors, width, InstallBrush, "PS2");
+                _installMarker = DrawUnderBar(drawingContext, view.InstallSector, view.Sectors, width, InstallBrush, view.InstallLabel);
             }
 
             if (view.CheckSector >= 0 && view.CheckSector <= view.Sectors)

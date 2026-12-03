@@ -14,6 +14,8 @@ ps2/build/
 *.o
 *.a
 *.elf
+# The made OPL fixtures (tests/Loadout.Tests/Apps/OplElfFixtures/SOURCES.txt) are no build output.
+!tests/Loadout.Tests/Apps/OplElfFixtures/*.elf
 *.irx
 *.map
 
@@ -71,6 +73,11 @@ saves/
 .nuget/
 packages/
 
-# Except the chd reader's test files, which hold made-up data.
+# Except the chd, zso and save file readers' test files, which hold made-up data.
 !tests/Loadout.Tests/Images/ChdFixtures/*.chd
 !tests/Loadout.Tests/Images/ChdFixtures/sheets/*.cue
+!tests/Loadout.Tests/Images/ZsoFixtures/*.bin
+!tests/Loadout.Tests/Cards/CardFixtures/SaveFiles/*.psu
+!tests/Loadout.Tests/Cards/CardFixtures/SaveFiles/*.sps
+!tests/Loadout.Tests/Cards/CardFixtures/SaveFiles/*.xps
+!tests/Loadout.Tests/Cards/CardFixtures/SaveFiles/*.max

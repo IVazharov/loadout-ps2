@@ -35,6 +35,71 @@ public sealed class BayLibraryTests
     }
 
     [Fact]
+    public async Task WhereNewPartitionsMustEndIsReadOnlyWhenAskedFor()
+    {
+        // FREE_SPACE counts only the part within the limit: a fenced disk's total is the limit.
+        using var bay = new FakeLoadoutBay(disk: new BayFreeSpace(TotalSectors: BayDiskLimit.SonySectors, FreeSectors: 0x043C0000))
+        {
+            ConsoleInfo = "romver=0160EC20020319\nhdd_boot=unknown\nopl_partition=+OPL\nopl_free=66756608\napa_jail=0\napa_limit=268435456\napa_past_limit=1\n",
+        };
+
+        var plain = await BayLibrary.ReadAsync("127.0.0.1", bay.Port);
+        Assert.Null(plain.Limit);
+        Assert.DoesNotContain(BayWire.CommandConsoleInfo, bay.Commands);
+
+        var library = await BayLibrary.ReadAsync("127.0.0.1", bay.Port, readLimit: true);
+        Assert.Equal((268435456UL, true, true), (library.Limit!.Sectors, library.Limit.Sony, library.Limit.PartitionsPast));
+        Assert.Single(bay.Commands, command => command == BayWire.CommandConsoleInfo);
+    }
+
+    [Fact]
+    public async Task ADiskOf128GbOrLessHasNoLimitThoughALoadoutBayTellsSonysLine()
+    {
+        // Sony's 40 GB disk with the HDD Browser is whole for its driver: Loadout Bay 0.12.0-dev.62 to dev.67 told the
+        // 128 GB line all the same, past the disk's end, where nothing can go.
+        using var bay = new FakeLoadoutBay(disk: Disk)
+        {
+            ConsoleInfo = "romver=0160EC20020319\nhdd_boot=1\nopl_partition=+OPL\nopl_free=66756608\napa_jail=0\napa_limit=268435456\napa_past_limit=0\n"
+                + "config_unparsed=0\nmarker=hdd0:__system/osd100/hosdsys.elf\n",
+        };
+
+        var library = await BayLibrary.ReadAsync("127.0.0.1", bay.Port, readLimit: true);
+
+        Assert.Null(library.Limit);
+        Assert.True(library.LimitTold);
+        Assert.Equal(Disk, library.Space);
+    }
+
+    [Fact]
+    public async Task ALoadoutBayThatCantSayWhereNewPartitionsMustEndStillGivesTheList()
+    {
+        using var bay = new FakeLoadoutBay(disk: Disk) { KnowsPaths = false };
+
+        var library = await BayLibrary.ReadAsync("127.0.0.1", bay.Port, readLimit: true);
+
+        Assert.Null(library.Limit);
+        Assert.False(library.LimitTold);
+        Assert.Equal(Disk, library.Space);
+    }
+
+    [Theory]
+    [InlineData("apa_jail=0\nconfig_unparsed=0\n", false)]
+    [InlineData("apa_jail=0\napa_limit=0\napa_past_limit=0\n", true)]
+    public async Task WhetherTheLimitWasToldComesWithTheList(string tail, bool told)
+    {
+        // A 0.12 Loadout Bay before dev.62 answers CONSOLE_INFO but says nothing of the limit.
+        using var bay = new FakeLoadoutBay(disk: Disk)
+        {
+            ConsoleInfo = "romver=0160EC20020319\nhdd_boot=unknown\nopl_partition=+OPL\nopl_free=66756608\n" + tail,
+        };
+
+        var library = await BayLibrary.ReadAsync("127.0.0.1", bay.Port, readLimit: true);
+
+        Assert.Null(library.Limit);
+        Assert.Equal(told, library.LimitTold);
+    }
+
+    [Fact]
     public async Task EachGameGetsTheCardItsSettingsNameAsPresentSharedOrMissing()
     {
         using var bay = new FakeLoadoutBay(

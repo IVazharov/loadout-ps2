@@ -2142,6 +2142,27 @@ Anyone is free to copy, modify, publish, use, compile, sell, or distribute the
 original LZMA SDK code, either in source code form or as a compiled binary, for
 any purpose, commercial or non-commercial, and by any means.
 
+==============================================================================
+LZARI, by Haruhiko Okumura (the decoder for .max saves is ported from it)
+==============================================================================
+
+LZARI.C -- A Data Compression Program, as posted to comp.binaries.ibm.pc
+(v02i054) in April 1989:
+
+4/7/1989 Haruhiko Okumura
+Use, distribute, and modify this program freely.
+Please send me your improved versions.
+
+==============================================================================
+mymc, by Ross Ridge (the 256 bytes that CodeBreaker's RC4 starts from)
+==============================================================================
+
+The bytes are from the CodeBreaker software, as published in mymc's ps2save.py
+(PS2SAVE_CBS_RC4S), which says:
+
+By Ross Ridge
+Public Domain
+
 ==============================================================================
 MAME's CHD format (the chd reader's and writer's MAME-derived parts)
 ==============================================================================
@@ -2175,9 +2196,13 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-Open PS2 Loader's memory card groups
+Open PS2 Loader's memory card groups and memory card icon
 ==============================================================================
 
+Both come from Open PS2 Loader (https://github.com/ps2homebrew/Open-PS2-Loader).
+The icon is its gfx/icon.sys and gfx/opl.icn at commit
+b3a2199795fe89ba7e2dd7b843354472dff2c3eb, which Loadout writes into an OPL
+folder it makes on a memory card, as OPL does.
 
 Academic Free License ("AFL") v. 3.0
 

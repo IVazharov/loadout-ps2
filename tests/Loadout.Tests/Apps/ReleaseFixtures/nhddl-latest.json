@@ -1,0 +1,25 @@
+{
+  "html_url": "https://github.com/pcm720/nhddl/releases/tag/v1.2.2",
+  "tag_name": "v1.2.2",
+  "name": "v1.2.2",
+  "draft": false,
+  "prerelease": false,
+  "created_at": "2026-04-13T23:52:46Z",
+  "published_at": "2026-04-05T15:50:56Z",
+  "assets": [
+    {
+      "name": "neutrino_v1.8.0-35-g7b6e14b.7z",
+      "content_type": "application/x-7z-compressed",
+      "size": 206797,
+      "digest": "sha256:d43289ccf1b89007fbcfb487c1beb355d81638c3efe90c756f1da0efebe6a56e",
+      "browser_download_url": "https://github.com/pcm720/nhddl/releases/download/v1.2.2/neutrino_v1.8.0-35-g7b6e14b.7z"
+    },
+    {
+      "name": "nhddl-v1.2.2.zip",
+      "content_type": "application/zip",
+      "size": 363443,
+      "digest": "sha256:784469248b1767eb324da4504c704413ea797a8c06af564af2afa50529cacb04",
+      "browser_download_url": "https://github.com/pcm720/nhddl/releases/download/v1.2.2/nhddl-v1.2.2.zip"
+    }
+  ]
+}

@@ -211,9 +211,11 @@ static void draw_address(const struct model *m)
     gfx_text(FONT_LABEL, x, 286, m->gateway, TEXT_SECONDARY, GFX_LEFT);
 }
 
+// The free room of the part new games go in: of the whole disk, or of its first 128 GB or the PS2's part.
 static void format_disk(const struct model *m, char *text, size_t size)
 {
-    unsigned total = m->disk_gb, free = m->disk_free_gb;
+    unsigned total = m->disk_free_known && m->disk_part != UI_DISK_WHOLE ? m->disk_within_gb : m->disk_gb;
+    unsigned free = m->disk_free_gb;
     if (total >= 1000 && m->disk_free_known)
     {
         snprintf(text, size, "%u.%u of %u.%u TB", free / 1000, free % 1000 / 100, total / 1000, total % 1000 / 100);
@@ -264,7 +266,11 @@ static void draw_cells(const struct model *m)
         gfx_disc(100, 344, 5, STATE_OK, GFX_OPAQUE);
     }
 
-    gfx_text(FONT_LABEL, 112, 328, m->disk_gb > 0 && m->disk_free_known ? "HARD DISK FREE" : "HARD DISK", TEXT_LABEL, GFX_LEFT);
+    const char *label = !(m->disk_gb > 0 && m->disk_free_known) ? "HARD DISK"
+                        : m->disk_part == UI_DISK_FIRST_128_GB  ? "FIRST 128 GB FREE"
+                        : m->disk_part == UI_DISK_PS2_PART      ? "PS2 PART FREE"
+                                                                : "HARD DISK FREE";
+    gfx_text(FONT_LABEL, 112, 328, label, TEXT_LABEL, GFX_LEFT);
     char size[32];
     format_disk(m, size, sizeof(size));
     gfx_text(FONT_BODY, 112, 352, !m->disk_known ? "\xE2\x80\x93" : m->disk_gb == 0 ? "Not found" : size,
@@ -630,10 +636,12 @@ void ui_set_disk(unsigned size_gb)
     unlock_model();
 }
 
-void ui_set_disk_free(unsigned free_gb)
+void ui_set_disk_free(unsigned free_gb, unsigned within_gb, enum ui_disk_part part)
 {
     lock_model();
     model.disk_free_gb = free_gb;
+    model.disk_within_gb = within_gb;
+    model.disk_part = part;
     model.disk_free_known = 1;
     unlock_model();
 }

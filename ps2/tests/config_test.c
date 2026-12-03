@@ -45,6 +45,18 @@ static void expect_beside(const char *elf_path, const char *expected)
     }
 }
 
+static void expect_wire(const char *elf_path, size_t size, const char *expected)
+{
+    char wire[300];
+    int made = config_wire_path(elf_path, wire, size);
+    if (expected == NULL ? made : !made || strcmp(wire, expected) != 0)
+    {
+        printf("FAIL wire %s: %s \"%s\", expected %s\n", elf_path, made ? "made" : "not made", made ? wire : "",
+               expected ? expected : "none");
+        failures++;
+    }
+}
+
 int main(void)
 {
     // OPL's Apps menu.
@@ -84,6 +96,25 @@ int main(void)
     expect_no_split("hdd0:abcdefghij:pfs0:x.elf", 10, 200);
     expect_no_split("hdd0:abcdefghijpfs0:/x.elf", 10, 200);
     expect_no_split("hdd0:+OPL:pfs0:abcdefghij", 40, 10);
+
+    // A start path in the PATH commands' wire form: the hard disk in every form config_split_hdd_path takes, the
+    // stick, either memory card.
+    expect_wire("hdd0:+OPL:pfs0:APPS/Loadout-Bay/loadout-bay.elf", 300, "hdd0:+OPL/APPS/Loadout-Bay/loadout-bay.elf");
+    expect_wire("hdd0:+OPL:pfs:/APPS/Loadout-Bay/loadout-bay.elf", 300, "hdd0:+OPL/APPS/Loadout-Bay/loadout-bay.elf");
+    expect_wire("hdd0:__commonpfs0:/loadout-bay.elf", 300, "hdd0:__common/loadout-bay.elf");
+    expect_wire("mass:/APPS/loadout-bay.elf", 300, "mass0:/APPS/loadout-bay.elf");
+    expect_wire("mass0:/loadout-bay.elf", 300, "mass0:/loadout-bay.elf");
+    expect_wire("MASS:loadout-bay.elf", 300, "mass0:/loadout-bay.elf");
+    expect_wire("mc0:/APPS/loadout-bay.elf", 300, "mc0:/APPS/loadout-bay.elf");
+    expect_wire("mc1:BOOT/loadout-bay.elf", 300, "mc1:/BOOT/loadout-bay.elf");
+    // Nothing for another device, a hard disk path that doesn't split, or no room.
+    expect_wire("cdrom0:\\LOADOUT.ELF;1", 300, NULL);
+    expect_wire("host:loadout-bay.elf", 300, NULL);
+    expect_wire("mc2:/loadout-bay.elf", 300, NULL);
+    expect_wire("hdd0:+OPL:/loadout-bay.elf", 300, NULL);
+    expect_wire("", 300, NULL);
+    expect_wire("mass0:/loadout-bay.elf", 23, "mass0:/loadout-bay.elf");
+    expect_wire("mass0:/loadout-bay.elf", 22, NULL);
 
     expect_beside("mass:/APPS/loadout-bay.elf", "mass:/APPS/loadout-bay.cfg");
     expect_beside("mass:loadout-bay.elf", "mass:loadout-bay.cfg");

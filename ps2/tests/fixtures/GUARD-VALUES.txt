@@ -1,0 +1,163 @@
+# Values a launcher's settings may hold, one a line: the value, a tab, and what Loadout Bay's guard_from_launcher
+# (ps2/src/guard.c) answers for it: file (0, a file), wild (0, with a '?' a launcher fills in, in a place the guard may
+# change: launchers.c's add_value then leaves the PS2's whole start-up unread), wild-never (the same in a place
+# guard_never_place holds for, on each card it names: read, as nothing changes such a place), command (-ENOENT, no
+# file) or invalid (-EINVAL, which leaves the PS2's whole start-up unread). launchers_test.c and the .NET suite's
+# LauncherValueTests both read this table, so Loadout's twins of the guard (LauncherValue.Reads and NeverPlace) answer
+# as the guard does. A value may hold spaces, never a tab; lines starting with # and empty lines are skipped.
+
+# The hard disk: hdd0:<partition>:pfs:/<path>, OSDMenu's hdd0:<partition>/<path>, a partition's header.
+hdd0:+OPL:pfs:/APPS/OPL/OPNPS2LD.ELF	file
+hdd0:+OPL:pfs:APPS/X.ELF	file
+HDD0:+OPL:PFS:/APPS/X.ELF	file
+hdd0:__common:pfs:/OPL/APPS/X/x.elf	file
+hdd0:__sysconf/osdmenu/x.elf	file
+hdd0:+OPL:pfs:	file
+hdd0:PP.SLUS-20002.GAME:pfs:/X.ELF	file
+hdd0:PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP:pfs:/X.ELF	file
+hdd0:PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP:pfs:/X.ELF	invalid
+hdd0:+OPL:PATINFO	command
+hdd0:+opl:patinfo	command
+hdd0:+O?L:pfs:/X.ELF	wild
+hdd0::pfs:/X.ELF	invalid
+hdd0:+OPL	invalid
+hdd0:+OPL:/X.ELF	invalid
+hdd0:+OPL.:pfs:/X.ELF	invalid
+hdd0:+O,L:pfs:/X.ELF	invalid
+hdd1:+OPL:pfs:/X.ELF	invalid
+
+# The memory cards: one, the other, or either (mc?).
+mc0:/BOOT/BOOT.ELF	file
+MC1:/BOOT/BOOT.ELF	file
+mc?:/BOOT/BOOT.ELF	file
+mc?:/B?DATA-SYSTEM/BOOT.ELF	wild-never
+mc0:/APPS/MY APP (1)+_-.ELF	file
+mc0:/	file
+mc0:/APPS//X.ELF	file
+mc0:BOOT/BOOT.ELF	invalid
+mc2:/BOOT/BOOT.ELF	invalid
+mc:/BOOT/BOOT.ELF	invalid
+
+# A '?' a launcher fills in: read only in a place the guard never changes (guard_never_place). On a card, a first
+# folder of the system's (B?EXEC-SYSTEM, B?DATA-SYSTEM, ...; '?' there matches any one character), FreeMcBoot's
+# drivers and programs in SYS-CONF, OSDMenu's osdsys.bin and PS2BBL's drivers; on the hard disk, the system's
+# partitions, other systems' and games'; on the stick, the files that would start the PS2 from it.
+mc?:/B?EXEC-SYSTEM/OSDSYS.ELF	wild-never
+mc0:/B?DATA-SYSTEM/HDLOADER.ELF	wild-never
+mc1:/b?data-system/sms.elf	wild-never
+mc0:/BADATA-SYSTEM/?.ELF	wild-never
+mc0:/B?EXEC-DVDPLAYER/X.ELF	wild-never
+mc0:/OPENTUNA/?.ELF	wild-never
+mc0:/FORTUNA/X?.ELF	wild-never
+mc0:/BXEXEC-OPENTUNA/?.ELF	wild-never
+mc0:/BXEXEC-FUNTUNA/?.ELF	wild-never
+mc0:/B?DATA-SYSTEM	wild-never
+mc0://B?DATA-SYSTEM//X.ELF	wild-never
+mc?:/SYS-CONF/?.ELF	wild-never
+mc0:/SYS-CONF/X?.IRX	wild-never
+mc0:/sys-conf/?.dat	wild-never
+mc0:/SYS-CONF/?.CNF	wild
+mc0:/SYS-CONF/OSDSYS.BI?	wild
+mc0:/PS2BBL/?.IRX	wild-never
+mc0:/PS2BBL/?.ELF	wild
+mc0:/APPS/?.ELF	wild
+mc?:/APPS/B?DATA-SYSTEM/X.ELF	wild
+mc0:/B?DATA-SYSTEMS/X.ELF	wild
+mc0:/B?DATA-SYSTE/X.ELF	wild
+mc0:/?DATA-SYSTEM/X.ELF	wild
+$RUNKELF:mc0:/B?DATA-SYSTEM/X.KELF	wild-never
+$RUNKELF:mc0:/APPS/?.KELF	wild
+hdd0:__sysconf:pfs:/FMCB/?.ELF	wild-never
+hdd0:__SYSTEM:pfs:/osd/X?.ELF	wild-never
+hdd0:__mbr:pfs:/?.ELF	wild-never
+hdd0:__net:pfs:/?.ELF	wild-never
+hdd0:__contents/?.ELF	wild-never
+hdd0:__linux.1:pfs:/?.ELF	wild-never
+hdd0:__.POPS:pfs:/?.ELF	wild-never
+hdd0:PP.?:pfs:/X.ELF	wild-never
+hdd0:pp.SLUS-2000?.GAME:pfs:/X.ELF	wild-never
+hdd0:__sysco?f:pfs:/X.ELF	wild
+hdd0:__common:pfs:/?.ELF	wild
+mass:/APPS/?.ELF	wild
+mass:/RESCUE.EL?	wild
+
+# The USB stick as the launchers write it: mass or usb, then one character or none (1 to 9 are other devices).
+mass:/APPS/X.ELF	file
+mass0:/APPS/X.ELF	file
+MASS:/X.ELF	file
+mass?:/X.ELF	file
+massX:/X.ELF	file
+usb:/X.ELF	file
+usb0:/X.ELF	file
+usb?:/X.ELF	file
+mass1:/X.ELF	invalid
+mass9:/X.ELF	invalid
+usb1:/X.ELF	invalid
+massxx:/X.ELF	invalid
+mass:X.ELF	invalid
+mass	invalid
+pfs0:/APPS/X.ELF	invalid
+mmce0:/APPS/X.ELF	invalid
+ata:/APPS/X.ELF	invalid
+
+# Names: a FAT long name's characters, but \ / : * ? " < > | and ~; at most 64; no last '.' or space but on a memory
+# card, whose driver keeps them there (never a name of nothing but dots and spaces).
+mc0:/BOOT/POWEROFF,ELF	file
+mc0:/APPS/ULE.	file
+mc?:/APPS /ULE.ELF	file
+mc1:/SAVE/1 'THE EXCHANGE'...	file
+mc1:/.../ULE.ELF	invalid
+mc0:/.. /ULE.ELF	invalid
+mc0:/APPS/ /ULE.ELF	invalid
+hdd0:+OPL:pfs:/APPS/ULE.	invalid
+hdd0:+OPL.:pfs:/APPS/ULE.ELF	invalid
+mass:/APPS./X.ELF	invalid
+mass:/GAMES/[BEST]!&'=@#$%^{}.ELF	file
+mass:/X~1.ELF	invalid
+mass:/A:B.ELF	invalid
+mass:/A*.ELF	invalid
+mass:/A"B.ELF	invalid
+mass:/A<B.ELF	invalid
+mass:/A>B.ELF	invalid
+mass:/A|B.ELF	invalid
+mass:/A\B.ELF	invalid
+mass:/APPS/RESCUE.ELF.	invalid
+mass:/APPS/RESCUE.ELF 	invalid
+mass:/APPS/./X.ELF	invalid
+mass:/APPS/../X.ELF	invalid
+mass:/NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN.ELF	file
+mass:/NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN.ELF	invalid
+
+# The whole value: 255 characters at most.
+mass:/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB/CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC/DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD.ELF	file
+mass:/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB/CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC/DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD.ELF	invalid
+
+# PS2BBL's $RUNKELF: (once), the commands the launchers run, and words that name no file.
+$RUNKELF:mc0:/BOOT/X.KELF	file
+$RUNKELF:$CDVD	command
+$RUNKELF:$RUNKELF:mc0:/X.KELF	invalid
+$RUNKELF:pfs0:/X.KELF	invalid
+$CDVD	command
+$cdvd_no_ps2logo	command
+$CREDITS	command
+$OSDSYS	command
+$HDDCHECKER	command
+$HOSDSYS	command
+$PSBBN	command
+$XOSD	command
+$OSDMENU	command
+$!Tools	command
+$FOO	invalid
+$	invalid
+dvd	command
+DVD	command
+FASTBOOT	command
+OSDMENU	command
+OSDSYS	command
+osdsys_menu	command
+POWEROFF	command
+rom0:OSDSYS	command
+cdrom	command
+cdrom0:\SLUS_200.02;1	command
+OPL	invalid
+1	invalid

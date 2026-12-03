@@ -18,6 +18,10 @@ void upgrade_init(int argc, char *argv[]);
 // zeros when a launcher started it.
 const char *upgrade_tag(void);
 
+// The file this copy was started from, its argv[0]: a copy started from memory
+// by upgrade_run has the one of the copy that started it. Empty when not known.
+const char *upgrade_start_path(void);
+
 // Makes room for an ELF of size bytes, dropping one received before.
 int upgrade_begin(u32 size);
 
@@ -37,7 +41,8 @@ int upgrade_run_pending(void);
 void upgrade_run(void);
 
 // Writes the ELF over the file this copy was started from, keeping the old one
-// as <file>.bak. Only a file on a USB drive or the hard disk.
+// as <file>.bak. Only Loadout Bay's own file on a USB drive or the hard disk,
+// where the guard's boot rules don't call it Never (paths_save_target); else -EPERM.
 int upgrade_save(void);
 
 #endif

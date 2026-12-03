@@ -151,6 +151,16 @@ apa_cache_t *hddAddPartitionHere(s32 device, const apa_params_t *params, u32 *em
 	while(part_end%params->size)
 	{
 		tempSize=params->size>>1;
+		// Non-SONY: an end that is not a multiple of the smallest size can never
+		// be aligned; give up instead of looping forever.
+		// (Loadout: taken from ps2sdk pull request #976.)
+		if(part_end%(minsize+1))
+		{
+			*err=-EINVAL;
+			apaCacheFree(clink_this);
+			apaCacheFree(clink_next);
+			return NULL;
+		}
 		while (minsize < tempSize) // 128MB
 		{
 			if(!(part_end%tempSize))
@@ -343,13 +353,22 @@ int APA_ENTRYPOINT(int argc, char *argv[])
 	{
 		if(hddDevices[i].status<2)
 		{
-			if((hddDevices[i].status != 1) && apaJournalRestore(i) != 0)
-			{
-				APA_PRINTF(APA_DRV_NAME": error: log check failed.\n");
-				return hddInitError();
-			}
+			// Loadout: ps2sdk commit f978fb75 meant to skip the journal of an unformatted
+			// disk, but status is 1 here for every unlocked disk, so the journal was never
+			// replayed, and the first change after each start wrote a journal without its
+			// magic. A formatted disk replays its journal; another one only gets the
+			// journal ready in memory, and nothing is written to it.
 			if(apaGetFormat(i, &hddDevices[i].format))
+			{
+				if(apaJournalRestore(i) != 0)
+				{
+					APA_PRINTF(APA_DRV_NAME": error: log check failed.\n");
+					return hddInitError();
+				}
 				hddDevices[i].status--;
+			}
+			else
+				apaJournalInit();
 			APA_PRINTF(APA_DRV_NAME": drive status %d, format version %08x\n",
 				hddDevices[i].status, hddDevices[i].format);
 		}

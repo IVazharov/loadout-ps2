@@ -14,6 +14,9 @@
 
 *.sh text eol=lf
 ps2/** text eol=lf
+ps2/tests/fixtures/* -text
+tests/Loadout.Tests/Apps/LauncherFixtures/* -text
+tests/Loadout.Tests/Setup/SetupFixtures/* -text
 VERSION text eol=lf
 
 *.ico binary
@@ -21,3 +24,5 @@ VERSION text eol=lf
 *.elf binary
 *.irx binary
 *.ttf binary
+src/Loadout.Core/ThirdParty/OplIcon/icon.sys binary
+src/Loadout.Core/ThirdParty/OplIcon/opl.icn binary

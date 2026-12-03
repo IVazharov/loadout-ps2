@@ -70,9 +70,11 @@
     <SolidColorBrush x:Key="AppMenuSeparator" Color="{StaticResource AppDividerColor}" />
     <!-- The primary button's 1 px edge: amber stands out on navy without one. -->
     <SolidColorBrush x:Key="AppAccentEdge" Color="Transparent" />
-    <!-- The secondary button's rest edge and pressed fill, and the progress track: here the chip and the border;
-         high contrast gives them their own system colours. -->
-    <SolidColorBrush x:Key="AppChipEdge" Color="{StaticResource AppChipColor}" />
+    <!-- The secondary button's rest edge (the input boxes' edge, so an enabled button stands out from a disabled one,
+         which has none) and pressed fill, and the progress track; high contrast gives them their own system colours. -->
+    <SolidColorBrush x:Key="AppChipEdge" Color="{StaticResource AppInputBorderColor}" />
+    <!-- A disabled button's edge: none here, so it reads as off at a glance; high contrast keeps an outline. -->
+    <SolidColorBrush x:Key="AppDisabledEdge" Color="Transparent" />
     <SolidColorBrush x:Key="AppPressed" Color="{StaticResource AppBorderColor}" />
     <SolidColorBrush x:Key="AppTrack" Color="{StaticResource AppBorderColor}" />
     <LinearGradientBrush x:Key="AppBackdrop" StartPoint="0,0" EndPoint="0,1">

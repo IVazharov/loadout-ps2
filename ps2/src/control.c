@@ -3,6 +3,8 @@
 #include "files.h"
 #include "games.h"
 #include "install.h"
+#include "paths.h"
+#include "setup.h"
 #include "upgrade.h"
 #include "wire.h"
 
@@ -14,12 +16,17 @@
 
 #define CONTROL_MAGIC 0x3143424Cu  // "LBC1"
 #define HEADER_BYTES 12
-// A FILE_WRITE carries a 64 KiB chunk after its 76-byte fields.
-#define MAX_REQUEST_BYTES (FILES_CHUNK_MAX + 128)
+// A FILE_WRITE carries a 64 KiB chunk after its 76-byte fields, a PATH_WRITE after its 264.
+#define MAX_REQUEST_BYTES (FILES_CHUNK_MAX + 512)
+_Static_assert(MAX_REQUEST_BYTES >= PATHS_FIELDS_BYTES + 4 + PATHS_CHUNK_MAX, "A PATH_WRITE must fit.");
 #define LIST_PAGE_GAMES 64
 #define MAX_REPLY_BYTES (8 + LIST_PAGE_GAMES * GAMES_ENTRY_BYTES)
 _Static_assert(MAX_REPLY_BYTES >= FILES_CHUNK_MAX && MAX_REPLY_BYTES >= 8 + FILES_LIST_PAGE * FILES_ENTRY_BYTES,
                "A file reply must fit in the reply buffer.");
+_Static_assert(MAX_REPLY_BYTES >= PATHS_CHUNK_MAX && MAX_REPLY_BYTES >= 8 + PATHS_LIST_PAGE * PATHS_ENTRY_BYTES
+                   && MAX_REPLY_BYTES >= SETUP_INFO_MAX && MAX_REPLY_BYTES >= PATHS_TREE_REPLY_BYTES
+                   && MAX_REPLY_BYTES >= PATHS_CARD_INFO_BYTES,
+               "A path reply must fit in the reply buffer.");
 #define IDLE_SECONDS 30
 
 #define COMMAND_HELLO 1
@@ -51,6 +58,24 @@ _Static_assert(MAX_REPLY_BYTES >= FILES_CHUNK_MAX && MAX_REPLY_BYTES >= 8 + FILE
 #define COMMAND_CHECK_STATUS 25
 #define COMMAND_CHECK_STOP 26
 #define CHECK_STATUS_REPLY_BYTES 40
+// New in 0.12.0, still protocol 8: an older Loadout Bay answers them -ENOSYS, which tells Loadout it needs
+// a newer one. Every PATH request starts with the flags word and the path field (paths.h).
+#define COMMAND_CONSOLE_INFO 27
+#define COMMAND_PATH_LIST 28
+#define COMMAND_PATH_CLASS 29
+#define COMMAND_PATH_READ 30
+#define COMMAND_PATH_WRITE 31
+#define COMMAND_PATH_COMMIT 32
+#define COMMAND_PATH_MKDIR 33
+#define COMMAND_PATH_DELETE 34
+#define COMMAND_PATH_RENAME 35
+// New in 0.12.0-dev.132: what is under a path, counted over several requests.
+#define COMMAND_PATH_TREE 36
+// New in 0.12.0-dev.134: what is in each memory card slot, and a card's format.
+#define COMMAND_CARD_INFO 37
+#define COMMAND_CARD_FORMAT 38
+// New in 0.12.0-dev.136: a memory card entry's times and permission bits.
+#define COMMAND_PATH_SETINFO 39
 
 #define HELLO_REPLY_BYTES (24 + UPGRADE_TAG_BYTES)
 #define HELLO_FLAG_DISK 0x1u
@@ -105,8 +130,10 @@ static int free_space(u32 length, u8 *out, u32 *out_length)
         return -EINVAL;
     }
 
+    // Only the room where new partitions may end counts, as on the screen.
     u64 total, free;
-    int status = disk_space(&total, &free);
+    int cause;
+    int status = disk_room(&total, &free, &cause);
     if (status < 0)
     {
         return status;
@@ -406,6 +433,201 @@ static int file_delete(u32 length)
     return status < 0 ? status : files_delete(wire_read_u32(request), (const char *)request + 4);
 }
 
+// The guard's refusals, -EACCES for Never and -ECANCELED for Confirm without the user's yes, carry its
+// reason, NUL-padded, so Loadout can show it.
+static int guard_reply(int status, const char *reason, u8 *out, u32 *out_length)
+{
+    if (status == -EACCES || status == -ECANCELED)
+    {
+        memset(out, 0, PATHS_REASON_BYTES);
+        memcpy(out, reason, strnlen(reason, PATHS_REASON_BYTES - 1));
+        *out_length = PATHS_REASON_BYTES;
+    }
+
+    return status;
+}
+
+// Request: the flags (with "all names", PATH_LIST's own) and the path, then the first entry wanted. Reply: the total,
+// the count, the entries.
+static int path_list(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags, total, count;
+    const char *path;
+    int status = paths_request(request, length, 4, 1, PATHS_LIST_FLAGS, &flags, &path);
+    if (status == 0)
+    {
+        status = paths_list(path, flags, wire_read_u32(request + PATHS_FIELDS_BYTES), out + 8, &total, &count);
+    }
+
+    if (status < 0)
+    {
+        return status;
+    }
+
+    wire_write_u32(out, total);
+    wire_write_u32(out + 4, count);
+    *out_length = 8 + count * PATHS_ENTRY_BYTES;
+    return 0;
+}
+
+// Request: the flags and the path. Reply: the class of writing it, and the reason.
+static int path_class(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags;
+    const char *path;
+    int status = paths_request(request, length, 0, 1, PATHS_CHANGE_FLAGS, &flags, &path);
+    return status < 0 ? status : paths_class(path, out, out_length);
+}
+
+// Request: the flags and the path, the offset, and the bytes wanted. Reply: the bytes read.
+static int path_read(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags;
+    const char *path;
+    int status = paths_request(request, length, 8, 1, PATHS_CHANGE_FLAGS, &flags, &path);
+    if (status == 0)
+    {
+        status = paths_read(path, wire_read_u32(request + PATHS_FIELDS_BYTES),
+                            wire_read_u32(request + PATHS_FIELDS_BYTES + 4), out);
+    }
+
+    if (status < 0)
+    {
+        return status;
+    }
+
+    *out_length = (u32)status;
+    return 0;
+}
+
+// Request: the flags (with the new card file flag, PATH_WRITE's and PATH_COMMIT's own) and the path, the offset, then the
+// chunk.
+static int path_write(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags;
+    const char *path;
+    char reason[PATHS_REASON_BYTES] = "";
+    int status = paths_request(request, length, 5, 0, PATHS_WRITE_FLAGS, &flags, &path);
+    if (status == 0)
+    {
+        status = paths_write(path, flags, wire_read_u32(request + PATHS_FIELDS_BYTES), request + PATHS_FIELDS_BYTES + 4,
+                             length - PATHS_FIELDS_BYTES - 4, reason);
+    }
+
+    return guard_reply(status, reason, out, out_length);
+}
+
+// Request: the flags (as PATH_WRITE's) and the path, then the file's size.
+static int path_commit(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags;
+    const char *path;
+    char reason[PATHS_REASON_BYTES] = "";
+    int status = paths_request(request, length, 4, 1, PATHS_WRITE_FLAGS, &flags, &path);
+    if (status == 0)
+    {
+        status = paths_commit(path, flags, wire_read_u32(request + PATHS_FIELDS_BYTES), reason);
+    }
+
+    return guard_reply(status, reason, out, out_length);
+}
+
+// PATH_MKDIR and PATH_DELETE: the flags and the path.
+static int path_change(u32 command, u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags;
+    const char *path;
+    char reason[PATHS_REASON_BYTES] = "";
+    int status = paths_request(request, length, 0, 1, PATHS_CHANGE_FLAGS, &flags, &path);
+    if (status == 0)
+    {
+        status = command == COMMAND_PATH_MKDIR ? paths_mkdir(path, flags, reason) : paths_delete(path, flags, reason);
+    }
+
+    return guard_reply(status, reason, out, out_length);
+}
+
+// Request: the flags and the path, then the new path in a second path field.
+static int path_rename(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags;
+    const char *from;
+    const char *to = NULL;
+    char reason[PATHS_REASON_BYTES] = "";
+    int status = paths_request(request, length, PATHS_PATH_BYTES, 1, PATHS_CHANGE_FLAGS, &flags, &from);
+    if (status == 0 && (to = paths_field(request + PATHS_FIELDS_BYTES)) == NULL)
+    {
+        status = -EINVAL;
+    }
+
+    if (status == 0)
+    {
+        status = paths_rename(from, to, flags, reason);
+    }
+
+    return guard_reply(status, reason, out, out_length);
+}
+
+// Request: the flags and the path, then created, modified and mode (paths_setinfo). No reply payload, apart from a
+// refusal's reason.
+static int path_setinfo(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags;
+    const char *path;
+    char reason[PATHS_REASON_BYTES] = "";
+    int status = paths_request(request, length, PATHS_SETINFO_FIELDS, 1, PATHS_CHANGE_FLAGS, &flags, &path);
+    if (status == 0)
+    {
+        status = paths_setinfo(path, flags, wire_read_u32(request + PATHS_FIELDS_BYTES),
+                               wire_read_u32(request + PATHS_FIELDS_BYTES + 4), wire_read_u32(request + PATHS_FIELDS_BYTES + 8),
+                               reason);
+    }
+
+    return guard_reply(status, reason, out, out_length);
+}
+
+// Request: the flags and the path, then "go on" (0 starts the count, 1 goes on with the count of the same path). Reply:
+// the count so far (paths_tree_reply).
+static int path_tree(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags;
+    const char *path;
+    int status = paths_request(request, length, 4, 1, PATHS_CHANGE_FLAGS, &flags, &path);
+    if (status < 0)
+    {
+        paths_tree_stop();
+        return status;
+    }
+
+    return paths_tree(path, wire_read_u32(request + PATHS_FIELDS_BYTES), out, out_length);
+}
+
+// No request payload. Reply: each slot's card (paths_card_info). The card commands wait while an install is open, as the
+// PATH commands do.
+static int card_info(u32 length, u8 *out, u32 *out_length)
+{
+    if (length != 0)
+    {
+        return -EINVAL;
+    }
+
+    return install_busy() ? -EBUSY : paths_card_info(out, out_length);
+}
+
+// Request: the flags and the slot (paths_card_request). No reply payload, apart from a refusal's reason.
+static int card_format(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags, slot;
+    char reason[PATHS_REASON_BYTES] = "";
+    int status = paths_card_request(request, length, &flags, &slot);
+    if (status == 0)
+    {
+        status = install_busy() ? -EBUSY : paths_card_format(flags, slot, reason);
+    }
+
+    return guard_reply(status, reason, out, out_length);
+}
+
 // Request: the offset, then the chunk.
 static int elf_data(u32 length)
 {
@@ -588,7 +810,7 @@ static const char *serve_requests(int fd, status_report report)
         u8 header[HEADER_BYTES];
         if (wire_receive_exactly(fd, header, sizeof(header)) < 0)
         {
-            return "Loadout disconnected.";
+            return "Loadout left; Connect from the PC again.";
         }
 
         u32 command = wire_read_u32(header + 4);
@@ -600,7 +822,7 @@ static const char *serve_requests(int fd, status_report report)
 
         if (length > 0 && wire_receive_exactly(fd, request, (int)length) < 0)
         {
-            return "Loadout disconnected.";
+            return "Loadout left; Connect from the PC again.";
         }
 
         u8 *out = reply + HEADER_BYTES;
@@ -615,6 +837,12 @@ static const char *serve_requests(int fd, status_report report)
         }
         else
         {
+            // PATH_TREE's count keeps its place in the folder walks between its requests: any other command ends it.
+            if (command != COMMAND_PATH_TREE)
+            {
+                paths_tree_stop();
+            }
+
             switch (command)
             {
             case COMMAND_HELLO:
@@ -697,6 +925,43 @@ static const char *serve_requests(int fd, status_report report)
             case COMMAND_FILE_SPACE:
                 status = file_space(length, out, &out_length);
                 break;
+            case COMMAND_CONSOLE_INFO:
+                status = length == 0 ? paths_console_info(out, &out_length) : -EINVAL;
+                break;
+            case COMMAND_PATH_LIST:
+                status = path_list(length, out, &out_length);
+                break;
+            case COMMAND_PATH_CLASS:
+                status = path_class(length, out, &out_length);
+                break;
+            case COMMAND_PATH_READ:
+                status = path_read(length, out, &out_length);
+                break;
+            case COMMAND_PATH_WRITE:
+                status = path_write(length, out, &out_length);
+                break;
+            case COMMAND_PATH_COMMIT:
+                status = path_commit(length, out, &out_length);
+                break;
+            case COMMAND_PATH_MKDIR:
+            case COMMAND_PATH_DELETE:
+                status = path_change(command, length, out, &out_length);
+                break;
+            case COMMAND_PATH_RENAME:
+                status = path_rename(length, out, &out_length);
+                break;
+            case COMMAND_PATH_TREE:
+                status = path_tree(length, out, &out_length);
+                break;
+            case COMMAND_CARD_INFO:
+                status = card_info(length, out, &out_length);
+                break;
+            case COMMAND_CARD_FORMAT:
+                status = card_format(length, out, &out_length);
+                break;
+            case COMMAND_PATH_SETINFO:
+                status = path_setinfo(length, out, &out_length);
+                break;
             default:
                 status = -ENOSYS;
                 break;
@@ -716,7 +981,7 @@ static const char *serve_requests(int fd, status_report report)
         wire_write_u32(reply + 8, out_length);
         if (wire_send_all(fd, reply, (int)(HEADER_BYTES + out_length)) < 0)
         {
-            return "Loadout disconnected.";
+            return "Loadout left; Connect from the PC again.";
         }
 
         if (upgrade_run_pending())
@@ -729,9 +994,10 @@ static const char *serve_requests(int fd, status_report report)
 // An install that Loadout leaves open is removed, and OPL's
 // partition is unmounted, so its files are all on the disk; the
 // screen then shows the room left in it, which the session's cards,
-// artwork or Loadout Bay update may have taken. A game left during
+// artwork, apps or Loadout Bay update may have taken. A game left during
 // its check is whole, so its check runs to the end, as it did when
-// the check answered INSTALL_END.
+// the check answered INSTALL_END. The console's setup is forgotten,
+// so a memory card or USB stick changed meanwhile is seen next time.
 static const char *serve_session(int fd, status_report report)
 {
     const char *result = serve_requests(fd, report);
@@ -747,6 +1013,7 @@ static const char *serve_session(int fd, status_report report)
         disk_show_free();
     }
 
+    paths_close();
     files_show_space();
     return result;
 }

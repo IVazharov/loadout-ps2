@@ -1,0 +1,40 @@
+Memory cards that the PS2's own card driver (MCMAN) wrote in PCSX2, for the tests of the card engine. They hold no game's
+data: the saves are synthetic. Both were made on 2026-12-02 in PCSX2 2.8.2 (BIOS romver 0160EC20020319) by Loadout Bay
+0.12.0-dev.136 (protocol 8, loadout-bay.elf SHA-256 6326fe4dc9dfdd7b2d3dcd8aeb524131d01449fb870d310f8fc8f2dd19109663),
+with Loadout.SpeedTest's commands (docs/speed-test.md) to the PS2, each on its own connection. The card was in slot 2
+(memory card 2, mc1:); its file was copied once PCSX2 was closed, then gzipped (level 9, the .ps2 name in the header).
+
+pcsx2-empty-8mb.ps2.gz (9,034 bytes, SHA-256 46c2a29f63564dab83643a945962220da583d35f648c2a1933870dc9c9fc48a1)
+  The .ps2 inside: 8,650,752 bytes, SHA-256 a10fce4731ccad7d9f7d47a7bfd3c984d16a7a84db400f8c9993ef421527b686.
+  Made from a file of 8,650,752 bytes of 0xFF:
+    card info                 -> Memory card 2: Ps2Unformatted | 0 KB free
+    path list mc1:/           -> status -19 (no formatted PS2 memory card in slot 2)
+    card format 2 --confirmed -> Formatted memory card 2.
+    card info                 -> Memory card 2: Ps2 | 8000 KB free
+  The image's FAT counts 8134 free 1 KB clusters. The root folder holds only "." and "..".
+
+pcsx2-saves-8mb.ps2.gz (10,567 bytes, SHA-256 5eea47e2328fab63de40c4ba2bb5c266e46eeeeeb8ec6981bb7350c899e93774)
+  The .ps2 inside: 8,650,752 bytes, SHA-256 df181339883f6ab1593abaf42d4e5f8eb9d17cedd749679ba4db14e450599ecb.
+  Made from another file of 8,650,752 bytes of 0xFF, formatted the same way (8000 KB free), then for each save, in the order
+  below:
+    path mkdir mc1:/<save> --confirmed
+    path put <local file> mc1:/<save>/<file> --new-card-file --confirmed   (each of its files, in the order below)
+    path setinfo mc1:/<save>/<file> --created <time> --modified <time> --mode 0x7 --confirmed   (each of its files)
+    path setinfo mc1:/<save> --created <time> --modified <time> --confirmed
+  and at the end:
+    card info                 -> Memory card 2: Ps2 | 7974 KB free
+  Every command answered status 0. The image's FAT counts 8108 free clusters.
+  The saves; byte k (from 0) of a save's n-th file (n from 1 in the listed order) is (k * 7 + n) & 0xFF:
+    BASLUS-99901LOADOUT1: list.ico 1,000 bytes, data.bin 1,025 bytes;
+      created 2026-11-20T10:00:00Z, modified 2026-11-27T14:05:00Z
+    BASLUS-99902LOADOUT2: empty.dat 0 bytes, ABCDEFGHIJKLMNOPQRSTUVWXYZ0123 3,000 bytes;
+      created and modified 2026-10-12T19:02:00Z
+    BASLUS-99903LOADOUT3: f1.bin to f5.bin, 2,000 bytes each;
+      created 2026-11-02T10:11:00Z, modified 2026-11-03T09:40:00Z
+  What the card holds, read back from the image (times converted from the card's Japan time to UTC):
+    folders: mode 0x8427, created and modified as set; each folder's "." and ".." and the root's keep the times of PCSX2's
+      clock, which runs at emulation speed.
+    files: mode 0x8417, the same times as their folder, contents equal to the bytes above; empty.dat is length 0 with first
+      cluster 0xFFFFFFFF, as MCMAN makes an empty file.
+  PCSX2 put a checksum of its own in the first 8 bytes of the second page (file offset 0x210) when it closed the file, and
+  left that page's ECC as it was.

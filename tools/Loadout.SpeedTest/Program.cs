@@ -22,7 +22,16 @@ const string Usage =
     is the one PFS Shell lists for LOADOUT.SPEEDTEST, in decimal or 0x hex.
 
            Loadout.SpeedTest read-image <image>
+           Loadout.SpeedTest drives [--virtual] [--games]
+    Lists the drives Loadout may install to (USB, SD and removable media; --virtual adds virtual disks), with each
+    drive's bus, file system and space; --games also lists the games in their DVD and CD folders.
+           Loadout.SpeedTest eject <drive> [--virtual]
+    Ejects a drive the list above has, as Loadout's Eject does, and says how it went.
            Loadout.SpeedTest write-chd <iso>|<bin> <chd> [--cd <MODE2_RAW|MODE1_RAW>] [--threads <n>]
+           Loadout.SpeedTest write-zso <iso>|<bin>|<chd> <zso> [--fat32]
+           Loadout.SpeedTest unpack-7z <archive.7z> <folder>
+           Loadout.SpeedTest nhddl [<folder> [--mx4sio]]
+           Loadout.SpeedTest prepare-image <disk image or fixed .vhd> fat32|exfat [<label>]
 
     Reads a game image's 2048-byte sectors the way an install sends them, and prints their SHA-256 and
     how fast they were read. A chd is decoded as it is read, with nothing written to the disk.
@@ -131,6 +140,45 @@ const string Usage =
     first. runs prints how many block runs the file's inode lists, which OPL checks for a VMC.
     space prints the free space in OPL's partition, where memory cards go.
 
+           Loadout.SpeedTest <ps2-address> console
+           Loadout.SpeedTest <ps2-address> path list <folder>
+           Loadout.SpeedTest <ps2-address> path class <path>
+           Loadout.SpeedTest <ps2-address> path tree <path>
+           Loadout.SpeedTest <ps2-address> path get <path> <file>
+           Loadout.SpeedTest <ps2-address> path put <file> <path> [--confirmed] [--cancel-after <MB>] [--new-card-file]
+           Loadout.SpeedTest <ps2-address> path setinfo <path> [--created <time>] [--modified <time>] [--mode <hex>] [--confirmed]
+           Loadout.SpeedTest <ps2-address> path rm <path> [--confirmed]
+           Loadout.SpeedTest <ps2-address> path mkdir <path> [--confirmed]
+           Loadout.SpeedTest <ps2-address> path mv <from> <to> [--confirmed]
+           Loadout.SpeedTest <ps2-address> app install <elf> --name <folder> --title <title> [--confirmed]
+           Loadout.SpeedTest <ps2-address> card info [--watch <seconds>]
+           Loadout.SpeedTest <ps2-address> card format <1|2> [--confirmed]
+
+    Loadout Bay 0.12.0 and later. console prints how the PS2 starts, as Loadout Bay finds it: ROMVER, OPL's
+    partition and free space, APA-Jail, whether a launcher's settings couldn't be read, whether it gave the
+    console's ID (console_id=(given): Loadout keeps only its hash, never the ID) and when it started
+    (bay_started), the launchers' settings files and what they start. path reads and changes files by path, such
+    as hdd0:+OPL/APPS/wLaunchELF/BOOT.ELF, mc0:/SYS-CONF/FREEMCB.CNF (a memory card; mc1: is slot 2) or
+    mass0:/APPS (the USB stick), through Loadout
+    Bay's guard, which refuses a change that could stop the PS2 from starting (Never) and one a launcher or
+    OPL depends on, or any change on a memory card (Confirm), unless --confirmed says yes; a refusal prints the
+    guard's reason. class prints how the guard judges writing a path. tree counts what is under a path (files,
+    folders, bytes, names Loadout can't use, files of 4 GiB or more) and how the guard judges deleting it
+    (Loadout Bay 0.12.0-dev.132 and later). A put goes into <path>.part and replaces
+    the file, kept as <path>.bak, once all of it is there; --cancel-after cancels once that many MB are sent
+    and asks to delete the .part. --new-card-file writes a new file on a memory card straight to its name, with no
+    .part (a name of up to 31 letters), and a cancel deletes what it wrote. setinfo sets a memory card file's or
+    folder's times (ISO 8601, UTC unless the time says its zone) and permission bits (hex: 1 read, 2 write, 4
+    execute, 8 protected, 2000 hidden), Loadout Bay 0.12.0-dev.136 and later for both; list shows a card entry's
+    mode. rm deletes a file or a folder with everything in it; mv renames within one
+    folder (on a memory card, files only). app install puts an ELF into OPL's Apps: APPS/<folder> in OPL's
+    partition, with a title.cfg naming it. card info prints what is in each memory card slot: the kind of card, its
+    free KB, its size (not known through the PS2's own card driver) and whether another card was put in since the
+    connection's setup was found; --watch finds the setup first, asks again every 2 seconds for that long, printing each
+    change, and then tries making a folder on a slot that shows the swap, which Loadout Bay refuses (status -133).
+    card format formats memory card 1 or 2, unless the PS2 starts from it, with the yes --confirmed gives (Loadout Bay
+    0.12.0-dev.134 and later for both).
+
            Loadout.SpeedTest verify-game <disk-image> <partition-name> <image>
 
     Checks an installed game in a raw disk image, such as PCSX2's DEV9hdd.raw: its header, and every
@@ -178,6 +226,45 @@ if (args.Length is 1 or 2 && args[0] == "find")
         CultureInfo.InvariantCulture,
         $"Found {found.Count} in {TimeProvider.System.GetElapsedTime(started).TotalSeconds:0.0} s."));
     return found.Count > 0 ? 0 : 1;
+}
+
+if (args.Length >= 1 && args[0] == "drives" && args.Skip(1).All(arg => arg is "--virtual" or "--games"))
+{
+    var allowVirtual = args.Contains("--virtual");
+    foreach (var drive in new Loadout.Drives.WindowsDriveFinder(allowVirtual).Find())
+    {
+        Console.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"{drive.Letter} {drive.Kind} \"{drive.Label}\" {drive.FileSystem} {drive.FreeBytes / (double)(1L << 30):0.0} of {drive.TotalBytes / (double)(1L << 30):0.0} GiB free, serial {drive.VolumeSerial:X8}, model \"{drive.Model}\"{(drive.Problem is { } problem ? " - " + problem : "")}"));
+        if (args.Contains("--games") && drive.IsReadableByPs2)
+        {
+            foreach (var game in Loadout.Drives.DriveGameScanner.Scan(drive.Root))
+            {
+                Console.WriteLine($"    {game.RelativePath}: \"{game.Title}\" {(game.DiscId.Length > 0 ? game.DiscId : "no ID")} {game.SizeLabel}{(game.ArtPath is null ? "" : ", cover")}");
+            }
+        }
+    }
+
+    return 0;
+}
+
+if (args.Length is 2 or 3 && args[0] == "eject" && (args.Length == 2 || args[2] == "--virtual"))
+{
+    var letter = args[1].TrimEnd('\\').ToUpperInvariant();
+    letter = letter.EndsWith(':') ? letter : letter + ":";
+    var drive = new Loadout.Drives.WindowsDriveFinder(args.Length == 3).Find().FirstOrDefault(found => found.Letter == letter);
+    if (drive is null)
+    {
+        Console.Error.WriteLine(letter + " isn't a drive Loadout lists (USB, SD or removable media; --virtual adds virtual disks).");
+        return 1;
+    }
+
+    var ejectStarted = TimeProvider.System.GetTimestamp();
+    var ejected = new Loadout.Drives.WindowsDriveEjector().Eject(drive);
+    Console.WriteLine(string.Create(
+        CultureInfo.InvariantCulture,
+        $"{letter} {ejected.Outcome}{(ejected.Reason.Length > 0 ? ": " + ejected.Reason : "")} ({TimeProvider.System.GetElapsedTime(ejectStarted).TotalSeconds:0.0} s)"));
+    return ejected.Outcome == Loadout.Drives.DriveEjectOutcome.Ejected ? 0 : 1;
 }
 
 if (args.Length < 2)
@@ -285,6 +372,112 @@ if (args[0] == "write-chd")
     Console.WriteLine(string.Create(
         CultureInfo.InvariantCulture,
         $"{source} -> {length} bytes ({100.0 * length / source:0.0}%), written in {written:0.0} s ({source / SpeedTestWire.BytesPerMegabyte / written:0.0} MB/s), read back in {clock.Elapsed.TotalSeconds:0.0} s, SHA-1 {Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant()}."));
+    return 0;
+}
+
+if (args[0] == "write-zso")
+{
+    if (args.Length is < 3 or > 4 || (args.Length == 4 && args[3] != "--fat32"))
+    {
+        return UsageError();
+    }
+
+    // As an install to a drive compresses a game as ZSO for OPL 1.2, then reads it back as that install checks it.
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    using (var source = IsoUserDataStream.Open(args[1]))
+    {
+        var fileMax = args.Length == 4 ? Loadout.Drives.DriveGameNames.Fat32FileMax : long.MaxValue;
+        Loadout.Drives.ZsoWritten made;
+        try
+        {
+            made = Loadout.Drives.DriveFileWriter.WriteZso(source, args[2], source.Length, fileMax, null, CancellationToken.None);
+        }
+        catch (Loadout.Drives.ZsoTooLargeException ex)
+        {
+            File.Delete(args[2]);
+            Console.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"Still over {ex.FileMax} bytes as ZSO after {ex.ImageBytesRead} of the image's {source.Length} bytes ({100.0 * ex.ImageBytesRead / source.Length:0.0}%), in {clock.Elapsed.TotalSeconds:0.0} s; nothing was kept."));
+            return 1;
+        }
+
+        var written = clock.Elapsed.TotalSeconds;
+        clock.Restart();
+        var back = Loadout.Drives.DriveFileWriter.ReadBackZso(args[2], null, CancellationToken.None);
+        using var zso = new Loadout.Images.Zso.ZsoImageStream(File.OpenRead(args[2]));
+        Console.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"{source.Length} -> {made.FileBytes} bytes ({100.0 * made.FileBytes / source.Length:0.0}%), {zso.StoredSectors} of {source.Length / 2048} sectors kept as they are, written in {written:0.0} s ({source.Length / SpeedTestWire.BytesPerMegabyte / written:0.0} MB/s), read back in {clock.Elapsed.TotalSeconds:0.0} s, image SHA-1 {made.ImageSha1}, read back {(back == made.ImageSha1 ? "the same" : "DIFFERENT: " + back)}."));
+    }
+
+    return 0;
+}
+
+if (args[0] == "prepare-image")
+{
+    if (args.Length is < 3 or > 4 || args[2] is not ("fat32" or "exfat"))
+    {
+        return UsageError();
+    }
+
+    // As Prepare for PS2 lays a drive out, into a raw disk image or a fixed .vhd (whose 512-byte footer is kept).
+    using var image = new FileStream(args[1], FileMode.Open, FileAccess.ReadWrite);
+    var vhd = args[1].EndsWith(".vhd", StringComparison.OrdinalIgnoreCase);
+    var diskBytes = (image.Length - (vhd ? 512 : 0)) / 512 * 512;
+    var fileSystem = args[2] == "fat32" ? Loadout.Drives.PreparedFileSystem.Fat32 : Loadout.Drives.PreparedFileSystem.ExFat;
+    Loadout.Drives.DiskLayout.Write(new Loadout.Drives.StreamDiskWriter(image), diskBytes, fileSystem, args.Length == 4 ? args[3] : "PS2", 0x4C4F4144, 0x50533221);
+    Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{args[1]}: {diskBytes} bytes laid out with one {args[2]} partition from 1 MiB."));
+    return 0;
+}
+
+if (args[0] == "nhddl")
+{
+    if (args.Length is < 1 or > 3)
+    {
+        return UsageError();
+    }
+
+    // As Loadout's offer does: NHDDL's latest release and its Neutrino from GitHub, checked, then copied as onto a drive.
+    using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(2) };
+    var latest = await Loadout.Drives.NhddlPackage.LatestAsync(http, "speedtest", CancellationToken.None);
+    Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{latest.Describe()}: {latest.NhddlZip.Name} {latest.NhddlZip.Size} sha256 {latest.NhddlZip.Sha256}, {latest.Neutrino7z.Name} {latest.Neutrino7z.Size} sha256 {latest.Neutrino7z.Sha256}"));
+    if (args.Length >= 2)
+    {
+        var package = await Loadout.Drives.NhddlPackage.DownloadAsync(http, "speedtest", latest, CancellationToken.None);
+        var device = args.Length == 3 && args[2] == "--mx4sio" ? Loadout.Drives.DriveDevice.Mx4sio : Loadout.Drives.DriveDevice.UsbPort;
+        var setup = new Loadout.Drives.DriveSetup("speedtest", "folder", 0, device, Loadout.Drives.DriveLoader.Both);
+        Directory.CreateDirectory(args[1]);
+        var written = Loadout.Drives.NhddlDriveInstaller.Install(args[1], setup, package);
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Downloaded and checked; {written.Count} files ({package.Bytes} bytes) written to {args[1]} for OPL and NHDDL."));
+    }
+
+    return 0;
+}
+
+if (args[0] == "unpack-7z")
+{
+    if (args.Length != 3)
+    {
+        return UsageError();
+    }
+
+    // As Loadout unpacks Neutrino's release: the whole archive in memory, each file checked against its CRC.
+    var entries = Loadout.Archives.SevenZipArchive.Read(File.ReadAllBytes(args[1]));
+    foreach (var entry in entries)
+    {
+        var path = Path.Combine(args[2], entry.Name.Replace('/', Path.DirectorySeparatorChar));
+        if (entry.IsDirectory)
+        {
+            Directory.CreateDirectory(path);
+            continue;
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, entry.Data);
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{entry.Data.Length,10} {entry.Name}"));
+    }
+
+    Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{entries.Count} entries, {entries.Sum(entry => (long)entry.Data.Length)} bytes."));
     return 0;
 }
 
@@ -728,6 +921,12 @@ if (args[1] == "file")
         Console.Error.WriteLine(ex.Message);
         return 1;
     }
+}
+
+if (args[1] is "console" or "path" or "app" or "card")
+{
+    var result = await PathCommands.RunAsync(args[0], args[1..]);
+    return result == 2 ? UsageError() : result;
 }
 
 if (args[1] == "delete")

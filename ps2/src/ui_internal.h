@@ -30,6 +30,8 @@ struct model
     unsigned disk_gb;
     int disk_known;
     unsigned disk_free_gb;
+    unsigned disk_within_gb;
+    enum ui_disk_part disk_part;
     int disk_free_known;
     enum ui_opl opl;
     unsigned long long opl_free_bytes, opl_total_bytes;

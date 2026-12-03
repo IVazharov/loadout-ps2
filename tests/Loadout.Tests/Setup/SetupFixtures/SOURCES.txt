@@ -1,0 +1,75 @@
+Where the PS2 Setup fixtures come from. Each is CRLF, as OPL writes its files (src/config.c configWrite: "%s=%s\r\n").
+
+conf_opl-1.2.cfg, conf_opl-1.1.cfg, conf_network.cfg
+  Built by hand from Open PS2 Loader's sources (https://github.com/ps2homebrew/Open-PS2-Loader), until Task 16 puts
+  files OPL saved in PCSX2 in their place:
+  - conf_opl-1.2.cfg: commit b3a2199795fe89ba7e2dd7b843354472dff2c3eb (2026-10-13, the 1.2.0 Beta-2271 build).
+  - conf_opl-1.1.cfg: tag v1.1.0, commit 07beff6ad13c30ff5da67c6c98e525b2e300e40b (2021-09-09).
+  - conf_network.cfg: the same in both (their network part of _saveConfig doesn't differ).
+  Every key OPL writes, in the order OPL writes them into a new file: the configSetInt/configSetStr/configSetColor
+  calls of _saveConfig in src/opl.c (v1.1.0 lines 978-1046, b3a2199 lines 1087-1164), whose key names are the
+  CONFIG_OPL_* and CONFIG_NET_* defines of include/config.h. The values are OPL's defaults from setDefaults and
+  setDefaultColors in src/opl.c (v1.1.0 from line 1539, b3a2199 lines 1672-1787; "English (internal)" is
+  internalEnglish[0], the theme "<OPL>" guiThemesNames[0]), except these, changed so that a read can tell them from
+  the defaults:
+  - conf_opl-1.2.cfg: default_device=6 (HDD Games in the numbering of commit b390bb8), remember_last=1, usb_mode=1,
+    hdd_mode=2, eth_mode=0, app_mode=1, enable_mx4sio=1.
+  - conf_opl-1.1.cfg: default_device=2 (HDD Games in 1.1's numbering, include/iosupport.h IO_MODES), remember_last=0,
+    usb_mode=0, hdd_mode=2, eth_mode=1, app_mode=2, enable_ilink=1.
+  - conf_network.cfg: a static address 192.168.1.20 (ps2_ip_use_dhcp=0), the SMB server by its address
+    (smb_share_use_nbns=0, smb_ip=192.168.1.5), share PS2SMB, user ps2user, password ps2pass.
+
+How OPL reads these files (the same at both refs), which Loadout's OplConfigText follows:
+  - src/util.c readFileBuffer (v1.1.0 line 280, b3a2199 line 285): a line ends at LF, and a CR just before it (or at
+    the file's end) is dropped (v1.1.0 line 336, b3a2199 line 341); a line whose first byte is # is a comment
+    (v1.1.0 line 348, b3a2199 line 353). openFileBuffer skips a UTF-8 byte order mark (v1.1.0 line 246, b3a2199
+    line 251).
+  - src/config.c splitAssignment (v1.1.0 line 71, b3a2199 line 72): spaces and tabs before the key are skipped, and
+    the key is everything up to the first =, spaces included; the value is everything after it. configKeyValidate
+    (v1.1.0 line 116, b3a2199 line 117) drops an empty key. configReadFileBuffer (v1.1.0 line 467, b3a2199 line 468)
+    sets each key with configSetStr (v1.1.0 line 279, b3a2199 line 280), which changes the value of a key already
+    read, so the last line of a key wins.
+
+OSDMENU-sample.CNF
+  OSDMenu's example settings file, byte for byte (LF line ends, as upstream has it):
+  https://github.com/pcm720/OSDMenu/blob/f0b6989a63b690ece7556a4c9d155a03c5727f1d/examples/OSDMENU.CNF
+  (commit f0b6989a63b690ece7556a4c9d155a03c5727f1d, 2026-11-26; the file last changed in commit
+  2948455740f33f2feb1ac8456b400ebcb6a775bf, 2026-06-14). Its items are 1, 2 and 200; item 1 has an arg_ line.
+
+FREEHDB-console.CNF, FREEHDB-console-bay.CNF
+  Free HDBoot's settings as a real PS2 keeps them in __sysconf/FMCB/FREEHDB.CNF (CRLF, BEL colour codes, items 1 to 8
+  and 98 to 100), read through Loadout Bay on 2026-11-26 (SHA-256 cba6904a...), and the same file after the Apps
+  page's "add Loadout Bay to the menu" added item 9 on that PS2 (SHA-256 4a480fbc...), byte for byte.
+
+PS2BBL-extended.INI
+  PS2BBL Extended's default settings, byte for byte (LF line ends, as upstream has it), as its release puts them in
+  SYS-CONF/PS2BBL.INI:
+  https://github.com/saildot4k/PlayStation2-Basic-BootLoader-Extended/blob/f64102518e19e09e37df90032ffc47e0236a3a60/release/SYS-CONF/PS2BBL.INI
+  (commit f64102518e19e09e37df90032ffc47e0236a3a60, 2026-06-14; the file last changed in commit
+  ac5e51e4e33f7eeece736ffcc4dd22b5079592e1, 2026-05-01). It has NAME_<KEY> and ARG_<KEY>_E# lines, entries up to E9,
+  buttons whose lines are all empty (L3, LEFT), and NAME_START= with no space before the =, as upstream has them.
+
+How the launchers read their menu and button files, which Loadout's MenuFile, Ps2bblFile and LauncherLines follow:
+  - All of them read with uLaunchELF's get_CNF_string: FreeMcBoot 1.8's launcher2/launcher2.c lines 326-365
+    (https://github.com/TnA-Plastic/FreeMcBoot, commit 2e4eef9a1ec5612cde1121d185996fd08fecb930; FunTuna's
+    FreeMcBoot/launcher2.c is the same), OSDMenu's patcher/src/settings.c lines 26-73 (getCNFString), PS2BBL's
+    src/util.c lines 42-92 (https://github.com/israpps/PlayStation2-Basic-BootLoader, commit
+    d2e81fa17d61c3339d56321368052f3e3cd9fabb) and PS2BBL Extended's src/util.c from line 45. Bytes up to a space before a
+    key are skipped; a line whose first byte is below 'A' is a comment; a key is letters, digits and bytes from 'A' up;
+    after it and any spaces must come '=', else the reader stops; the value starts after the spaces that follow '=' (a
+    BEL is kept) and ends at a CR or an LF.
+  - FreeMcBoot 1.8: items are name_OSDSYS_ITEM_%d and path%1d_OSDSYS_ITEM_%d for items 1 to 100 (NEWITEMS) and paths 1
+    to 3, compared with strcmp (lines 572-588), so a key read again replaces the first; buttons are LK_%s_E%d with its
+    mixed-case LK_ID names (lines 589-597); hacked_OSDSYS (line 464) switches the menu on, and an item shows only with a
+    name and a path (lines 1920-1956). It reads no arg_ line.
+  - OSDMenu (https://github.com/pcm720/OSDMenu, commit f0b6989a63b690ece7556a4c9d155a03c5727f1d): its patcher makes an
+    item of each name_OSDSYS_ITEM_ line with a value, in line order, up to 200 (patcher/src/settings.c lines 205-216,
+    CUSTOM_ITEMS in patcher/include/settings.h line 16), and OSDSYS_custom_menu turns the menu off at 0 (lines 260-266;
+    on by default, line 350); its launcher takes every line that starts "path" or "arg" whose number after its last _ is
+    the item's as a path or an argument, in their order, from the line's first byte (launcher/src/handler_osdm.c lines
+    120-161).
+  - PS2BBL: LK_%s_E%d with KEYS_ID's upper-case names and j < 3, compared with strcmp (src/main.c lines 245-253,
+    include/common.h lines 106-124). PS2BBL Extended
+    (https://github.com/saildot4k/PlayStation2-Basic-BootLoader-Extended, commit
+    f64102518e19e09e37df90032ffc47e0236a3a60): NAME_%s, repeated ARG_%s_E%d lines and LK_%s_E%d up to
+    CONFIG_KEY_INDEXES (10) (src/loader_config.c lines 55-215, include/common.h line 6).

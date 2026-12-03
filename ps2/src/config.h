@@ -52,6 +52,12 @@ void config_path_beside(const char *elf_path, char *path, size_t size);
 // starts get, with no colon after the partition: "hdd0:__commonpfs0:/loadout-bay.elf".
 int config_split_hdd_path(const char *elf_path, char *partition, size_t partition_size, char *inner, size_t inner_size);
 
+// An ELF's start path in the wire form of the PATH commands (docs/bay-protocol.md): a hard disk path that
+// config_split_hdd_path takes as "hdd0:<partition>/<path>", "mass:" and "mass0:" as "mass0:/<path>", "mc0:" and
+// "mc1:" as "mc0:/<path>" and "mc1:/<path>" (device in any case). Returns 1, or 0 for any other path (cdrom0:,
+// host:, none) or one that doesn't fit in size. Its names aren't checked: guard_parse does that.
+int config_wire_path(const char *elf_path, char *wire, size_t size);
+
 // Reads the file at path. On CONFIG_INVALID, error says what is wrong in one line.
 enum config_result config_load(const char *path, struct net_config *config, char *error, size_t error_size);
 

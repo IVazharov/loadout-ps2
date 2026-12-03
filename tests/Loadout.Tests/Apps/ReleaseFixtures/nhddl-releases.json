@@ -1,0 +1,100 @@
+[
+  {
+    "tag_name": "v1.2.2",
+    "name": "v1.2.2",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-04-05T15:50:56Z",
+    "html_url": "https://github.com/pcm720/nhddl/releases/tag/v1.2.2",
+    "assets": [
+      {
+        "id": 403332137,
+        "name": "neutrino_v1.8.0-35-g7b6e14b.7z",
+        "size": 206797,
+        "updated_at": "2026-04-23T10:29:06Z",
+        "digest": "sha256:d43289ccf1b89007fbcfb487c1beb355d81638c3efe90c756f1da0efebe6a56e",
+        "browser_download_url": "https://github.com/pcm720/nhddl/releases/download/v1.2.2/neutrino_v1.8.0-35-g7b6e14b.7z"
+      },
+      {
+        "id": 395773564,
+        "name": "nhddl-v1.2.2.zip",
+        "size": 363443,
+        "updated_at": "2026-04-13T23:55:08Z",
+        "digest": "sha256:784469248b1767eb324da4504c704413ea797a8c06af564af2afa50529cacb04",
+        "browser_download_url": "https://github.com/pcm720/nhddl/releases/download/v1.2.2/nhddl-v1.2.2.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "v1.2.1",
+    "name": "v1.2.1",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2025-11-22T12:36:04Z",
+    "html_url": "https://github.com/pcm720/nhddl/releases/tag/v1.2.1",
+    "assets": [
+      {
+        "id": 319586818,
+        "name": "nhddl-v1.2.1.zip",
+        "size": 361512,
+        "updated_at": "2025-11-22T12:35:42Z",
+        "digest": "sha256:01e376057326c563e41be60e5b909d9cd94f7e280ba0bbbd5ac8c1dee1a3d86e",
+        "browser_download_url": "https://github.com/pcm720/nhddl/releases/download/v1.2.1/nhddl-v1.2.1.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "v1.2.0",
+    "name": "v1.2.0",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2025-11-13T20:34:48Z",
+    "html_url": "https://github.com/pcm720/nhddl/releases/tag/v1.2.0",
+    "assets": [
+      {
+        "id": 316093127,
+        "name": "nhddl-v1.2.0.zip",
+        "size": 361429,
+        "updated_at": "2025-11-13T20:32:52Z",
+        "digest": "sha256:587e9372dcecef322a1b11455888c9cbaee82fbb6425f756c8a8f7bc73be4f52",
+        "browser_download_url": "https://github.com/pcm720/nhddl/releases/download/v1.2.0/nhddl-v1.2.0.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "mmce-hdl-4",
+    "name": "MMCE + HDL Beta 4",
+    "draft": false,
+    "prerelease": true,
+    "published_at": "2025-02-19T16:49:59Z",
+    "html_url": "https://github.com/pcm720/nhddl/releases/tag/mmce-hdl-4",
+    "assets": [
+      {
+        "id": 230685149,
+        "name": "nhddl-mmce-hdl-4.zip",
+        "size": 357382,
+        "updated_at": "2025-02-19T16:47:05Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/pcm720/nhddl/releases/download/mmce-hdl-4/nhddl-mmce-hdl-4.zip"
+      }
+    ]
+  },
+  {
+    "tag_name": "v1.1.2",
+    "name": "NHDDL v1.1.2",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2025-01-11T20:56:39Z",
+    "html_url": "https://github.com/pcm720/nhddl/releases/tag/v1.1.2",
+    "assets": [
+      {
+        "id": 219704833,
+        "name": "nhddl-v1.1.2.zip",
+        "size": 598085,
+        "updated_at": "2025-01-11T20:55:50Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/pcm720/nhddl/releases/download/v1.1.2/nhddl-v1.1.2.zip"
+      }
+    ]
+  }
+]
