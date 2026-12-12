@@ -666,6 +666,7 @@ public sealed partial class AppsViewModel
             }
 
             // The change is planned again on the connection that makes it.
+            using var turn = await TakeTurnAsync(work.Token);
             using var bay = await LoadoutBayClient.ConnectAsync(host, cancellationToken: work.Token);
             var now = await ReadAsync(bay, host, work.Token);
             if (!PlanFromFile(now, title, program, out var final) || !SamePlace(plan, final))

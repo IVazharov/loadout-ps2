@@ -1,3 +1,4 @@
+using Loadout.Bay;
 using Loadout.Core;
 
 namespace Loadout.Cards;
@@ -34,6 +35,22 @@ public static class SaveNames
             || LettersAndDigits(title).StartsWith(LettersAndDigits(loadoutTitle), StringComparison.OrdinalIgnoreCase)
                 ? null
                 : loadoutTitle;
+    }
+
+    /// <summary>
+    /// A save row's first line: the title in its <c>icon.sys</c>, else Loadout's title for the disc ID in its folder's name
+    /// (<paramref name="titleOf"/>), else the folder's name as a person reads it (<see cref="BayWire.NameText"/>).
+    /// </summary>
+    public static string Title(IconSys? sys, string folder, Func<DiscId, string?> titleOf)
+    {
+        ArgumentNullException.ThrowIfNull(folder);
+        ArgumentNullException.ThrowIfNull(titleOf);
+        if (!string.IsNullOrWhiteSpace(sys?.Title))
+        {
+            return sys.Title;
+        }
+
+        return DiscIdOf(folder) is { } disc && titleOf(disc) is { } title && !string.IsNullOrWhiteSpace(title) ? title : BayWire.NameText(folder);
     }
 
     private static string LettersAndDigits(string text) => string.Concat(text.Where(char.IsLetterOrDigit));

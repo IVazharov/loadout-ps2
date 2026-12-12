@@ -26,7 +26,9 @@ public sealed record CutShortFind(string Ps2Path, string What, string Headline, 
 /// else from the backup or a copy on this PC its kind reads whole; with neither backup nor
 /// <c>.part</c>, or nothing whole to restore, it isn't one a restore could put right, so the note goes too. A memory card
 /// or USB stick that isn't in, or a file Loadout Bay can't read now, leaves the note for a later Connect. A note of
-/// another address is never looked at.
+/// another address is never looked at, nor one of another PS2 at this address (by its console key); a copy on this PC is
+/// restored only onto the PS2 it came from. A copy or a note without a console key (one kept before Loadout kept it, or
+/// from a Loadout Bay that gives none) counts as this PS2's.
 /// </summary>
 public static class CutShort
 {
@@ -83,6 +85,12 @@ public static class CutShort
         var finds = new List<CutShortFind>();
         foreach (var note in notes)
         {
+            if (!SetupCopies.SameConsole(note.ConsoleKey, info.ConsoleKey))
+            {
+                // Another PS2 has this address now: its note waits for it, and nothing of this one is read for it.
+                continue;
+            }
+
             try
             {
                 if (await FindAsync(bay, info, store, note, whole, cancellationToken).ConfigureAwait(false) is { } find)
@@ -124,7 +132,11 @@ public static class CutShort
         var name = SetupSaver.NameOf(path);
         var content = listing.Has(name) ? await SetupSaver.ReadOrNullAsync(bay, path, cancellationToken).ConfigureAwait(false) : null;
         var sha = content is null ? null : SetupSaver.Sha256(content);
-        var copies = SetupCopies.Restorable(store, path);
+
+        // Only this PS2's copies, by its console key (the note's when its Loadout Bay gives none): another PS2's file of
+        // the same path is never put back here. A copy or a note without a key counts as this PS2's.
+        var key = info.ConsoleKey ?? note.ConsoleKey;
+        var copies = SetupCopies.Restorable(store, path, key);
         var kind = Kind(info, path);
 
         // The record of the copy the note's own save kept, as SetupSaver stamps the copies and the notes of one save with
@@ -132,7 +144,7 @@ public static class CutShort
         // copy's file. A file with those bytes, which its kind reads whole, is that file: the write never replaced it. A
         // copy from another save, which may be of a broken file, says nothing; nor does the own copy of a broken file, as
         // when P12's restore over it was cut short before its commit.
-        var own = store.For(path).FirstOrDefault(copy => copy.Saved == note.Started);
+        var own = store.For(path).FirstOrDefault(copy => copy.Saved == note.Started && SetupCopies.SameConsole(copy.ConsoleKey, key));
         var sent = content is not null && content.LongLength == note.Size && string.Equals(sha, note.Sha256, StringComparison.OrdinalIgnoreCase);
         var unchanged = own is not null && content is not null && content.LongLength == own.Size && string.Equals(own.Sha256, sha, StringComparison.OrdinalIgnoreCase) && Readable(kind, content);
         var cut = !sent && !unchanged && (content is null || content.LongLength < note.Size || !Readable(kind, content));

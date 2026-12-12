@@ -1,0 +1,1202 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using Loadout.Bay;
+using Loadout.Core;
+using Loadout.Persistence;
+using Microsoft.Data.Sqlite;
+
+namespace Loadout.Cards;
+
+/// <summary>
+/// A backup on this PC that failed (the spec's M18): the folder can't be made or written, the copy didn't read back as it
+/// was written or couldn't be recorded, or a <c>.psu</c> can't hold the save. The message says why. Nothing of that backup is
+/// left in the folder, and no file is left without its record, so whatever was to follow it (a delete, a replace, a format)
+/// mustn't happen.
+/// </summary>
+public sealed class SaveBackupException(string message, Exception? innerException = null) : Exception(message, innerException);
+
+/// <summary>A save's backup: the new file, or <paramref name="Same"/> with the newest backup's file when that holds the save already.</summary>
+public sealed record BackupOutcome(bool Same, string File);
+
+/// <summary>A save Backups on this PC lists: one for each folder and card it came from, by its newest backup, with how many it has.</summary>
+public sealed record BackedUpSave(string Folder, string Title, CardSource Source, SaveBackupRecord Newest, int Count);
+
+/// <summary>What Backups on this PC holds: its saves, their backups, and the bytes of its files, whole cards among them.</summary>
+public sealed record SaveBackupTotals(int Saves, int Backups, long Bytes);
+
+/// <summary>
+/// Backups on this PC, in the saves folder (<see cref="AppSettings.SavesFolderOrDefault"/>): a <c>.psu</c> for each backup of
+/// a save in a folder named by its game (<c>Kingdom Hearts II\BASLUS-21005KH2S00 · 2026-11-27 14.05.psu</c>, by when the game
+/// saved it), and whole cards in <c>Whole cards</c> as <c>.ps2</c> with ECC (<c>Memory card 1 · 2026-11-27 14.05.ps2</c>, by
+/// when the backup was made). Every file is written new under a name no listing takes (<see cref="BackupFiles.WriteNew"/>),
+/// read back, given its own free name (" (2)" and on) and only then recorded. The newest 5 backups of each save from each
+/// card, and its first, are kept, and any a card job still names; whole cards until the user deletes them. Which card a
+/// backup came from is in the database; a file there without a record still lists, from a card Loadout doesn't know. A
+/// record whose file the user deleted is dropped when the folder is listed, but never while the folder itself can't be found
+/// (a drive taken out), and a record follows its own file when the whole folder moved. One call runs at a time, and a keep
+/// waits while the backups move (<see cref="MoveAsync"/>).
+/// </summary>
+/// <param name="store">The records.</param>
+/// <param name="jobs">The card jobs, whose own backups list as whole cards while they are open.</param>
+/// <param name="folder">The saves folder, read at each call, as Settings may change it; one that isn't a full path is none.</param>
+/// <param name="titleOf">Loadout's title for a disc ID, which names a game's folder.</param>
+/// <param name="clock">The time a backup is made, and this PC's time zone for its name.</param>
+public sealed class SaveBackups(SaveBackupStore store, CardJobs jobs, Func<string> folder, Func<DiscId, string?> titleOf, TimeProvider clock)
+{
+    /// <summary>The folder of the whole cards' backups, in the saves folder.</summary>
+    public const string WholeCardsFolder = "Whole cards";
+
+    private const int NewestKept = 5;
+    private const string PsuExtension = ".psu";
+    private const string CardExtension = ".ps2";
+    private const string RawExtension = ".bin";
+    private const string IconSysName = "icon.sys";
+    private const string NameTimeFormat = "yyyy-MM-dd HH.mm";
+
+    // The most a .psu Loadout reads holds, its entries and padding aside; and a card's file at its largest, with ECC.
+    private const long MostPsuBytes = 2L * SaveFileReader.MostBytes;
+    private const long MostCardBytes = 64L * 1024 * 1024 / McLayout.PageBytes * (McLayout.PageBytes + McLayout.SpareBytes);
+
+    // One call at a time, so a listing neither deletes a file another call is still writing nor takes it for one without a
+    // record. A move holds it for each file in turn, and a keep waits on it (Monitor.Wait) while a move runs.
+    private readonly object _gate = new();
+
+    // True while a move runs, from its list of the files it moves until it is over: every keep waits for it.
+    private bool _moving;
+
+    // The last move that went through, from the saves folder Settings named to the new one: until Settings names the new
+    // folder, which the caller does next, the backups' folder is the new one.
+    private (string From, string To)? _moved;
+
+    // Where the last move took each whole card's file, by its full path before (C17-10): a delete with a record listed
+    // before the move, which waited it out, deletes the file where it is now.
+    private readonly Dictionary<string, string> _cardsMoved = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Called with each file just written, before it is read back: tests change it there.</summary>
+    internal Action<string>? AfterWrite { get; set; }
+
+    /// <summary>Called with each backup's file once it has its name, before it is recorded: tests list the folder there.</summary>
+    internal Action<string>? BeforeRecord { get; set; }
+
+    /// <summary>Called in a listing once the records are read, before the folder is looked through for files without one: tests write a backup there.</summary>
+    internal Action? BeforeScan { get; set; }
+
+    /// <summary>
+    /// Backs up a save from <paramref name="source"/>, or finds its newest backup from that card holds it already
+    /// (<see cref="BackupOutcome.Same"/>, by <see cref="SaveContent.ContentHash"/>, whatever its times; a backup edited since
+    /// doesn't count). The game's folder is Loadout's title for the disc ID in the save's folder name, else
+    /// <paramref name="iconTitle"/> (the save's <c>icon.sys</c> title when null), else the folder's name; each cleaned for
+    /// Windows (<see cref="BackupFiles.PcName"/>). A new backup beyond the newest 5 and the first of that save from that card
+    /// deletes the oldest, never one a card job names, nor one from a card Loadout doesn't know. Throws
+    /// <see cref="SaveBackupException"/>, and only that, when a <c>.psu</c> can't hold the save (a folder in it, a name a
+    /// card's format can't hold), the saves folder isn't a full path, or the write, its read-back or its record fails.
+    /// </summary>
+    public BackupOutcome BackUp(SaveContent save, CardSource source, string? iconTitle)
+    {
+        ArgumentNullException.ThrowIfNull(save);
+        ArgumentNullException.ThrowIfNull(source);
+        lock (_gate)
+        {
+            AfterMove();
+            return Recorded(() => BackUpSave(save, source, iconTitle));
+        }
+    }
+
+    /// <summary>
+    /// The automatic backup's <see cref="BackUp"/> (G5): a save whose newest backup, from whichever card, holds it already (by
+    /// <see cref="SaveContent.ContentHash"/>, its file reading as it), as a save copied or moved to another card does, isn't
+    /// backed up again (<see cref="BackupOutcome.Same"/>, with that backup's file). Card jobs keep <see cref="BackUp"/>, as
+    /// Restore… and the put-right find a job's backup by the card it came from.
+    /// </summary>
+    public BackupOutcome BackUpUnlessKept(SaveContent save, CardSource source, string? iconTitle)
+    {
+        ArgumentNullException.ThrowIfNull(save);
+        ArgumentNullException.ThrowIfNull(source);
+        lock (_gate)
+        {
+            AfterMove();
+            return Recorded(() =>
+                Known().FirstOrDefault(record => record.Folder == save.Folder) is { } newest && newest.ContentHash == save.ContentHash && Reads(newest) is not null
+                    ? new BackupOutcome(true, newest.File)
+                    : BackUpSave(save, source, iconTitle));
+        }
+    }
+
+    /// <summary>
+    /// Notes that <paramref name="save"/> is known to be incomplete: what a copy to a memory card left when it was cut short
+    /// (the owner's call 2 of task 18's fix round 7a), by its <see cref="SaveContent.ContentHash"/>, so its backups are marked
+    /// <see cref="SaveBackupRecord.Incomplete"/> (never offered to go back, never among the newest 5 nor the first), which Back
+    /// up and the automatic backup make of it, kept apart (the review of fix round 7a's I1). A save with no files is never
+    /// noted. Throws <see cref="SaveBackupException"/> when the note can't be kept.
+    /// </summary>
+    public void MarkIncomplete(SaveContent save)
+    {
+        ArgumentNullException.ThrowIfNull(save);
+        if (save.Files.Count == 0 && save.Folders.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            store.MarkIncomplete(save.ContentHash, save.Folder, clock.GetUtcNow());
+        }
+        catch (SqliteException ex)
+        {
+            throw new SaveBackupException(ex.Message, ex);
+        }
+    }
+
+    /// <summary>True when <paramref name="save"/> is known to be incomplete (<see cref="MarkIncomplete"/>); false when that can't be read.</summary>
+    public bool IsIncomplete(SaveContent save)
+    {
+        ArgumentNullException.ThrowIfNull(save);
+        return IsIncomplete(save.ContentHash);
+    }
+
+    /// <summary>True when the save that holds <paramref name="contentHash"/> is known to be incomplete (<see cref="MarkIncomplete"/>); false when that can't be read.</summary>
+    public bool IsIncomplete(string contentHash)
+    {
+        ArgumentNullException.ThrowIfNull(contentHash);
+        try
+        {
+            return store.IsIncomplete(contentHash);
+        }
+        catch (SqliteException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// True when a backup on this PC holds a save of these contents whole (<see cref="SaveContent.ContentHash"/>, from any card):
+    /// its file reads as the save it recorded, and it isn't one of a save known to be incomplete.
+    /// </summary>
+    public bool HoldsWhole(string contentHash)
+    {
+        ArgumentNullException.ThrowIfNull(contentHash);
+        lock (_gate)
+        {
+            return Known().Any(record => !record.Incomplete && string.Equals(record.ContentHash, contentHash, StringComparison.OrdinalIgnoreCase) && Reads(record) is not null);
+        }
+    }
+
+    /// <summary>
+    /// Backs up a whole card in <c>Whole cards</c>, named by <see cref="CardSource.FileStem"/> and the time: a card image as a
+    /// <c>.ps2</c> with ECC (<see cref="McImage.WithEcc"/>), whether its check passes or not, with its <paramref name="saves"/>;
+    /// a file that isn't a card as it is, as a <c>.bin</c>, with none. Throws <see cref="SaveBackupException"/>, and only that,
+    /// when the saves folder isn't a full path, or the write, its read-back or its record fails.
+    /// </summary>
+    public WholeCardRecord BackUpWholeCard(byte[] image, CardSource source, int saves, WholeCardReason reason)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentOutOfRangeException.ThrowIfNegative(saves);
+        lock (_gate)
+        {
+            AfterMove();
+            return Recorded(() => KeepWholeCard(image, source, saves, reason, null));
+        }
+    }
+
+    /// <summary>
+    /// Keeps a card job's own backup of the card as a whole-card backup from before a change that didn't finish
+    /// (<see cref="WholeCardReason.CutChange"/>), read back, then closes the job. Throws <see cref="SaveBackupException"/>
+    /// when that fails, or when the job's backup is no longer the card its <see cref="CardJobRecord.OldHash"/> names, the job
+    /// left open; and <see cref="ArgumentException"/> for a job without a backup of its own.
+    /// </summary>
+    public WholeCardRecord KeepJobBackup(CardJobRecord job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        if (!jobs.HasOwnBackup(job))
+        {
+            throw new ArgumentException("The job has no backup of its own.", nameof(job));
+        }
+
+        lock (_gate)
+        {
+            AfterMove();
+            byte[] image;
+            try
+            {
+                image = File.ReadAllBytes(job.BackupFile!);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new SaveBackupException(ex.Message, ex);
+            }
+
+            if (job.OldHash is not null && !string.Equals(Convert.ToHexStringLower(SHA256.HashData(image)), job.OldHash, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new SaveBackupException("Loadout's copy of the card from before the change has changed since it was made.");
+            }
+
+            return Recorded(() =>
+            {
+                var card = KeepWholeCard(image, job.Source, SavesOn(image), WholeCardReason.CutChange, job.Id);
+                jobs.Close(job);
+                return card;
+            });
+        }
+    }
+
+    /// <summary>
+    /// The backups of one save from one card (by its kind and key, as <see cref="CardSource.Is"/>; a card Loadout doesn't
+    /// know gives those from such cards), newest first and its first backup last, each read again:
+    /// <see cref="SaveBackupRecord.Usable"/> is false for one whose file no longer holds the save it recorded.
+    /// </summary>
+    public IReadOnlyList<SaveBackupRecord> Of(string folder, CardSource source)
+    {
+        ArgumentNullException.ThrowIfNull(folder);
+        ArgumentNullException.ThrowIfNull(source);
+        lock (_gate)
+        {
+            var backups = Known()
+                .Where(record => record.Folder == folder && SameCard(record.Source, source))
+                .Select(record => record with { Usable = Reads(record) is not null })
+                .ToList();
+            return [.. backups.Where(record => !record.IsFirst), .. backups.Where(record => record.IsFirst)];
+        }
+    }
+
+    /// <summary>
+    /// Every save with a backup, one for each folder and card, by its newest backup (whose
+    /// <see cref="SaveBackupRecord.Usable"/> says only that its file is there at its size), sorted by title. A <c>.psu</c> in
+    /// the folder or a folder in it without a record, as after the database was lost, is read once and recorded from a card
+    /// Loadout doesn't know; one that isn't a save Loadout reads is left out. What a crash left half written is deleted.
+    /// </summary>
+    public IReadOnlyList<BackedUpSave> AllSaves()
+    {
+        lock (_gate)
+        {
+            return
+            [
+                .. AllBackups()
+                    .GroupBy(GroupOf)
+                    .Select(group =>
+                    {
+                        // A backup of a save known to be incomplete stands for it only when it has no other (call 2).
+                        var newest = group.Where(record => !record.Incomplete).OrderByDescending(record => record.Made).FirstOrDefault()
+                            ?? group.OrderByDescending(record => record.Made).First();
+                        return new BackedUpSave(group.Key.Folder, newest.Title, newest.Source, newest with { Usable = IsThere(newest) }, group.Count());
+                    })
+                    .OrderBy(save => save.Title, StringComparer.CurrentCultureIgnoreCase)
+                    .ThenBy(save => save.Folder, StringComparer.Ordinal),
+            ];
+        }
+    }
+
+    /// <summary>
+    /// Every whole card's backup, newest first: those recorded, a <c>.ps2</c> or <c>.bin</c> in <c>Whole cards</c> without a
+    /// record (named by its file, from a card Loadout doesn't know, recorded then), and the own backup of each card job still
+    /// open, as from before a change that didn't finish.
+    /// </summary>
+    public IReadOnlyList<WholeCardRecord> WholeCards()
+    {
+        lock (_gate)
+        {
+            return [.. AllWholeCards().Concat(JobBackups()).OrderByDescending(card => card.Made)];
+        }
+    }
+
+    /// <summary>
+    /// The saves (as <see cref="AllSaves"/>), their backups, and the bytes of their files and of the whole cards' in the folder,
+    /// as they are on the disk: a file that isn't there counts none.
+    /// </summary>
+    public SaveBackupTotals Totals()
+    {
+        lock (_gate)
+        {
+            var backups = AllBackups();
+            return new SaveBackupTotals(
+                backups.DistinctBy(GroupOf).Count(),
+                backups.Count,
+                backups.Sum(record => Size(record.File)) + AllWholeCards().Sum(card => Size(card.File)));
+        }
+    }
+
+    /// <summary>
+    /// Why the saves folder can't be opened or made (M20's message): one that isn't a full path, or one Windows refuses; null
+    /// when it can, and it is made if it isn't there.
+    /// </summary>
+    public string? FolderProblem()
+    {
+        lock (_gate)
+        {
+            if (Root() is not { } root)
+            {
+                return NotAPath();
+            }
+
+            try
+            {
+                Directory.CreateDirectory(root);
+                return Unreadable(root);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return ex.Message;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The save a backup holds, its file found as the listing finds it. Throws <see cref="InvalidDataException"/> when its
+    /// file is gone or no longer holds the save its record names.
+    /// </summary>
+    public SaveContent Read(SaveBackupRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        lock (_gate)
+        {
+            var file = (Root() is { } root ? Locate(record.File, root) : null) ?? record.File;
+            return Reads(record with { File = file }) ?? throw new InvalidDataException(CardTexts.BackupChanged);
+        }
+    }
+
+    /// <summary>
+    /// Deletes every backup of these saves (each by its folder and card) from this PC for good, and a game's folder they
+    /// leave empty. Throws <see cref="SaveBackupException"/>, deleting none, when a card job that didn't finish names one of
+    /// them, as it is the copy from before that change; and the <see cref="IOException"/> or
+    /// <see cref="UnauthorizedAccessException"/> of a file that can't be deleted, whose record and the ones after it stay.
+    /// </summary>
+    public void Delete(IEnumerable<BackedUpSave> saves)
+    {
+        ArgumentNullException.ThrowIfNull(saves);
+        var chosen = saves.ToList();
+        lock (_gate)
+        {
+            AfterMove();
+            var root = Root();
+            var records = Known().Where(record => chosen.Any(save => save.Folder == record.Folder && SameCard(save.Source, record.Source))).ToList();
+            var held = JobFiles();
+            if (records.FirstOrDefault(record => held.Contains(record.File)) is { } kept)
+            {
+                var made = TimeZoneInfo.ConvertTime(kept.Made, clock.LocalTimeZone);
+                throw new SaveBackupException(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"The backup of {kept.Title} made {made:d MMM yyyy}, {made:HH:mm} is the copy from before a change that didn't finish. Loadout needs it to put the card back."));
+            }
+
+            foreach (var record in records)
+            {
+                File.Delete(record.File);
+                store.RemoveBackup(record.File);
+                DeleteIfEmpty(Path.GetDirectoryName(record.File), root);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Deletes a whole card's backup from this PC for good. An open card job's own backup closes the job too, as it was the
+    /// copy from before that change. A record listed before a move that this delete waited out is looked up again where the
+    /// move took its file (C17-10), so it never deletes nothing. Throws the <see cref="IOException"/> or
+    /// <see cref="UnauthorizedAccessException"/> of a file that can't be deleted, its record kept.
+    /// </summary>
+    public void Delete(WholeCardRecord card)
+    {
+        ArgumentNullException.ThrowIfNull(card);
+        lock (_gate)
+        {
+            AfterMove();
+            var file = card.File;
+            if (!File.Exists(file) && _cardsMoved.TryGetValue(Path.GetFullPath(file), out var moved))
+            {
+                file = moved;
+            }
+
+            var job = card.JobId is { } id
+                ? jobs.All().FirstOrDefault(open => open.Id == id && jobs.HasOwnBackup(open) && SamePath(open.BackupFile!, file))
+                : null;
+            File.Delete(file);
+            if (job is not null)
+            {
+                jobs.Close(job);
+            }
+            else
+            {
+                store.RemoveWholeCard(file);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Why the backups can't move to <paramref name="newFolder"/>, before anything moves: it is the saves folder, lies in it or
+    /// holds it (the reason <see cref="MoveAsync"/> would throw); null when they can, or the saves folder isn't a full path.
+    /// </summary>
+    public string? CantMoveTo(string newFolder)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(newFolder);
+        lock (_gate)
+        {
+            return Root() is { } from ? Entangled(from, Path.TrimEndingDirectorySeparator(Path.GetFullPath(newFolder))) : null;
+        }
+    }
+
+    /// <summary>
+    /// Moves every backup to <paramref name="newFolder"/>, a full path, files without a record recorded first: each is written
+    /// there under the same folder and name (" (2)" when one is in the way), read back, its record (and a card job that names
+    /// it) pointed at it, and only then deleted here, so the records stay right before the new folder is kept in Settings,
+    /// which the caller does next. A file already in the new folder, from a move cancelled or cut short, is left there.
+    /// Cancelling stops between files, those moved staying moved. <paramref name="progress"/> gets the share of files moved,
+    /// 0 to 100. Throws <see cref="SaveBackupException"/>, moving nothing, when the new folder is the saves folder, lies in it
+    /// or holds it, or the saves folder can't be found or read (M20's reason), so the caller keeps it in Settings; and when a
+    /// file can't be read here or written there, those moved staying moved. A file that can't be read now (another program
+    /// holds it) stays where it is with its record naming it there, also when the record named it in a folder Documents moved
+    /// from, so no listing drops it. Throws <see cref="ArgumentException"/> for a folder that isn't a full path. Once it has
+    /// listed the files, every keep (<see cref="BackUp"/>, <see cref="BackUpWholeCard"/>, <see cref="KeepJobBackup"/>) and
+    /// delete waits for it, so nothing is written to the old folder after that; once it went through, they write to the new
+    /// folder until Settings names it.
+    /// </summary>
+    public Task MoveAsync(string newFolder, IProgress<int>? progress, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(newFolder);
+        if (!Path.IsPathFullyQualified(newFolder))
+        {
+            throw new ArgumentException("The new saves folder must be a full path.", nameof(newFolder));
+        }
+
+        return Task.Run(() => Move(newFolder, progress, ct), ct);
+    }
+
+    // The save as a .psu, or why it can't be one.
+    private static byte[] PsuOf(SaveContent save)
+    {
+        if (save.Folders.Count > 0)
+        {
+            throw new SaveBackupException("The save holds a folder, which a .psu file can't keep.");
+        }
+
+        try
+        {
+            return Psu.Write(save);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new SaveBackupException(ex.Message, ex);
+        }
+    }
+
+    // True for a .psu that holds a save of this folder with these files.
+    private static bool Holds(byte[] psu, string folder, string hash)
+    {
+        try
+        {
+            var save = Psu.Read(psu);
+            return save.Folder == folder && save.ContentHash == hash;
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+    }
+
+    // A backup or a record that fails over the database fails as the backup does.
+    private static T Recorded<T>(Func<T> backUp)
+    {
+        try
+        {
+            return backUp();
+        }
+        catch (SqliteException ex)
+        {
+            throw new SaveBackupException(ex.Message, ex);
+        }
+    }
+
+    private static string? IconTitle(SaveContent save) =>
+        save.Files.FirstOrDefault(file => file.Name == IconSysName) is { } icon && IconSys.Parse(icon.Data)?.Title is { } title && !string.IsNullOrWhiteSpace(title)
+            ? title
+            : null;
+
+    private static DateTime Utc(DateTime time) => time.Kind == DateTimeKind.Local ? time.ToUniversalTime() : DateTime.SpecifyKind(time, DateTimeKind.Utc);
+
+    // Backups of a save from the same card are counted together; those from cards Loadout doesn't know, together too.
+    private static bool SameCard(CardSource one, CardSource other) =>
+        one.Is(other) || (one.Kind == CardSourceKind.Unknown && other.Kind == CardSourceKind.Unknown);
+
+    private static (string Folder, CardSourceKind Kind, string Key) GroupOf(SaveBackupRecord record) =>
+        (record.Folder, record.Source.Kind, record.Source.Kind == CardSourceKind.Pcsx2 ? record.Source.Key.ToUpperInvariant() : record.Source.Key);
+
+    private static bool SamePath(string one, string other) =>
+        string.Equals(Path.GetFullPath(one), Path.GetFullPath(other), StringComparison.OrdinalIgnoreCase);
+
+    // True for a file in a folder or a folder in it, and for the folder itself.
+    private static bool IsUnder(string folder, string file)
+    {
+        var relative = Path.GetRelativePath(folder, file);
+        return !Path.IsPathRooted(relative)
+            && relative != ".."
+            && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            && !relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal);
+    }
+
+    private static bool IsThere(SaveBackupRecord record) => File.Exists(record.File) && Size(record.File) == record.FileSize;
+
+    // A file's size; none for one that isn't there.
+    private static long Size(string file)
+    {
+        try
+        {
+            var info = new FileInfo(file);
+            return info.Exists ? info.Length : 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return 0;
+        }
+    }
+
+    // Why the backups can't move from one folder to another that is it, lies in it, or holds it; null when they can.
+    private static string? Entangled(string from, string to) =>
+        SamePath(from, to) ? $"\"{to}\" is the saves folder itself."
+        : IsUnder(from, to) ? $"\"{to}\" is in the saves folder itself."
+        : IsUnder(to, from) ? $"\"{to}\" holds the saves folder itself."
+        : null;
+
+    // Why a folder can't be read, or null.
+    private static string? Unreadable(string folder)
+    {
+        try
+        {
+            using var entries = Directory.EnumerateFileSystemEntries(folder).GetEnumerator();
+            entries.MoveNext();
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return ex.Message;
+        }
+    }
+
+    // True for a card image Loadout opens, its check passed or not.
+    private static bool IsCard(byte[] image)
+    {
+        try
+        {
+            McImage.Open(image);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    // The folders in a card's root; none for a file that isn't a card.
+    private static int SavesOn(byte[] image)
+    {
+        try
+        {
+            return McImage.Open(image).List(string.Empty).Count(entry => entry.IsFolder);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException)
+        {
+            return 0;
+        }
+    }
+
+    private static int SavesIn(string file)
+    {
+        try
+        {
+            return new FileInfo(file).Length <= MostCardBytes ? SavesOn(File.ReadAllBytes(file)) : 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+    }
+
+    // Where a file in one saves folder goes in another: the same place under it, or for one elsewhere, its folder's name and its own.
+    private static string Relative(string root, string file) =>
+        IsUnder(root, file)
+            ? Path.GetRelativePath(root, file)
+            : Path.Combine(Path.GetFileName(Path.GetDirectoryName(file)) ?? string.Empty, Path.GetFileName(file));
+
+    // Deletes a folder in the saves folder that nothing is left in; never the saves folder itself, nor any while it isn't known.
+    private static void DeleteIfEmpty(string? directory, string? root)
+    {
+        try
+        {
+            if (directory is not null && root is not null && !SamePath(directory, root) && Directory.Exists(directory)
+                && !Directory.EnumerateFileSystemEntries(directory).Any())
+            {
+                Directory.Delete(directory);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Left as it is.
+        }
+    }
+
+    // A record's file: where it was, else in the same folder of the saves folder now (the whole folder moved, as with
+    // Documents); null when it is in neither.
+    private static string? Locate(string file, string root) => File.Exists(file) ? file : Moved(file, root);
+
+    // Where a file that is gone from its place is now when the whole saves folder moved: in a folder of the same name in it.
+    private static string? Moved(string file, string root)
+    {
+        var parent = Path.GetFileName(Path.GetDirectoryName(file));
+        var moved = string.IsNullOrEmpty(parent) ? null : Path.Combine(root, parent, Path.GetFileName(file));
+        return moved is not null && File.Exists(moved) ? moved : null;
+    }
+
+    // Points each record whose file is gone at its file's place in the saves folder now (Moved), when that file is the
+    // record's own (holds is true) and no record from a known card has it already; one from a card Loadout doesn't know there
+    // gives way. When that file can't be told now (holds is null: it can't be read), the record is left as it is. While the
+    // saves folder is there, any other record whose file is gone is dropped; while it isn't (a drive taken out, or no full
+    // path), every record stays. Gives the records as they are then.
+    private static IReadOnlyList<T> Follow<T>(
+        string? root,
+        IReadOnlyList<T> records,
+        Func<T, string> fileOf,
+        Func<T, bool> fromKnownCard,
+        Func<T, string, bool?> holds,
+        Action<string, string> move,
+        Action<string> remove,
+        Func<IReadOnlyList<T>> again)
+    {
+        var present = root is not null && Directory.Exists(root);
+        var held = records.Where(fromKnownCard).Select(fileOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var changed = false;
+        foreach (var record in records.Where(record => !File.Exists(fileOf(record))))
+        {
+            var moved = present ? Moved(fileOf(record), root!) : null;
+            var own = moved is null || held.Contains(moved) ? false : holds(record, moved);
+            if (own == true)
+            {
+                move(fileOf(record), moved!);
+                held.Add(moved!);
+                changed = true;
+            }
+            else if (own is null)
+            {
+                // Can't be told now: tried again at the next listing.
+            }
+            else if (present)
+            {
+                remove(fileOf(record));
+                changed = true;
+            }
+        }
+
+        return changed ? again() : records;
+    }
+
+    // Whether a file holds the save a record names: false for one that reads and holds another save, null for one that can't
+    // be read now (held by another program, a cloud file not on this PC) or isn't a save Loadout reads.
+    private static bool? HoldsRecord(SaveBackupRecord record, string file)
+    {
+        try
+        {
+            var save = Psu.Read(File.ReadAllBytes(file));
+            return save.Folder == record.Folder && save.ContentHash == record.ContentHash;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    // Whether a whole card's file is the one a record names, by its size; null for one whose size can't be read now.
+    private static bool? SameSize(long? recorded, string file)
+    {
+        if (recorded is not { } size)
+        {
+            return false;
+        }
+
+        try
+        {
+            return new FileInfo(file).Length == size;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    // The save a backup's file holds, when it holds the one its record names.
+    private static SaveContent? Reads(SaveBackupRecord record)
+    {
+        try
+        {
+            var save = Psu.Read(File.ReadAllBytes(record.File));
+            return save.Folder == record.Folder && save.ContentHash == record.ContentHash ? save : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    // The saves folder as a full path, or the folder the last move took the backups to while Settings still names the one it
+    // left; null when it isn't one, which is no folder at all. The move is forgotten once Settings names any other folder
+    // (C15-7), as it then names where the backups went, or the user chose another folder since; Settings looks at the
+    // backups before it names one, so a folder chosen again later is never taken for the one the move left.
+    private string? Root()
+    {
+        var root = Configured();
+        if (_moved is { } moved)
+        {
+            if (root is not null && SamePath(root, moved.From))
+            {
+                return moved.To;
+            }
+
+            _moved = null;
+        }
+
+        return root;
+    }
+
+    // Before a keep or a delete, holding the gate: waits, the gate let go meanwhile, while a move runs, so nothing is written
+    // to the folder it leaves once it listed it, and then writes where the backups went.
+    private void AfterMove()
+    {
+        while (_moving)
+        {
+            Monitor.Wait(_gate);
+        }
+    }
+
+    // The saves folder Settings names, as a full path; null when it isn't one.
+    private string? Configured()
+    {
+        var root = folder();
+        if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root))
+        {
+            return null;
+        }
+
+        try
+        {
+            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
+
+    private string RootToWrite() => Root() ?? throw new SaveBackupException(NotAPath());
+
+    private string NotAPath() => $"\"{folder()}\" isn't a full path to a folder.";
+
+    // When the game saved, or the backup was made, in this PC's time, as a file's name has it.
+    private string Stamp(DateTime utc) => TimeZoneInfo.ConvertTimeFromUtc(utc, clock.LocalTimeZone).ToString(NameTimeFormat, CultureInfo.InvariantCulture);
+
+    // The files open card jobs name, which Trim and Delete leave.
+    private HashSet<string> JobFiles() =>
+        jobs.All().Select(job => job.BackupFile).OfType<string>().Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private BackupOutcome BackUpSave(SaveContent save, CardSource source, string? iconTitle)
+    {
+        var bytes = PsuOf(save);
+        var hash = save.ContentHash;
+        var earlier = Known().Where(record => record.Folder == save.Folder && SameCard(record.Source, source)).ToList();
+        if (earlier.FirstOrDefault() is { } newest && newest.ContentHash == hash && Reads(newest) is not null)
+        {
+            return new BackupOutcome(true, newest.File);
+        }
+
+        var title = string.IsNullOrWhiteSpace(iconTitle) ? IconTitle(save) : iconTitle;
+        var disc = SaveNames.DiscIdOf(save.Folder);
+        var name = BackupFiles.PcName(BayWire.NameText(save.Folder), "Save");
+        var game = disc is { } id ? titleOf(id) : null;
+        var file = BackupFiles.WriteNew(
+            Path.Combine(RootToWrite(), BackupFiles.PcName(string.IsNullOrWhiteSpace(game) ? title ?? string.Empty : game, name)),
+            name + " · " + Stamp(Utc(save.Modified)),
+            PsuExtension,
+            bytes,
+            AfterWrite,
+            back => Holds(back, save.Folder, hash));
+
+        // A record whose file was gone (the folder deleted) and that named this path gives way to this one. A save known to be
+        // incomplete is never the first backup, and the first is the first of those that aren't (call 2).
+        earlier = [.. earlier.Where(record => !SamePath(record.File, file) && File.Exists(record.File))];
+        var incomplete = IsIncomplete(save);
+        var record = new SaveBackupRecord(
+            file,
+            save.Folder,
+            string.IsNullOrWhiteSpace(title) ? SaveNames.Title(null, save.Folder, titleOf) : title,
+            disc,
+            hash,
+            Utc(save.Modified),
+            clock.GetUtcNow(),
+            source,
+            save.Bytes,
+            CardRoom.SaveKb(save),
+            bytes.LongLength,
+            IsFirst: !incomplete && earlier.TrueForAll(each => each.Incomplete),
+            Usable: true)
+        {
+            Incomplete = incomplete,
+        };
+        Record(file, () => store.AddBackup(record));
+        Trim(source, [record, .. earlier]);
+        return new BackupOutcome(false, file);
+    }
+
+    private WholeCardRecord KeepWholeCard(byte[] image, CardSource source, int saves, WholeCardReason reason, long? jobId)
+    {
+        var isCard = IsCard(image);
+        var bytes = isCard ? McImage.WithEcc(image) : image;
+        var made = clock.GetUtcNow();
+        var file = BackupFiles.WriteNew(
+            Path.Combine(RootToWrite(), WholeCardsFolder),
+            BackupFiles.PcName(source.FileStem, "Memory card") + " · " + Stamp(made.UtcDateTime),
+            isCard ? CardExtension : RawExtension,
+            bytes,
+            AfterWrite,
+            null);
+        var card = new WholeCardRecord(file, source.Name, made, isCard ? saves : 0, reason, source, jobId);
+        Record(file, () => store.AddWholeCard(card, bytes.LongLength));
+        return card;
+    }
+
+    // Records a backup's new file, in place of a record that named it; a file that can't be recorded is deleted.
+    private void Record(string file, Action record)
+    {
+        BeforeRecord?.Invoke(file);
+        try
+        {
+            record();
+        }
+        catch (SqliteException ex)
+        {
+            BackupFiles.TryDelete(file);
+            throw new SaveBackupException(ex.Message, ex);
+        }
+    }
+
+    // Deletes the backups of a save from a card beyond its newest 5 there and its first; none from a card Loadout doesn't
+    // know, and none a card job names. A backup of a save known to be incomplete is never counted among the 5, so it never
+    // pushes out a whole one, and isn't trimmed by them (call 2). A file that can't be deleted now keeps its record; trimming
+    // that fails over the database is left for the next backup.
+    private void Trim(CardSource source, IReadOnlyList<SaveBackupRecord> newestFirst)
+    {
+        if (source.Kind == CardSourceKind.Unknown)
+        {
+            return;
+        }
+
+        try
+        {
+            var held = JobFiles();
+            foreach (var record in newestFirst.Where(record => !record.Incomplete && File.Exists(record.File)).Skip(NewestKept).Where(record => !record.IsFirst && !held.Contains(record.File)))
+            {
+                if (BackupFiles.TryDelete(record.File))
+                {
+                    store.RemoveBackup(record.File);
+                }
+            }
+        }
+        catch (SqliteException)
+        {
+            // Trimmed at the next backup.
+        }
+    }
+
+    // The saves' backups recorded, newest first, each pointed at its file (Follow); a file a record would follow but that
+    // can't be read now goes in unread, with the file that record names.
+    private List<SaveBackupRecord> Known(Dictionary<string, string>? unread = null) =>
+    [
+        .. Follow(
+            Root(),
+            store.Backups(),
+            record => record.File,
+            record => record.Source.Kind != CardSourceKind.Unknown,
+            (record, moved) =>
+            {
+                var own = HoldsRecord(record, moved);
+                if (own is null && unread is not null)
+                {
+                    unread[moved] = record.File;
+                }
+
+                return own;
+            },
+            store.MoveBackup,
+            store.RemoveBackup,
+            store.Backups),
+    ];
+
+    // Known, and the .psu files without a record in the saves folder and the folders in it, recorded now, never in place of a
+    // record another call made meanwhile, nor one a record left as it is would follow (unread, given to the caller when it
+    // asks); what a crash left half written there is deleted.
+    private List<SaveBackupRecord> AllBackups(Dictionary<string, string>? unread = null)
+    {
+        unread ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var known = Known(unread);
+        if (Root() is not { } root || !Directory.Exists(root))
+        {
+            return known;
+        }
+
+        BackupFiles.Sweep(root);
+        BeforeScan?.Invoke();
+        var files = known.Select(record => record.File).Concat(unread.Keys).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var options = new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 1, IgnoreInaccessible = true, MatchCasing = MatchCasing.CaseInsensitive };
+        foreach (var file in Directory.EnumerateFiles(root, "*" + PsuExtension, options).Where(file => !files.Contains(file)).ToList())
+        {
+            if (Stray(file, known) is { } record && store.AddStrayBackup(record))
+            {
+                known.Add(record);
+            }
+        }
+
+        return known;
+    }
+
+    // A .psu without a record, from a card Loadout doesn't know; null for one that isn't a save Loadout reads.
+    private SaveBackupRecord? Stray(string file, IReadOnlyList<SaveBackupRecord> known)
+    {
+        try
+        {
+            var info = new FileInfo(file);
+            if (info.Length > MostPsuBytes)
+            {
+                return null;
+            }
+
+            var bytes = File.ReadAllBytes(file);
+            var save = Psu.Read(bytes);
+            var icon = save.Files.FirstOrDefault(item => item.Name == IconSysName) is { } sys ? IconSys.Parse(sys.Data) : null;
+            return new SaveBackupRecord(
+                file,
+                save.Folder,
+                SaveNames.Title(icon, save.Folder, titleOf),
+                SaveNames.DiscIdOf(save.Folder),
+                save.ContentHash,
+                Utc(save.Modified),
+                new DateTimeOffset(info.LastWriteTimeUtc),
+                CardSource.Unknown,
+                save.Bytes,
+                CardRoom.SaveKb(save),
+                bytes.LongLength,
+                IsFirst: !known.Any(record => record.Folder == save.Folder && record.Source.Kind == CardSourceKind.Unknown),
+                Usable: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    // The whole cards recorded (as Known does for saves: a whole card follows a file of its name, extension and size, and one
+    // whose size can't be read now goes in unread with the file its record names), and the .ps2 and .bin files in Whole
+    // cards without one, recorded now.
+    private List<WholeCardRecord> AllWholeCards(Dictionary<string, string>? unread = null)
+    {
+        var root = Root();
+        unread ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        List<WholeCardRecord> cards =
+        [
+            .. Follow(
+                root,
+                store.WholeCards(),
+                card => card.File,
+                card => card.Source.Kind != CardSourceKind.Unknown,
+                (card, moved) =>
+                {
+                    var own = string.Equals(Path.GetExtension(card.File), Path.GetExtension(moved), StringComparison.OrdinalIgnoreCase)
+                        ? SameSize(store.WholeCardSize(card.File), moved)
+                        : false;
+                    if (own is null)
+                    {
+                        unread[moved] = card.File;
+                    }
+
+                    return own;
+                },
+                store.MoveWholeCard,
+                store.RemoveWholeCard,
+                store.WholeCards),
+        ];
+        var wholeCards = root is null ? null : Path.Combine(root, WholeCardsFolder);
+        if (wholeCards is null || !Directory.Exists(wholeCards))
+        {
+            return cards;
+        }
+
+        BackupFiles.Sweep(root!);
+        BeforeScan?.Invoke();
+        var files = cards.Select(card => card.File).Concat(unread.Keys).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var options = new EnumerationOptions { IgnoreInaccessible = true };
+        foreach (var file in Directory.EnumerateFiles(wholeCards, "*", options).ToList())
+        {
+            var extension = Path.GetExtension(file);
+            if (files.Contains(file)
+                || !(extension.Equals(CardExtension, StringComparison.OrdinalIgnoreCase) || extension.Equals(RawExtension, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            var stray = new WholeCardRecord(
+                file, Path.GetFileNameWithoutExtension(file), new DateTimeOffset(File.GetLastWriteTimeUtc(file)), SavesIn(file), WholeCardReason.Asked, CardSource.Unknown, null);
+            if (store.AddStrayWholeCard(stray, Size(file)))
+            {
+                cards.Add(stray);
+            }
+        }
+
+        return cards;
+    }
+
+    // The own backups of the card jobs still open, as whole cards from before a change that didn't finish.
+    private List<WholeCardRecord> JobBackups() =>
+        jobs.All()
+            .Where(job => jobs.HasOwnBackup(job) && File.Exists(job.BackupFile))
+            .Select(job => new WholeCardRecord(job.BackupFile!, job.Source.Name, job.Started, SavesIn(job.BackupFile!), WholeCardReason.CutChange, job.Source, job.Id))
+            .ToList();
+
+    private void Move(string newFolder, IProgress<int>? progress, CancellationToken ct)
+    {
+        string from;
+        string to;
+        List<(string Record, string File, bool Card)> files;
+        lock (_gate)
+        {
+            from = Root() ?? throw new SaveBackupException(NotAPath());
+            to = Path.TrimEndingDirectorySeparator(Path.GetFullPath(newFolder));
+            if (Entangled(from, to) is { } entangled)
+            {
+                throw new SaveBackupException(entangled);
+            }
+
+            if (Unreadable(from) is { } problem)
+            {
+                throw new SaveBackupException(problem);
+            }
+
+            // A file a record would follow but that couldn't be read just now goes too, under that record (MoveOne).
+            var unreadSaves = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var unreadCards = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            files =
+            [
+                .. AllBackups(unreadSaves).Select(record => (Record: record.File, record.File, Card: false))
+                    .Concat(unreadSaves.Select(pair => (Record: pair.Value, File: pair.Key, Card: false)))
+                    .Concat(AllWholeCards(unreadCards).Select(card => (Record: card.File, card.File, Card: true)))
+                    .Concat(unreadCards.Select(pair => (Record: pair.Value, File: pair.Key, Card: true)))
+                    .Where(item => File.Exists(item.File) && !IsUnder(to, item.File)),
+            ];
+
+            // From here every keep waits for the move.
+            _moving = true;
+            _cardsMoved.Clear();
+        }
+
+        var through = false;
+        try
+        {
+            for (var i = 0; i < files.Count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                lock (_gate)
+                {
+                    MoveOne(from, to, files[i].Record, files[i].File, files[i].Card);
+                }
+
+                progress?.Report((int)((i + 1) * 100L / files.Count));
+            }
+
+            if (files.Count == 0)
+            {
+                progress?.Report(100);
+            }
+
+            through = true;
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                // Through: the keeps that waited write to the new folder, until Settings names it. Else to the old one, as
+                // Settings keeps it.
+                if (through && Configured() is { } named)
+                {
+                    _moved = (named, to);
+                }
+
+                _moving = false;
+                Monitor.PulseAll(_gate);
+            }
+        }
+    }
+
+    // Writes one file at its place in the new folder (or beside it when that is taken), reads it back, points its record
+    // there, then deletes it here. A file that can't be read now stops the move, left where it is with its record naming it
+    // there, so a listing of this folder or the new one keeps it.
+    private void MoveOne(string from, string to, string record, string file, bool card)
+    {
+        if (!File.Exists(file) || (!SamePath(record, file) && !Settle(record, file, card)))
+        {
+            return;
+        }
+
+        byte[] bytes;
+        try
+        {
+            bytes = File.ReadAllBytes(file);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new SaveBackupException(ex.Message, ex);
+        }
+
+        var target = Path.Combine(to, Relative(from, file));
+        var moved = BackupFiles.WriteNew(Path.GetDirectoryName(target)!, Path.GetFileNameWithoutExtension(target), Path.GetExtension(target), bytes, AfterWrite, null);
+        Record(moved, () =>
+        {
+            if (card)
+            {
+                store.MoveWholeCard(file, moved);
+            }
+            else
+            {
+                store.MoveBackup(file, moved);
+            }
+        });
+        if (card)
+        {
+            _cardsMoved[Path.GetFullPath(file)] = moved;
+            _cardsMoved[Path.GetFullPath(record)] = moved;
+        }
+
+        BackupFiles.TryDelete(file);
+        DeleteIfEmpty(Path.GetDirectoryName(file), from);
+    }
+
+    // A file a listing couldn't tell was its record's, listed again before it moves: the record follows it now, or it is
+    // another's or one without a record, recorded now; while it still can't be read, the record is pointed at it where it
+    // is, as the saves folder is about to change. False when there is nothing left to move under that record.
+    private bool Settle(string record, string file, bool card)
+    {
+        var unread = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var files = (card ? AllWholeCards(unread).Select(item => item.File) : AllBackups(unread).Select(item => item.File))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (files.Contains(file))
+        {
+            return true;
+        }
+
+        if (!unread.TryGetValue(file, out var still) || !string.Equals(still, record, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (card)
+        {
+            store.MoveWholeCard(record, file);
+        }
+        else
+        {
+            store.MoveBackup(record, file);
+        }
+
+        return true;
+    }
+}

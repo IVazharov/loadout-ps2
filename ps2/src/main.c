@@ -48,7 +48,7 @@ IRX(usbd);
 IRX(usbmass_bd);
 IRX(ps2dev9);
 IRX(netman);
-IRX(smap);
+IRX(loadout_smap);
 IRX(ps2atad);
 IRX(loadout_hdd);
 IRX(ps2fs);
@@ -111,7 +111,7 @@ static int load_modules(void)
     // The controllers, on the same SIO2MAN. Without them Loadout Bay still serves the PC.
     pad_init();
 
-    if (LOAD_IRX(ps2dev9) < 0 || LOAD_IRX(netman) < 0 || LOAD_IRX(smap) < 0)
+    if (LOAD_IRX(ps2dev9) < 0 || LOAD_IRX(netman) < 0 || LOAD_IRX(loadout_smap) < 0)
     {
         fail(STATUS_FAILED_NETWORK);
         return -1;

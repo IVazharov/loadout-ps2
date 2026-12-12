@@ -34,6 +34,31 @@ public sealed class ArtworkDownloader
         return ready;
     }
 
+    /// <summary>
+    /// A disc's cover for the Memory cards tab's save list: the cached cover, or its icon art when that alone is cached
+    /// (<see cref="ArtworkCache.CoverOrIconPath"/>); else the cover alone downloaded and cached. Null when none is online or
+    /// the download fails.
+    /// </summary>
+    public async Task<string?> CoverAsync(DiscId discId, CancellationToken cancellationToken = default)
+    {
+        if (_cache.CoverOrIconPath(discId.Canonical) is { } cached)
+        {
+            return cached;
+        }
+
+        ArtworkDownload? download;
+        try
+        {
+            download = await _provider.DownloadAsync(discId, OplArtKind.Cover, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsDownloadFailure(ex, cancellationToken))
+        {
+            return null;
+        }
+
+        return download is null ? null : _cache.Store(discId, OplArtKind.Cover, download.Content).Artwork?.FullPath;
+    }
+
     public async Task<IReadOnlyList<CachedArtwork>> CollectAsync(DiscId discId, CancellationToken cancellationToken = default)
     {
         var ready = new List<CachedArtwork>();

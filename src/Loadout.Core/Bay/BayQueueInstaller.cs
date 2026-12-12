@@ -95,7 +95,9 @@ public sealed record BayQueueRun(IReadOnlyList<BayQueueResult> Results, BayLibra
 /// removed from the PS2 by Loadout Bay. Cancelling leaves the rest of the queue unrun. With <c>checkCopies</c>, Loadout Bay
 /// reads each game back and compares it before the game counts as installed. With <c>memoryCards</c>,
 /// each game installed gets the memory card its plan names (<see cref="BayMemoryCards"/>); a card that
-/// cannot be made is reported in the game's result and does not undo the install. With <c>artwork</c>,
+/// cannot be made is reported in the game's result and does not undo the install. With <c>backUpReplaced</c>, a card the
+/// user chose to replace is backed up on this PC first (<see cref="BayMemoryCards.BackUpReplaced"/>); one whose backup fails
+/// is left as it was, which the game's result says, and the queue goes on. With <c>artwork</c>,
 /// each game installed gets its files from that cache, unless OPL's ART folder already has them; missing
 /// or refused artwork is reported in the same way. It is downloaded before this runs, as a connection
 /// left idle while it downloads would be closed. With <c>open</c>, a game's sectors come from it instead of its
@@ -134,6 +136,7 @@ public static class BayQueueInstaller
         IProgress<BayQueueResult>? finished = null,
         Func<QueuePreviewItem, Stream>? open = null,
         BayCheckSkip? checkSkip = null,
+        Func<string, byte[], CancellationToken, Task>? backUpReplaced = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(items);
@@ -238,12 +241,19 @@ public static class BayQueueInstaller
                     try
                     {
                         message += " " + await BayMemoryCards.GiveCardAsync(
-                            bay, plan, memoryCards.SizeMegabytes, memoryCards.ReplaceExisting, cardsMade, DateTimeOffset.Now, CancellationToken.None).ConfigureAwait(false);
+                            bay, plan, memoryCards.SizeMegabytes, memoryCards.ReplaceExisting, cardsMade, DateTimeOffset.Now, backUpReplaced, CancellationToken.None).ConfigureAwait(false);
                     }
                     catch (LoadoutBayException ex)
                     {
                         message += " Its memory card could not be made: " + ex.Message;
                         connected = ex.Status != 0;
+                    }
+                    catch (MemoryCardBackupException ex)
+                    {
+                        // The card stays as it was, with its saves; the queue goes on. Settings' "Saves backups" row is where
+                        // the folder is chosen (the spec's M18).
+                        message += " It keeps its old memory card, as Loadout couldn't back that card up to this PC first ("
+                            + ex.Message.TrimEnd('.') + "). Check the saves backups folder in Settings.";
                     }
                 }
 

@@ -428,15 +428,15 @@ public sealed class OplTextsTests
             OplTexts.ChangedOnPs2);
 
         // O15: the room a save needs, in whole KB.
-        Assert.Equal(("There isn't room on memory card 1", "OPL's settings need 2 KB more on memory card 1. " + FreeCard + " Nothing changed."), OplTexts.NoRoom(OplPlace.Card1, 2048));
-        Assert.Equal(("There isn't room on the USB stick", "OPL's settings need 1 KB more on the USB stick. Free some room there, then choose Save again. Nothing changed."), OplTexts.NoRoom(OplPlace.Stick, 10));
-        Assert.Equal("OPL's settings need 1 KB more on memory card 1. " + FreeCard + " Nothing changed.", NoRoomDetail(card));
+        Assert.Equal(("There isn't room on memory card 1", "OPL's settings need 2 KB on memory card 1. " + FreeCard + " Nothing changed."), OplTexts.NoRoom(OplPlace.Card1, 2048));
+        Assert.Equal(("There isn't room on the USB stick", "OPL's settings need 1 KB on the USB stick. Free some room there, then choose Save again. Nothing changed."), OplTexts.NoRoom(OplPlace.Stick, 10));
+        Assert.Equal("OPL's settings need 1 KB on memory card 1. " + FreeCard + " Nothing changed.", NoRoomDetail(card));
         var folder = Changed(Snapshot(SlimInfo) with { Card1 = true, Apps = [Beta()] }, now => now with { Eth = OplStartMode.Manual });
         Assert.True(folder.Choice.NewFolder);
         Assert.Equal(28 * 1024, OplFiles.NewFolderBytes);
-        Assert.Equal("OPL's settings need 28 KB more on memory card 1. " + FreeCard + " Nothing changed.", NoRoomDetail(folder));
+        Assert.Equal("OPL's settings need 28 KB on memory card 1. " + FreeCard + " Nothing changed.", NoRoomDetail(folder));
         var withNetwork = folder.WithNet(folder.NowNet with { Port = 139 });
-        Assert.Equal("OPL's settings need 29 KB more on memory card 1. " + FreeCard + " Nothing changed.", NoRoomDetail(withNetwork));
+        Assert.Equal("OPL's settings need 29 KB on memory card 1. " + FreeCard + " Nothing changed.", NoRoomDetail(withNetwork));
 
         // O16 never doubles the period.
         Assert.Equal(
@@ -479,6 +479,14 @@ public sealed class OplTextsTests
         Assert.Equal(SetupTexts.CopyFailed("The disk is full."), OplTexts.NotSaved(Stopped(SaveOutcome.CopyFailed, "The disk is full."), card));
         Assert.Equal(("OPL's settings weren't saved", "Loadout Bay stopped answering."), OplTexts.NotSaved(Stopped(SaveOutcome.Failed, " Loadout Bay stopped answering. "), card));
 
+        // Cancel while it waited for Loadout Bay: nothing was sent, and the changes stay; a restore's, as its own.
+        Assert.Equal(
+            ("OPL's settings weren't saved", "Cancelled while waiting for Loadout Bay. Nothing changed, and your changes are kept."),
+            OplTexts.NotSaved(SetupSaver.WaitStopped, card));
+        Assert.Equal(
+            ("OPL's settings weren't restored", "Cancelled while waiting for Loadout Bay. Nothing changed."),
+            OplTexts.NotRestored(SetupSaver.WaitStopped, new Dictionary<string, byte[]?>()));
+
         // The save's own refusal on the PS2 as it is now is not the guard's: it says so as itself.
         Assert.Equal(
             ("OPL's settings weren't saved", "Loadout Bay could no longer be started after this. Nothing changed."),
@@ -487,7 +495,7 @@ public sealed class OplTextsTests
         // O15's number is the room the save needs there: 28 KB with a new OPL folder and its icon.
         var folder = Changed(Snapshot(SlimInfo) with { Card1 = true, Apps = [Beta()] }, now => now with { Eth = OplStartMode.Manual });
         Assert.Equal(
-            ("There isn't room on memory card 1", "OPL's settings need 28 KB more on memory card 1. " + FreeCard + " Nothing changed."),
+            ("There isn't room on memory card 1", "OPL's settings need 28 KB on memory card 1. " + FreeCard + " Nothing changed."),
             OplTexts.NotSaved(Stopped(SaveOutcome.NoRoom), folder));
 
         Assert.Throws<ArgumentException>(() => OplTexts.NotSaved(new SaveResult(SaveOutcome.Saved, string.Empty, null), card));
@@ -509,10 +517,10 @@ public sealed class OplTextsTests
         // Both on memory card 1, the second without room: the room it needs leaves out the file saved.
         var two = Changed(Plain(FileOf(Card1Settings, "eth_mode=1\r\n"), FileOf(Card1Network, "smb_port=445\r\n")), now => now with { Apps = OplStartMode.Auto });
         two = two.WithNet(two.NowNet with { Port = 139 });
-        Assert.Equal("OPL's settings need 2 KB more on memory card 1. " + FreeCard + " Nothing changed.", NoRoomDetail(two));
+        Assert.Equal("OPL's settings need 2 KB on memory card 1. " + FreeCard + " Nothing changed.", NoRoomDetail(two));
         var full = new SaveResult(SaveOutcome.NoRoom, string.Empty, null) { Path = Card1Network, Written = [Card1Settings] };
         Assert.Equal(
-            ("There isn't room on memory card 1", "OPL's settings need 1 KB more on memory card 1. " + FreeCard + " Only conf_opl.cfg on memory card 1 is saved."),
+            ("There isn't room on memory card 1", "OPL's settings need 1 KB on memory card 1. " + FreeCard + " Only conf_opl.cfg on memory card 1 is saved."),
             OplTexts.NotSaved(full, two));
         var refused = new SaveResult(SaveOutcome.Refused, "Loadout Bay never changes it.", null) { Path = Card1Network, Written = [Card1Settings] };
         Assert.Equal("Loadout Bay never changes it. Only conf_opl.cfg on memory card 1 is saved.", OplTexts.NotSaved(refused, two).Detail);
@@ -533,7 +541,7 @@ public sealed class OplTextsTests
         Assert.Equal(Note, OplTexts.Dropped(card, after));
         Assert.Equal(("Memory card 1 isn't in the PS2", "Nothing changed. " + Note), OplTexts.NotSaved(Stopped(SaveOutcome.PlaceGone), card, after));
         Assert.Equal(("OPL's settings changed on the PS2", "Loadout read them again. " + Note), OplTexts.NotSaved(Stopped(SaveOutcome.ChangedOnPs2), card, after));
-        Assert.Equal(("There isn't room on memory card 1", "OPL's settings need 1 KB more on memory card 1. " + FreeCard + " Nothing changed. " + Note), OplTexts.NotSaved(Stopped(SaveOutcome.NoRoom), card, after));
+        Assert.Equal(("There isn't room on memory card 1", "OPL's settings need 1 KB on memory card 1. " + FreeCard + " Nothing changed. " + Note), OplTexts.NotSaved(Stopped(SaveOutcome.NoRoom), card, after));
         Assert.Equal(("OPL's settings weren't saved", "Loadout Bay stopped answering. " + Note), OplTexts.NotSaved(Stopped(SaveOutcome.Failed, "Loadout Bay stopped answering."), card, after));
         Assert.Equal(
             ("Loadout Bay can't reach the PS2's hard disk", "Only conf_opl.cfg on memory card 1 is saved. " + Note),
@@ -566,34 +574,55 @@ public sealed class OplTextsTests
         SaveResult Stopped(SaveOutcome outcome, params string[] prepared) => new(outcome, string.Empty, null) { Path = Card1Settings, Prepared = prepared };
         var card = Changed(Listed("conf_opl.cfg"), now => now with { Apps = OplStartMode.Auto });
 
-        // icon.sys 1 KB, opl.icn 22 KB, conf_opl.cfg 1 KB.
-        Assert.Equal(("There isn't room on memory card 1", "OPL's settings need 24 KB more on memory card 1. " + FreeCard + " Nothing changed."), OplTexts.NotSaved(Stopped(SaveOutcome.NoRoom), card));
+        // icon.sys 1 KB, opl.icn 22 KB, conf_opl.cfg 1 KB, and 1 KB for the two entries the icon adds to the folder (two to
+        // a cluster).
+        Assert.Equal(("There isn't room on memory card 1", "OPL's settings need 25 KB on memory card 1. " + FreeCard + " Nothing changed."), OplTexts.NotSaved(Stopped(SaveOutcome.NoRoom), card));
 
-        // opl.icn written, then no room for icon.sys: the rest is needed, and something changed.
+        // opl.icn written, then no room for icon.sys (the card filled after the check before the save): the rest is needed
+        // (icon.sys, its entry and the file), and only part of the icon is there.
         Assert.Equal(
-            ("There isn't room on memory card 1", "OPL's settings need 2 KB more on memory card 1. " + FreeCard + " Only OPL's icon is added on memory card 1."),
+            ("There isn't room on memory card 1", "OPL's settings need 3 KB on memory card 1. " + FreeCard + " Only part of OPL's icon is added on memory card 1."),
             OplTexts.NotSaved(Stopped(SaveOutcome.NoRoom, "mc0:/OPL/opl.icn"), card));
+
+        // The check before the save refused it: the room it counted, Loadout Bay's commits included, and nothing changed.
+        Assert.Equal(
+            ("There isn't room on memory card 1", "OPL's settings need 45 KB on memory card 1. " + FreeCard + " Nothing changed."),
+            OplTexts.NotSaved(Stopped(SaveOutcome.NoRoom) with { RoomNeeded = 45 * 1024 }, card));
+
+        // A folder that held icon.sys already gets opl.icn, and then the file finds no room: the icon is whole now, which
+        // the words say; a restore says it the same way.
+        var withIconSys = Changed(Listed("conf_opl.cfg", "icon.sys"), now => now with { Apps = OplStartMode.Auto });
+        Assert.Equal(
+            ("There isn't room on memory card 1", "OPL's settings need 1 KB on memory card 1. " + FreeCard + " Only the rest of OPL's icon is added on memory card 1."),
+            OplTexts.NotSaved(Stopped(SaveOutcome.NoRoom, "mc0:/OPL/opl.icn"), withIconSys));
+        Assert.EndsWith(
+            " Only the rest of OPL's icon is added on memory card 1.",
+            OplTexts.NotRestored(Stopped(SaveOutcome.NoRoom, "mc0:/OPL/opl.icn"), new Dictionary<string, byte[]?> { [Card1Settings] = Latin1("app_mode=2\r\n") }, withIconSys.Snapshot).Detail,
+            StringComparison.Ordinal);
         Assert.Equal(
             ("Memory card 1 isn't in the PS2", "Only OPL's icon is added on memory card 1. Put it back and choose Save again."),
             OplTexts.NotSaved(Stopped(SaveOutcome.PlaceGone, "mc0:/OPL/icon.sys", "mc0:/OPL/opl.icn"), card));
 
-        // A folder with one icon file lacks the other only; with both, only the file counts.
-        Assert.Equal("OPL's settings need 2 KB more on memory card 1. " + FreeCard + " Nothing changed.", NoRoomDetail(Changed(Listed("conf_opl.cfg", "opl.icn"), now => now with { Apps = OplStartMode.Auto })));
-        Assert.Equal("OPL's settings need 1 KB more on memory card 1. " + FreeCard + " Nothing changed.", NoRoomDetail(Changed(Listed("conf_opl.cfg", "icon.sys", "opl.icn"), now => now with { Apps = OplStartMode.Auto })));
+        // A folder with one icon file lacks the other only (and its entry); with both, only the file counts.
+        Assert.Equal("OPL's settings need 3 KB on memory card 1. " + FreeCard + " Nothing changed.", NoRoomDetail(Changed(Listed("conf_opl.cfg", "opl.icn"), now => now with { Apps = OplStartMode.Auto })));
+        Assert.Equal("OPL's settings need 1 KB on memory card 1. " + FreeCard + " Nothing changed.", NoRoomDetail(Changed(Listed("conf_opl.cfg", "icon.sys", "opl.icn"), now => now with { Apps = OplStartMode.Auto })));
 
         // A restore onto memory card 1 with no OPL folder: the folder with OPL's icon and the file, 28 KB, as Save's.
         var noFolder = Snapshot(SlimInfo) with { Card1 = true, Apps = [Beta()] };
         var files = new Dictionary<string, byte[]?> { [Card1Settings] = Latin1("app_mode=2\r\n") };
-        Assert.Equal(("There isn't room on memory card 1", "OPL's settings need 28 KB more on memory card 1. " + FreeCardRestore + " Nothing changed."), OplTexts.NotRestored(Stopped(SaveOutcome.NoRoom), files, noFolder));
+        Assert.Equal(("There isn't room on memory card 1", "OPL's settings need 28 KB on memory card 1. " + FreeCardRestore + " Nothing changed."), OplTexts.NotRestored(Stopped(SaveOutcome.NoRoom), files, noFolder));
+
+        // Once the folder is made, its entry in the card's root and its first cluster are taken; then the icon too, and
+        // the file and the cluster its entry adds are left.
         Assert.Equal(
-            ("There isn't room on memory card 1", "OPL's settings need 24 KB more on memory card 1. " + FreeCardRestore + " Only an OPL folder is made on memory card 1."),
+            ("There isn't room on memory card 1", "OPL's settings need 26 KB on memory card 1. " + FreeCardRestore + " Only an OPL folder is made on memory card 1."),
             OplTexts.NotRestored(Stopped(SaveOutcome.NoRoom, "mc0:/OPL"), files, noFolder));
         Assert.Equal(
-            ("There isn't room on memory card 1", "OPL's settings need 1 KB more on memory card 1. " + FreeCardRestore + " Only an OPL folder with OPL's icon is made on memory card 1."),
+            ("There isn't room on memory card 1", "OPL's settings need 2 KB on memory card 1. " + FreeCardRestore + " Only an OPL folder with OPL's icon is made on memory card 1."),
             OplTexts.NotRestored(Stopped(SaveOutcome.NoRoom, "mc0:/OPL", "mc0:/OPL/icon.sys", "mc0:/OPL/opl.icn"), files, noFolder));
 
         // Without the read, the file's own room, as before.
-        Assert.Equal("OPL's settings need 1 KB more on memory card 1. " + FreeCardRestore + " Nothing changed.", OplTexts.NotRestored(Stopped(SaveOutcome.NoRoom), files).Detail);
+        Assert.Equal("OPL's settings need 1 KB on memory card 1. " + FreeCardRestore + " Nothing changed.", OplTexts.NotRestored(Stopped(SaveOutcome.NoRoom), files).Detail);
     }
 
     [Fact]
@@ -616,10 +645,10 @@ public sealed class OplTextsTests
             ("Loadout Bay can't reach the PS2's hard disk", "Nothing changed. Connect again, then choose Restore previous settings… again."),
             OplTexts.NotRestored(Stopped(SaveOutcome.PlaceGone, path: DiskSettings), new Dictionary<string, byte[]?> { [DiskSettings] = Latin1("app_mode=1\r\n") }));
         Assert.Equal(
-            ("There isn't room on memory card 1", "OPL's settings need 2 KB more on memory card 1. " + FreeCardRestore + " Nothing changed."),
+            ("There isn't room on memory card 1", "OPL's settings need 2 KB on memory card 1. " + FreeCardRestore + " Nothing changed."),
             OplTexts.NotRestored(Stopped(SaveOutcome.NoRoom), files));
         Assert.Equal(
-            ("There isn't room on memory card 1", "OPL's settings need 1 KB more on memory card 1. " + FreeCardRestore + " Only conf_opl.cfg on memory card 1 is restored."),
+            ("There isn't room on memory card 1", "OPL's settings need 1 KB on memory card 1. " + FreeCardRestore + " Only conf_opl.cfg on memory card 1 is restored."),
             OplTexts.NotRestored(Stopped(SaveOutcome.NoRoom, path: Card1Network) with { Written = [Card1Settings] }, files));
         Assert.Equal(OplTexts.Refused("Loadout Bay never changes it."), OplTexts.NotRestored(Stopped(SaveOutcome.Refused, "Loadout Bay never changes it."), files));
         Assert.Equal(

@@ -1,5 +1,6 @@
 using Loadout.Apps;
 using Loadout.Bay;
+using static Loadout.Apps.LauncherNames;
 
 namespace Loadout.Setup;
 
@@ -61,15 +62,11 @@ namespace Loadout.Setup;
 /// </remarks>
 public static class BayWays
 {
-    private const string OplsApps = "OPL's Apps tab";
+    /// <summary>The label of OPL's Apps tab as a way to start Loadout Bay (<see cref="Of"/>).</summary>
+    internal const string OplsApps = "OPL's Apps tab";
 
-    private const string NotSure = " · not sure";
-
-    private const string FreeMcBoot = "FreeMcBoot";
-
-    private const string OsdMenu = "OSDMenu";
-
-    private const string FunTuna = "FunTuna";
+    /// <summary>What <see cref="Of"/> puts after the label of a way that may be real but isn't sure.</summary>
+    internal const string NotSure = " · not sure";
 
     // The launchers that start from the hard disk, wherever their file is.
     private const string FreeHdBoot = "Free HDBoot";
@@ -149,20 +146,40 @@ public static class BayWays
     {
         ArgumentNullException.ThrowIfNull(now);
         ArgumentNullException.ThrowIfNull(after);
+        return RefusesLater(now, now.With(after), CantSee(now));
+    }
+
+    /// <summary>
+    /// Whether formatting the memory card in <paramref name="slot"/> (0 for memory card 1, 1 for memory card 2) could take
+    /// away the last way to start Loadout Bay, or leave it in doubt, by <see cref="Refuses"/>' rule against the PS2 as it
+    /// would be with that card empty: its files read gone (<see cref="SetupSnapshot.With"/>), OPL's <c>OPL</c> folder not on
+    /// it, the folders listed on it unlisted, Loadout Bay's own file not running from it, CONSOLE_INFO's launchers' files,
+    /// the files they start, the pairs naming either and the markers on it left out, and a file a launcher's path names on
+    /// it missing in both readings, the sure and the may-be (<see cref="MenuTargets.OnErasedCard"/>), where an <c>mc?:</c>
+    /// path stays unknown for an item's next path but takes the program a way runs through, an OPL or a launcher that shows
+    /// its menu, with either card (<see cref="MenuTargets.MayBeOnErasedCard"/>). <see cref="BayErase.Gone"/> labels the
+    /// ways it takes, as <see cref="Of"/> labels them now: those not left, and the sure ones left only as ways that may be
+    /// real.
+    /// </summary>
+    public static BayErase Erasing(SetupSnapshot now, int slot)
+    {
+        ArgumentNullException.ThrowIfNull(now);
+        if (slot is not (0 or 1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(slot), slot, "A memory card slot is 0 or 1.");
+        }
+
         var cantSee = CantSee(now);
-        var later = now.With(after);
-        if (Sure(later, cantSee))
+        var later = Erased(now, slot);
+        var left = Maybe(later, cantSee).ToLookup(found => found.Way);
+        var gone = Maybe(now, cantSee)
+            .Where(found => !left.Contains(found.Way) || (found.Sure && !left[found.Way].Any(each => each.Sure)))
+            .OrderBy(found => found.Way.Kind)
+            .ToList();
+        return new BayErase(RefusesLater(now, later, cantSee), [.. gone.Select(found => found.Sure ? found.Label : found.Label + NotSure).Distinct(StringComparer.Ordinal)])
         {
-            return false;
-        }
-
-        if (Sure(now, cantSee))
-        {
-            return true;
-        }
-
-        var kept = Maybe(later, cantSee).Select(found => found.Way).ToHashSet();
-        return Maybe(now, cantSee).Exists(found => !kept.Contains(found.Way));
+            OplOnCard = gone.Exists(found => found.Way is { Kind: WayKind.OplApps, Target: { } opl } && MenuTargets.MayBeOnErasedCard(opl, later)),
+        };
     }
 
     /// <summary>
@@ -231,6 +248,47 @@ public static class BayWays
 
     // No launcher's file Loadout knows, or settings Loadout Bay couldn't read.
     private static bool CantSee(SetupSnapshot snapshot) => snapshot.Info.ConfigUnparsed || StartupMenus.Of(snapshot).Menus.Count == 0;
+
+    // Refuses' rule for the PS2 as it would be later, with whether Loadout can see the start-up decided on the PS2 as it is.
+    private static bool RefusesLater(SetupSnapshot now, SetupSnapshot later, bool cantSee)
+    {
+        if (Sure(later, cantSee))
+        {
+            return false;
+        }
+
+        if (Sure(now, cantSee))
+        {
+            return true;
+        }
+
+        var kept = Maybe(later, cantSee).Select(found => found.Way).ToHashSet();
+        return Maybe(now, cantSee).Exists(found => !kept.Contains(found.Way));
+    }
+
+    // The PS2 with the memory card in slot empty (Erasing).
+    private static SetupSnapshot Erased(SetupSnapshot now, int slot)
+    {
+        var device = slot == 0 ? "mc0:" : "mc1:";
+        bool On(string path) => path.StartsWith(device, StringComparison.OrdinalIgnoreCase);
+        var info = now.Info with
+        {
+            Launchers = [.. now.Info.Launchers.Where(launcher => !On(launcher.ConfigPath))],
+            LaunchPaths = [.. now.Info.LaunchPaths.Where(path => !On(path))],
+            LaunchBy = [.. now.Info.LaunchBy.Where(pair => !On(pair.ConfigPath) && !On(pair.TargetPath))],
+            Markers = [.. now.Info.Markers.Where(marker => !On(marker))],
+            BayPath = now.Info.BayPath is { } bay && On(bay) ? null : now.Info.BayPath,
+        };
+        var later = now.With(now.Files.Keys.Where(On).ToDictionary(path => path, _ => (byte[]?)null, StringComparer.OrdinalIgnoreCase));
+        return later with
+        {
+            Info = info,
+            Card1HasOplFolder = later.Card1HasOplFolder && slot != 0,
+            Card2HasOplFolder = later.Card2HasOplFolder && slot != 1,
+            Listings = now.Listings.Where(pair => !On(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase),
+            ErasedCard = slot,
+        };
+    }
 
     // Sure in each situation: with the USB stick out, and with it in when it is.
     private static bool Sure(SetupSnapshot snapshot, bool cantSee)
@@ -435,11 +493,11 @@ public static class BayWays
                 .SelectMany(menu => menu.Paths)
                 .SelectMany(path => context.Snapshot.File(path).Content is { } content
                     ? Ps2bblFile.Parse(content).Entries.SelectMany(entry => entry.Paths
-                        .Where(value => MenuTargets.ChainedLauncher(value) == launcher)
+                        .Where(value => MenuTargets.ChainedLauncher(value) == launcher && !MenuTargets.MayBeOnErasedCard(value, context.Snapshot))
                         .Select(value => new Found(
                             new Way(WayKind.Chain, path, value, entry.Key, launcher),
                             "PS2BBL's button that starts " + launcher,
-                            "PS2BBL",
+                            Ps2bbl,
                             !context.CantSee && ChainSure(context, launcher))))
                     : []))
             .ToList();
@@ -535,12 +593,12 @@ public static class BayWays
             : context.SureBay.Contains(file, StringComparer.Ordinal));
 
     // The file OPL reads for an OPL a path may start (MaybeIsOpl; not Loadout Bay's own file, nor one Loadout sees
-    // missing), with its Apps tab perhaps on; null for none.
+    // missing, nor one that may be on a card held as erased), with its Apps tab perhaps on; null for none.
     private static string? MaybeOpl(Context context, string value)
     {
         var snapshot = context.Snapshot;
         if (!context.InApps || value.StartsWith('$') || MaybeBay(context, value) || MenuTargets.IsThere(value, snapshot) == false
-            || !MaybeIsOpl(snapshot, value))
+            || MenuTargets.MayBeOnErasedCard(value, snapshot) || !MaybeIsOpl(snapshot, value))
         {
             return null;
         }
@@ -721,4 +779,18 @@ public static class BayWays
                 snapshot.Apps.Any(app => app.IsLoadoutBay && app.Files.Any(file => string.Equals(file.Path, app.ElfPath, StringComparison.Ordinal))));
         }
     }
+}
+
+/// <summary>
+/// What formatting a memory card would do to the ways to start Loadout Bay (<see cref="BayWays.Erasing"/>): whether
+/// <see cref="BayWays.Refuses"/>' rule refuses it, and the labels of the ways it takes, as <see cref="BayWays.Of"/> gives
+/// them ("Free HDBoot's menu", "OPL's Apps tab", each with " · not sure" when it isn't sure now).
+/// </summary>
+public sealed record BayErase(bool Refused, IReadOnlyList<string> Gone)
+{
+    /// <summary>
+    /// True when a way through OPL's Apps tab it takes starts an OPL that is, or may be, on the card (its program, not the
+    /// settings OPL reads there).
+    /// </summary>
+    public bool OplOnCard { get; init; }
 }

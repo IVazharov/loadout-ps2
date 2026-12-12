@@ -267,6 +267,43 @@ public sealed class DriveGameChangesTests : IDisposable
     }
 
     [Fact]
+    public void NamedCardsGiveEachGamesCardByOplsSettingsElseNhddls()
+    {
+        Iso("DVD", "SLUS_208.18.Bionicle.iso", Bionicle);
+        Iso("DVD", "SLUS_212.69.Bully.iso", Bully);
+        Iso("DVD", "SLES_502.19.NBA Street.iso", Id("SLES-50219"));
+        Iso("CD", "SLUS_210.05.Kingdom Hearts II.iso", Id("SLUS-21005"));
+        Write(@"DVD\SLUS_214.09.LEGO.zso", 10);
+
+        // OPL's settings alone; NHDDL's alone; both, where OPL's come first; NHDDL's naming a card elsewhere; neither.
+        Write(@"CFG\SLUS_208.18.cfg", "$VMC_0=Mine\r\n");
+        Write(@"nhddl\SLUS_212.69.Bully.yaml", "mc0: /VMC/BullyCard.bin\n");
+        Write(@"CFG\SLES_502.19.cfg", "$CallbackTimer=0\r\n$VMC_0=OplCard\r\n");
+        Write(@"nhddl\SLES_502.19.NBA Street.yaml", "mc0: /VMC/NhddlCard.bin # the card\n");
+        Write(@"nhddl\SLUS_210.05.Kingdom Hearts II.yaml", "mc0: mass:/cards/kh2.bin\n");
+
+        var named = DriveMemoryCards.NamedCards(_root);
+
+        Assert.Equal(
+            [("Bionicle", "Mine"), ("Bully", "BullyCard"), ("Kingdom Hearts II", "mass:/cards/kh2.bin"), ("LEGO", (string?)null), ("NBA Street", "OplCard")],
+            named.Select(pair => (pair.Game.Title, pair.Card)));
+        Assert.Equal("SLUS_208.18.Bionicle.iso", named[0].Game.FileName);
+    }
+
+    [Fact]
+    public void NamedCardsLeaveOutACardNhddlHasTurnedOff()
+    {
+        Iso("DVD", "SLUS_212.69.Bully.iso", Bully);
+        Iso("DVD", "SLES_502.19.NBA Street.iso", Id("SLES-50219"));
+        Write(@"nhddl\SLUS_212.69.Bully.yaml", "$mc0: /VMC/BullyCard.bin # off for now\n");
+        Write(@"nhddl\SLES_502.19.NBA Street.yaml", "$mc0: /VMC/Old.bin\nmc0: /VMC/NbaCard.bin\n");
+
+        Assert.Equal(
+            [("Bully", (string?)null), ("NBA Street", "NbaCard")],
+            DriveMemoryCards.NamedCards(_root).Select(pair => (pair.Game.Title, pair.Card)));
+    }
+
+    [Fact]
     public void AnotherDiscsAudioTrackOfTheSameSizeNamesNoCd()
     {
         var redump = Loadout.Discs.RedumpDatTests.Parse("""

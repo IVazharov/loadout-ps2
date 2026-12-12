@@ -22,13 +22,18 @@ public static class NhddlGameSettings
     public static string FileName(string gameFileName) => Path.GetFileNameWithoutExtension(gameFileName) + ".yaml";
 
     /// <summary>The value of the file's <c>mc0</c> line, on or off; null when it has none.</summary>
-    public static string? MemoryCard(string text)
+    public static string? MemoryCard(string text) => MemoryCard(text, offToo: true);
+
+    /// <summary>The value of the file's first <c>mc0</c> line that is on; null when it has none, or only one turned off.</summary>
+    internal static string? MemoryCardOn(string text) => MemoryCard(text, offToo: false);
+
+    private static string? MemoryCard(string text, bool offToo)
     {
         ArgumentNullException.ThrowIfNull(text);
         foreach (var raw in text.Split('\n'))
         {
             var line = raw.TrimEnd('\r').Trim();
-            if (line.Length == 0 || line[0] == '#')
+            if (line.Length == 0 || line[0] == '#' || (!offToo && line[0] == '$'))
             {
                 continue;
             }

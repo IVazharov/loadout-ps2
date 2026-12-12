@@ -81,3 +81,4 @@ packages/
 !tests/Loadout.Tests/Cards/CardFixtures/SaveFiles/*.sps
 !tests/Loadout.Tests/Cards/CardFixtures/SaveFiles/*.xps
 !tests/Loadout.Tests/Cards/CardFixtures/SaveFiles/*.max
+!tests/Loadout.Tests/Cards/CardFixtures/FolderCard/**/*.bin

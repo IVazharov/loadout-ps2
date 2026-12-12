@@ -66,6 +66,31 @@ public partial class MainWindow : LoadoutWindow
         var artworkCache = new ArtworkCache(layout.ArtworkCache);
         var drives = DriveAccess(_log);
         var loaderFiles = new LoaderFileStore(layout.DatabaseFile);
+        var titleCache = new DiscTitleCache(layout.DatabaseFile);
+        // Backups on this PC: one for the whole run, as two would race on a backup's file while one of them moves it. The
+        // saves folder is read from Settings at each call, so a change there takes effect at once. The card jobs' records
+        // and the PS2s' answers are in the same store. A disc's title as Loadout keeps it names a game's folder there; it is
+        // read on the thread pool too (each read its own connection), and one that can't be read is none.
+        var saveBackupStore = new SaveBackupStore(layout.DatabaseFile);
+        var cardJobs = new Loadout.Cards.CardJobs(saveBackupStore, Path.GetDirectoryName(layout.DatabaseFile)!);
+        string? SavedTitle(DiscId disc)
+        {
+            try
+            {
+                return titleCache.TryGet(disc.Canonical) is { Found: true, Title: { Length: > 0 } title } ? title : null;
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException)
+            {
+                return null;
+            }
+        }
+
+        var saveBackups = new Loadout.Cards.SaveBackups(
+            saveBackupStore,
+            cardJobs,
+            () => settingsStore.Load().SavesFolderOrDefault(),
+            SavedTitle,
+            TimeProvider.System);
         var viewModel = new MainViewModel(
             settingsStore,
             new InstalledGameListStore(layout.DatabaseFile),
@@ -75,7 +100,7 @@ public partial class MainWindow : LoadoutWindow
             Confirm,
             question => QuestionDialog.Choose(this, question),
             question => QuestionDialog.AskText(this, question),
-            new OplCfgTitleCatalog(Http, new DiscTitleCache(layout.DatabaseFile)),
+            new OplCfgTitleCatalog(Http, titleCache),
             BundledBay,
             new Loadout.Updates.GitHubReleaseFeed(Http, ProductInfo.Version),
             // Redump's list (about 1.3 MB) is kept in the data folder beside the database.
@@ -104,15 +129,30 @@ public partial class MainWindow : LoadoutWindow
             // The GitHub projects this PC follows, beside the apps Loadout carries.
             new FollowedAppStore(layout.DatabaseFile),
             // PS2 Setup's records of the copies it keeps on this PC, and of the writes it notes, for a save cut short.
-            new SetupCopyStore(layout.DatabaseFile));
+            new SetupCopyStore(layout.DatabaseFile),
+            saveBackups,
+            saveBackupStore,
+            cardJobs,
+            SavedTitle,
+            _uiState,
+            // The saves' icons drawn for the Memory cards tab, kept in the data folder.
+            new Loadout.Cards.IconCache(Path.Combine(Path.GetDirectoryName(layout.DatabaseFile)!, "card-icons")));
         DataContext = viewModel;
+        // The automatic backup's question waits while a window is open over this one: a dialog of Loadout's (owned), or
+        // Windows' own, such as a folder dialog, which keeps this one from input.
+        viewModel.MayAsk = () => OwnedWindows.Count == 0 && IsWindowEnabled(new WindowInteropHelper(this).Handle);
         // Add item…'s "Another program on the PS2…": its paths dialog.
         viewModel.Setup.AskPaths = paths => MenuPathsDialog.Ask(this, paths);
         // A status panel's link, on any page: "Open PS2 Setup" beside a save cut short; "Open Settings" beside PS2 Setup's
         // Couldn't reach Loadout Bay, with the keyboard in the PS2's address box.
         AddHandler(StatusPanel.LinkClickedEvent, new RoutedEventHandler((_, e) =>
         {
-            if (e.OriginalSource is StatusPanel { Status: { } status })
+            if (e.OriginalSource is StatusPanel { Status: { CardLink: { } card } })
+            {
+                // A card job's news link (the owner's call 4): the Memory cards tab follows it.
+                viewModel.Setup.FollowCardLink(card);
+            }
+            else if (e.OriginalSource is StatusPanel { Status: { } status })
             {
                 viewModel.FollowLink(status.Link);
                 if (status.Link == Loadout.Setup.SetupTexts.SettingsLink)
@@ -230,7 +270,10 @@ public partial class MainWindow : LoadoutWindow
             model.Settings,
             _cannotUpdate is null ? _updates : null,
             _cannotUpdate,
-            () => model.Install.IsWorking || !model.Installed.CanConnect || model.Artwork.IsBusy || model.Apps.IsBusy || model.Setup.IsBusy,
+            // Anything that holds Loadout Bay's turn too: an update mustn't cut short a card job, the automatic backup, or the
+            // put-right's answers at a Connect.
+            () => model.Install.IsWorking || !model.Installed.CanConnect || model.Artwork.IsBusy || model.Apps.IsBusy || model.Setup.IsBusy
+                || model.BayTurn.Holder is not null || model.PutRightRuns,
             _log)
         {
             // The restart drops PS2 Setup's changes not saved, so it asks first, as closing does, over the update's window.
@@ -297,6 +340,12 @@ public partial class MainWindow : LoadoutWindow
     }
 
     private bool Confirm(Question question) => QuestionDialog.Ask(this, question);
+
+    // Win32's: false while a modal dialog, Loadout's or Windows' own, keeps the window from input.
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool IsWindowEnabled(nint hwnd);
 
     protected override void OnSourceInitialized(EventArgs e)
     {
@@ -395,11 +444,25 @@ public partial class MainWindow : LoadoutWindow
 
     protected override void OnClosing(CancelEventArgs e)
     {
-        // A backup or an install under way: closing stops it, so Loadout asks first; then PS2 Setup's changes not saved,
-        // which closing drops. Neither when Windows ends the session or an update restarts Loadout.
+        // PS2 Setup's card job first (Appendix B, "Closing Loadout during a write"): at a format or a card image's one write,
+        // a message to wait, and the window stays; while it writes a card, "Stop writing memory card 2?", Keep copying the
+        // default. Then a backup or an install under way: closing stops it, so Loadout asks first; then PS2 Setup's changes
+        // not saved, which closing drops. None of them when Windows ends the session or an update restarts Loadout. A card
+        // job is stopped only once every question said yes, and the window closes once it has ended (the save being copied
+        // removed again).
         if (!_closeWithoutAsking && DataContext is MainViewModel model)
         {
-            if (model.CloseWarning() is { } warning
+            var cardJob = model.Setup.MemoryCards.Closing();
+            if (cardJob?.Wait is { } wait)
+            {
+                QuestionDialog.Ask(this, CardQuestions.ToQuestion(Loadout.Cards.CardTexts.WaitBeforeClosing(wait)));
+                e.Cancel = true;
+            }
+            else if (cardJob?.Ask is { } stop && !QuestionDialog.Ask(this, CardQuestions.ToQuestion(stop)))
+            {
+                e.Cancel = true;
+            }
+            else if (model.CloseWarning() is { } warning
                 && !QuestionDialog.Ask(this, new Question(
                     "Close Loadout?",
                     warning,
@@ -413,6 +476,11 @@ public partial class MainWindow : LoadoutWindow
             else if (model.CloseQuestion() is { } unsaved && !QuestionDialog.Ask(this, unsaved))
             {
                 e.Cancel = true;
+            }
+            else if (cardJob is not null)
+            {
+                e.Cancel = true;
+                _ = CloseAfterCardJobAsync(model);
             }
         }
 
@@ -430,6 +498,23 @@ public partial class MainWindow : LoadoutWindow
         catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException)
         {
         }
+    }
+
+    // Closing said yes while PS2 Setup's card job runs: the job is stopped as its Cancel does, and the window closes once it
+    // has ended, without asking again.
+    private async Task CloseAfterCardJobAsync(MainViewModel model)
+    {
+        try
+        {
+            await model.Setup.MemoryCards.StopJobAsync();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            ErrorLog.Write("Closing", ex);
+        }
+
+        _closeWithoutAsking = true;
+        Close();
     }
 
     // The rail's address opens Settings with the keyboard in the address box.
@@ -689,8 +774,10 @@ public partial class MainWindow : LoadoutWindow
 
     // Keys for the page shown that nothing on it took first. Ctrl+A picks every row of its list and Esc none (not while
     // typing); F5 reads the list again; Ctrl+O adds files on Install; on Installed Games, F2, or Enter in the list, goes to
-    // the picked game's title, and Ctrl+S saves it; on PS2 Setup, Ctrl+Tab and Ctrl+Shift+Tab switch its tabs, and Ctrl+S
-    // is the shown tab's Save….
+    // the picked game's title, and Ctrl+S saves it; on PS2 Setup, Ctrl+Tab and Ctrl+Shift+Tab go round its three tabs, and
+    // Ctrl+S is the shown tab's Save… while a read is shown (Memory cards has none). The Memory cards tab's save list is never
+    // one of the page's lists, whose Ctrl+A takes every row: its Ctrl+A selects the saves only, never a locked row, and its
+    // Esc none.
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
@@ -705,6 +792,7 @@ public partial class MainWindow : LoadoutWindow
         var typing = Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase or PasswordBox or ComboBox;
         var page = model.SelectedPage.Content;
         var list = PageList();
+        var saves = page is SetupViewModel { TabContent: CardsTabViewModel } ? Descendants<SaveListPanel>(PageHost).FirstOrDefault(panel => panel.IsVisible) : null;
         switch (e.Key)
         {
             case Key.A when ctrl && list is { SelectionMode: not SelectionMode.Single }:
@@ -712,8 +800,16 @@ public partial class MainWindow : LoadoutWindow
                 list.Focus();
                 e.Handled = true;
                 break;
+            case Key.A when ctrl && !typing && saves is { CanSelectSaves: true }:
+                saves.SelectAllSaves();
+                e.Handled = true;
+                break;
             case Key.Escape when plain && !typing && list is { SelectedItems.Count: > 0 }:
                 list.UnselectAll();
+                e.Handled = true;
+                break;
+            case Key.Escape when plain && !typing && saves is { HasSelectedSaves: true }:
+                saves.UnselectSaves();
                 e.Handled = true;
                 break;
             case Key.F5 when plain:
@@ -735,15 +831,15 @@ public partial class MainWindow : LoadoutWindow
                 drive.SaveEditCommand.Execute(null);
                 e.Handled = true;
                 break;
-            case Key.Tab when (ctrl || ctrlShift) && page is SetupViewModel { ShowsTabs: true } setup:
+            case Key.Tab when (ctrl || ctrlShift) && page is SetupViewModel setup:
                 setup.SwitchTab(back: ctrlShift);
                 e.Handled = true;
                 break;
-            case Key.S when ctrl && page is SetupViewModel { ShowsTabs: true, TabContent: OplTabViewModel opl }:
+            case Key.S when ctrl && page is SetupViewModel { HasRead: true, TabContent: OplTabViewModel opl }:
                 opl.SaveCommand.Execute(null);
                 e.Handled = true;
                 break;
-            case Key.S when ctrl && page is SetupViewModel { ShowsTabs: true, TabContent: MenuTabViewModel menu }:
+            case Key.S when ctrl && page is SetupViewModel { HasRead: true, TabContent: MenuTabViewModel menu }:
                 menu.SaveCommand.Execute(null);
                 e.Handled = true;
                 break;

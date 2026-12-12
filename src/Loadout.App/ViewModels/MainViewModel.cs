@@ -17,8 +17,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly Func<Question, bool> _confirm;
     private readonly Action<Action> _later;
     private readonly SetupCopyStore _setupCopies;
+    private readonly Loadout.Cards.AutoBackupSession _autoBackups;
+
+    // The put-right at a Connect of the PS2's card changes cut short (C17-2), for the three pages that connect.
+    private readonly CardPutRights _putRights;
     private NavPage _selected;
     private bool _renaming;
+    private string? _cardActivity;
 
     // True while the saves of PS2 Setup cut short are looked for after Installed Games' Connect: the Apps page and PS2
     // Setup wait for it as for Installed Games' read, as Loadout Bay serves one connection at a time.
@@ -52,7 +57,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         AppSource apps,
         Func<VersionChoiceSetup, VersionPick?> chooseVersion,
         FollowedAppStore followedApps,
-        SetupCopyStore setupCopies)
+        SetupCopyStore setupCopies,
+        Loadout.Cards.SaveBackups saveBackups,
+        SaveBackupStore saveBackupStore,
+        Loadout.Cards.CardJobs cardJobs,
+        Func<DiscId, string?> savedTitle,
+        UiStateStore uiState,
+        Loadout.Cards.IconCache cardIcons)
     {
         ArgumentNullException.ThrowIfNull(settingsStore);
         ArgumentNullException.ThrowIfNull(savedList);
@@ -62,9 +73,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _later = later ?? throw new ArgumentNullException(nameof(later));
         _setupCopies = setupCopies ?? throw new ArgumentNullException(nameof(setupCopies));
         var stored = settingsStore.Load();
-        Settings = new SettingsViewModel(settingsStore, stored, log);
+        // Settings' "Saves backups" stops the automatic backup before the backups move, so none is written to the old folder.
+        Settings = new SettingsViewModel(settingsStore, stored, log, saveBackupStore, saveBackups, confirm, () => _autoBackups?.Cancel());
+        _putRights = new CardPutRights(cardJobs, saveBackups, BayTurn, log, confirm);
         var namer = new GameNamer(askText);
 
+        // Loadout Bay serves one connection at a time: every page takes BayTurn for each call that connects to it, and a page
+        // that has to wait says for what, with its own Cancel. The pages' refusals while a game installs, Installed Games
+        // reads or the Apps page uses it are asked first, as before.
         // After an install, the list read from the PS2 goes to Installed Games and is saved, as after Connect.
         Install = new InstallViewModel(
             log,
@@ -76,7 +92,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             artworkCache,
             artworkDownloader,
             new InstallTicks(stored.InstallPage, options => Settings.SaveInstallOptions(settings => settings with { InstallPage = options })),
-            redump.LoadCached);
+            redump.LoadCached,
+            saveBackups,
+            BayTurn);
         Installed = new InstalledGamesViewModel(
             artworkCache,
             () => Settings.Host,
@@ -87,8 +105,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             bay => Settings.Use(bay),
             titles,
             bundledBay,
-            () => Settings.CheckForUpdates);
-        Artwork = new ArtworkViewModel(artworkCache, artworkDownloader, () => Settings.Host, () => Installed.Games, log, () => Target?.Drive, () => (IReadOnlyList<Loadout.Drives.DriveGame>?)DriveGames?.Games ?? []);
+            () => Settings.CheckForUpdates,
+            BayTurn);
+        Artwork = new ArtworkViewModel(artworkCache, artworkDownloader, () => Settings.Host, () => Installed.Games, log, BayTurn, () => Target?.Drive, () => (IReadOnlyList<Loadout.Drives.DriveGame>?)DriveGames?.Games ?? []);
         // Loadout Bay serves one connection at a time: Apps waits while a game installs on the PS2 or Installed Games reads.
         // After its read it looks for the saves of PS2 Setup cut short, and PS2 Setup hears of them.
         Apps = new AppsViewModel(
@@ -110,7 +129,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             answer,
             followedApps,
             setupCopies,
-            CutShortFound);
+            CutShortFound,
+            Connected,
+            BayTurn);
         // PS2 Setup waits as Apps does, and while the Apps page uses Loadout Bay; its Put Loadout Bay on the hard disk… is
         // the Apps page's. Opened while the Apps page was busy, it reads once that page is done.
         Setup = new SetupViewModel(
@@ -130,13 +151,45 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             busy => Apps.PutBayOnDiskFromSetupAsync(busy),
             () => Installed.IsConnected ? Installed.Games.Count : null,
             bay => Settings.Use(bay),
-            ShowAppsPage);
+            ShowAppsPage,
+            Connected,
+            BayTurn,
+            // The Memory cards tab: Backups on this PC, the card jobs, the icons and fold state kept on this PC, the titles,
+            // Installed Games' games once it has read them, the target picker's drives, PCSX2's Documents folder, the saves
+            // folder as the tab names it, Settings for M20's button, the save list's covers, fetched as the Artwork page
+            // fetches them, the rail's line of a card job, Eject asking again whether Loadout writes to a drive as a job or a
+            // drive's put-right starts and ends, and the saves folder Open the folder opens.
+            new CardsTabServices(
+                saveBackups,
+                cardJobs,
+                BayTurn,
+                cardIcons,
+                uiState,
+                savedTitle,
+                () => Installed.IsConnected ? InstalledCardGames() : null,
+                () => Target?.Drives ?? [],
+                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                log,
+                () => Loadout.Cards.CardTexts.FolderShown(Settings.SavesFolder, Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)),
+                () => FollowLink(Loadout.Setup.SetupTexts.SettingsLink),
+                artworkDownloader.CoverAsync,
+                ShowCardActivity,
+                BusyChanged,
+                () => Settings.SavesFolder,
+                _putRights));
         // When Installed Games' Connect ends connected, the saves of PS2 Setup cut short are looked for first; then, as after
         // any end of Installed Games' work with Loadout Bay, Apps or PS2 Setup, opened right after Connect, reads.
         Installed.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is not (nameof(InstalledGamesViewModel.CanConnect) or nameof(InstalledGamesViewModel.IsConnectRunning))
                 || !Installed.CanConnect || Installed.IsConnectRunning || _checkingCutShort)
+            {
+                return;
+            }
+
+            // A Connect whose wait for Loadout Bay the user cancelled read nothing: the Cancel stands, so no check and no
+            // read of the page shown follow it.
+            if (e.PropertyName == nameof(InstalledGamesViewModel.IsConnectRunning) && Installed.ConnectCancelled)
             {
                 return;
             }
@@ -156,6 +209,54 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             {
                 shown.Opened(Installed.IsConnected);
             }
+        };
+        // The automatic backups of the PS2's saves (the spec's "Automatic backups"), asked once per PS2 and run at the three
+        // Connects in Loadout Bay's background turn, which gives way to every page. The question is the dialog's, never
+        // while Loadout Bay installs; its news is the rail's card line and PS2 Setup's status, whose Cancel stops it; and
+        // Settings' "Automatic backups" follows the PS2 it notes. titleOf is read on the thread pool too. The question waits
+        // while another window is open (MayAsk, which the window sets).
+        _autoBackups = new Loadout.Cards.AutoBackupSession(
+            BayTurn,
+            saveBackupStore,
+            saveBackups,
+            cardJobs,
+            savedTitle,
+            TimeProvider.System,
+            question => confirm(CardQuestions.ToQuestion(question)),
+            () => MayAsk(),
+            InstallsOnPs2,
+            () => Loadout.Cards.CardTexts.FolderShown(Settings.SavesFolder, Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)),
+            log);
+        // As it runs and ends, Eject asks again whether Loadout writes to a drive: the saves folder may be on one (C17-11).
+        _autoBackups.News += (_, news) =>
+        {
+            ShowCardActivity(news);
+            Setup.ShowAutoBackup(PageStatus.Of(news), _autoBackups.IsRunning);
+            BusyChanged();
+        };
+        _autoBackups.EndedWithoutNews += (_, _) =>
+        {
+            ShowCardActivity(null);
+            Setup.ShowAutoBackup(null, _autoBackups.IsRunning);
+            BusyChanged();
+        };
+        _autoBackups.Noted += (_, _) => Settings.ReadAutoBackup();
+        // G2: Backups on this PC lists what a run kept, as after a card job.
+        _autoBackups.BackupsChanged += (_, _) => Setup.MemoryCards.BackupsChanged();
+        Setup.StopAutoBackup = _autoBackups.Cancel;
+
+        // The Apps page doesn't start using Loadout Bay while PS2 Setup's card job does; its read puts right the PS2's card
+        // changes cut short, whose news PS2 Setup's Memory cards tab has too, its cards read again.
+        Apps.CardJobRuns = () => Setup.MemoryCards.JobUsesBay;
+        Apps.PutRights = _putRights;
+        Apps.PutRightDone = news =>
+        {
+            if (news is not null)
+            {
+                Setup.ShowCardNews(PageStatus.Of(news));
+            }
+
+            Setup.MemoryCards.PutRightDone();
         };
         Logs = new LogsViewModel(log);
         About = new AboutViewModel(releases, log);
@@ -205,12 +306,29 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         Install.Choose = choose;
         Install.PrepareDrive = drive => _ = Target.Prepare.PrepareAsync(drive);
 
-        // Eject: the picker's link and the Done lines' links, off while Loadout writes to the drive.
+        // Eject: the picker's link and the Done lines' links, and a drive's card's on PS2 Setup's Memory cards tab, off while
+        // Loadout writes to the drive. A drive ejected from that tab, which wasn't the one picked, keeps the picked one's offers.
         Target.Eject = new DriveEjectViewModel(Target, ejector, WritesTo, EjectBlockers.Since, log);
-        Target.Eject.Ejected += (_, _) => KeepEjectOffers(null);
+        Target.Eject.Ejected += (_, ejected) => KeepEjectOffers(Target.Drive is { } picked && picked.Key != ejected.Key ? picked : null);
+        Setup.MemoryCards.UseEject(Target.Eject);
         Install.PropertyChanged += (_, e) => EjectMayChange(e.PropertyName, nameof(InstallViewModel.IsInstalling), nameof(InstallViewModel.IsWorking));
         Artwork.PropertyChanged += (_, e) => EjectMayChange(e.PropertyName, nameof(ArtworkViewModel.IsBusy));
         Backup.PropertyChanged += (_, e) => EjectMayChange(e.PropertyName, nameof(BackupViewModel.IsWorking));
+
+        // PS2 Setup's line that Loadout Bay is busy (P8, P9) goes once what keeps it busy ends: a game's install, from Install
+        // or Back up discs, Installed Games' read, or the Apps page's work (Tester H's H5); so does the Apps page's, which also
+        // waits for PS2 Setup's card job (J5).
+        Install.PropertyChanged += (_, e) => BayBusyMayChange(e.PropertyName, nameof(InstallViewModel.IsInstalling), nameof(InstallViewModel.InstallingTo));
+        Backup.PropertyChanged += (_, e) => BayBusyMayChange(e.PropertyName, nameof(BackupViewModel.IsInstallingOnPs2));
+        Installed.PropertyChanged += (_, e) => BayBusyMayChange(e.PropertyName, nameof(InstalledGamesViewModel.CanConnect), nameof(InstalledGamesViewModel.IsConnectRunning));
+        Apps.PropertyChanged += (_, e) => BayBusyMayChange(e.PropertyName, nameof(AppsViewModel.IsBusy));
+        Setup.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is null or nameof(SetupViewModel.IsBusy))
+            {
+                Apps.BayBusyChanged();
+            }
+        };
         Target.Nhddl.PropertyChanged += (_, e) => EjectMayChange(e.PropertyName, nameof(NhddlOfferViewModel.IsBusy));
         Target.Prepare.PropertyChanged += (_, _) => BusyChanged();
         Target.Eject.PropertyChanged += (_, e) =>
@@ -251,6 +369,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         };
         Target.DrivesRead += (_, _) => DriveSettings.ShowPlugged(Target.Drives);
         DriveSettings.ShowPlugged(Target.Drives);
+
+        // The drive watch: a drive plugged in has its card changes cut short put right, whether or not the Memory cards tab
+        // was opened, and that tab's groups follow the drives plugged in or out.
+        Target.DrivesRead += (_, _) => Setup.MemoryCards.DrivesChanged(Target.Drives);
+        Setup.MemoryCards.DrivesChanged(Target.Drives);
         ApplyTarget();
 
         // One taskbar button for backups and installs: a backup's state when it shows one, else the installs'.
@@ -261,8 +384,72 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         ShowInstallCommand = new RelayCommand(() => SelectedPage = Pages[1]);
         ShowBackupCommand = new RelayCommand(() => SelectedPage = Pages[2]);
         ShowSetupCommand = new RelayCommand(() => SelectedPage = Pages[5]);
+        // The page first, then its tab, so the tab's opening reads this PC's cards once.
+        ShowCardsCommand = new RelayCommand(() =>
+        {
+            SelectedPage = Pages[5];
+            Setup.Tab = 2;
+        });
         LoadSavedList(savedList);
     }
+
+    /// <summary>The rail's card line: PS2 Setup's Memory cards tab.</summary>
+    public System.Windows.Input.ICommand ShowCardsCommand { get; }
+
+    /// <summary>
+    /// False while a question of Loadout's own can't open, as another window is open over the main window (the window sets
+    /// it): the automatic backup's question waits until it is true.
+    /// </summary>
+    public Func<bool> MayAsk { get; set; } = () => true;
+
+    /// <summary>
+    /// The rail's line of the automatic backup, or of a card job, while it runs ("Backing up saves · 3 of 12"), under
+    /// Install's, as a link to PS2 Setup's Memory cards tab; null while none runs.
+    /// </summary>
+    public string? CardActivity
+    {
+        get => _cardActivity;
+        private set
+        {
+            if (SetField(ref _cardActivity, value))
+            {
+                OnPropertyChanged(nameof(HasCardActivity));
+            }
+        }
+    }
+
+    public bool HasCardActivity => !string.IsNullOrEmpty(_cardActivity);
+
+    /// <summary>A card job's or the automatic backup's news on the rail: a busy line's rail line, while it runs; none after it.</summary>
+    public void ShowCardActivity(Loadout.Cards.CardNews? news) =>
+        CardActivity = news is { Kind: Loadout.Cards.CardNewsKind.Busy, RailLine: { Length: > 0 } line } ? line : null;
+
+    // A Connect, of Installed Games, the Apps page or PS2 Setup: the PS2 is noted, then its saves' automatic backup asked or
+    // run, in Loadout Bay's background turn once the page lets go of it. info is the console's setup the page read, or
+    // null when the backup reads it itself. Each of the three puts right the card changes cut short first (C17-2).
+    private void Connected(string host, BayConsoleInfo? info) => _ = BackUpSavesAsync(host, info);
+
+    // The automatic backup's own failures are its news; anything else is an unexpected error, logged.
+    private async Task BackUpSavesAsync(string host, BayConsoleInfo? info)
+    {
+        try
+        {
+            await _autoBackups.ConnectedAsync(host, info, InstalledCardGames());
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            ErrorLog.Write("Automatic backup", ex);
+            ReportUnexpected(ex);
+        }
+    }
+
+    // The PS2's installed games, which name OPL's cards in the backups.
+    private IReadOnlyList<Loadout.Cards.CardGame> InstalledCardGames() =>
+    [
+        .. Installed.Games
+            .Select(game => DiscId.TryParse(game.DiscId, out var id) ? new Loadout.Cards.CardGame(id, game.Title, game.MemoryCard?.Card) : null)
+            .OfType<Loadout.Cards.CardGame>(),
+    ];
 
     /// <summary>The status panels' link beside a save of PS2 Setup cut short: opens PS2 Setup.</summary>
     public System.Windows.Input.ICommand ShowSetupCommand { get; }
@@ -280,9 +467,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private void ShowAppsPage() => SelectedPage = Pages[4];
 
     // After Installed Games' Connect: the saves of PS2 Setup cut short through its address, on a connection of its own,
-    // made only when a note of that address waits. PS2 Setup hears of them all (or that there are none), and the first
-    // takes Installed Games' status, with the link to PS2 Setup. Then the page shown reads, as after any Connect: one
-    // connection after the other. A failure is only logged.
+    // made only when a note of that address waits, in Loadout Bay's turn (Installed Games says so while it waits, with its
+    // Cancel). PS2 Setup hears of them all (or that there are none), and the first takes Installed Games' status, with the
+    // link to PS2 Setup. Then the page shown reads, as after any Connect: one connection after the other. Then the PS2 is
+    // noted and its saves' automatic backup asked or run (Connected), in Loadout Bay's background turn, which waits for
+    // that read. A failure, and a wait cancelled, are only logged.
     private async Task AfterConnectAsync()
     {
         var host = Settings.Host.Trim();
@@ -292,29 +481,135 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             try
             {
                 var whole = new List<string>();
-                var finds = await Loadout.Setup.CutShort.CheckAsync(host, _setupCopies, CancellationToken.None, whole: whole);
-                Setup.ShowCutShort(host, finds);
-                if (finds.Count > 0)
+                IReadOnlyList<Loadout.Setup.CutShortFind>? finds = [];
+                if (_setupCopies.Pending(host).Count > 0)
                 {
-                    Installed.ShowCutShort(finds[0]);
+                    // Only then does it connect, so only then does it wait for Loadout Bay's turn.
+                    finds = null;
+                    using var turn = await Installed.TakeTurnAsync();
+                    if (turn is not null)
+                    {
+                        finds = await Loadout.Setup.CutShort.CheckAsync(host, _setupCopies, CancellationToken.None, whole: whole);
+                    }
                 }
-                else if (Loadout.Setup.SetupTexts.SavedWhole(whole) is { } saved)
+
+                if (finds is null)
                 {
-                    // A save once cut short that reads back whole: the page that connected says so, once.
-                    Installed.ShowSavedWhole(saved.Headline, saved.Detail);
+                    _log.Add("Loadout didn't check whether a save of PS2 Setup was cut short: " + BayTurn.Cancelled + " The next Connect checks.");
+                }
+                else
+                {
+                    Setup.ShowCutShort(host, finds);
+                    if (finds.Count > 0)
+                    {
+                        Installed.ShowCutShort(finds[0]);
+                    }
+                    else if (Loadout.Setup.SetupTexts.SavedWhole(whole) is { } saved)
+                    {
+                        // A save once cut short that reads back whole: the page that connected says so, once.
+                        Installed.ShowSavedWhole(saved.Headline, saved.Detail);
+                    }
                 }
             }
             catch (Exception ex) when (ex is LoadoutBayException or Microsoft.Data.Sqlite.SqliteException)
             {
                 _log.Add("Loadout couldn't check whether a save of PS2 Setup was cut short: " + ex.Message);
             }
+
+            // Then the PS2's card changes cut short are put right, before anything else writes to OPL's partition (C17-2). An
+            // error nothing handled skips neither the page's read nor the automatic backup (F9).
+            try
+            {
+                await PutRightAsync(host);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                ErrorLog.Write("Put right", ex);
+                ReportUnexpected(ex);
+            }
             finally
             {
                 _checkingCutShort = false;
+                Setup.BayBusyChanged();
+                Apps.BayBusyChanged();
             }
         }
 
-        OpenShownPage();
+        // The page's read asks for Loadout Bay first, so the backup's background turn waits for it. The installed games now
+        // name OPL's cards on the Memory cards tab. That read doesn't put right again what this Connect just did (F6): it asks
+        // as it begins, before its first wait.
+        _putRights.RanAtConnect(host.Length > 0 ? host : null);
+        try
+        {
+            OpenShownPage();
+        }
+        finally
+        {
+            _putRights.RanAtConnect(null);
+        }
+
+        Setup.MemoryCards.InstalledGamesRead();
+        if (host.Length > 0)
+        {
+            Connected(host, null);
+        }
+    }
+
+    // After Installed Games' Connect, which reads no console key: only while a PS2's card has an open record, a connection of
+    // its own in the put-right's turn reads the console's setup and puts right its card changes cut short (C17-2); once that
+    // turn is released, the questions about saves that may not be whole are asked, each answer in a turn of its own, with
+    // Installed Games' status saying so. Its news is that page's and PS2 Setup's Memory cards tab's, whose cards are read
+    // again. A failure to connect is only logged: the next Connect checks.
+    private async Task PutRightAsync(string host)
+    {
+        if (!_putRights.AnyOpen())
+        {
+            return;
+        }
+
+        IReadOnlyList<Loadout.Cards.CardFinding> found;
+        try
+        {
+            using (await BayTurn.TakeAsync(BayUse.PutRight, CancellationToken.None))
+            using (var bay = await LoadoutBayClient.ConnectAsync(host, cancellationToken: CancellationToken.None))
+            {
+                BayConsoleInfo? info = null;
+                try
+                {
+                    info = await bay.GetConsoleInfoAsync(CancellationToken.None);
+                }
+                catch (LoadoutBayException ex) when (ex.Status != 0)
+                {
+                    // A Loadout Bay too old to tell the console: nothing is put right unasked.
+                }
+
+                found = await _putRights.FindAsync(bay, info);
+            }
+        }
+        catch (LoadoutBayException ex)
+        {
+            _log.Add("Loadout couldn't check the PS2's cards for a change that didn't finish: " + ex.Message + " The next Connect checks them.");
+            return;
+        }
+
+        if (found.Count == 0)
+        {
+            return;
+        }
+
+        var before = Installed.Status;
+        var news = await _putRights.AnswerAsync(host, found, busy => Installed.ShowCardNews(PageStatus.Of(busy)));
+        if (news is not null)
+        {
+            Installed.ShowCardNews(PageStatus.Of(news));
+            Setup.ShowCardNews(PageStatus.Of(news));
+        }
+        else if (Installed.Status.Kind == StatusKind.Busy)
+        {
+            Installed.ShowCardNews(before, log: false);
+        }
+
+        Setup.MemoryCards.PutRightDone();
     }
 
     // Apps and PS2 Setup read by themselves when opened once Loadout has connected, if they haven't read yet.
@@ -339,6 +634,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public System.Windows.Input.ICommand ShowBackupCommand { get; }
 
     public BackupViewModel Backup { get; }
+
+    /// <summary>
+    /// Loadout Bay's one owner: every call that connects to it, on any page, holds this turn for exactly that call or
+    /// connection, never across a question; an update of Loadout waits while anything holds it.
+    /// </summary>
+    public BayTurn BayTurn { get; } = new();
 
     public InstalledGamesViewModel Installed { get; }
 
@@ -449,7 +750,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
 
     // What writes to a drive keeps it from being ejected: installs to it (also Back up discs'), Artwork's copy to the
-    // picked drive, NHDDL's copy, Prepare for PS2, a rename for its loader, a backup into a folder on it.
+    // picked drive, NHDDL's copy, Prepare for PS2, a rename for its loader, a backup into a folder on it; the Memory cards
+    // tab's card job on a card of it or its put-right as it was plugged in, and a card job's or the automatic backup's
+    // backups into a saves folder on it (C17-11).
     private bool WritesTo(Loadout.Drives.DriveTarget drive) =>
         Install.InstallingTo == drive.Name + " (" + drive.Letter + ")"
         || (Artwork.IsBusy && Target.Drive?.Root == drive.Root)
@@ -458,7 +761,19 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         || _renaming
         || DriveGames.IsWorking
         || Target.Eject?.IsEjecting == true
-        || (Backup.IsWorking && Settings.BackupFolder.StartsWith(drive.Root, StringComparison.OrdinalIgnoreCase));
+        || (Backup.IsWorking && Settings.BackupFolder.StartsWith(drive.Root, StringComparison.OrdinalIgnoreCase))
+        || Setup.MemoryCards.WritesTo(drive)
+        || ((Setup.MemoryCards.JobRuns || _autoBackups?.IsRunning == true) && Settings.SavesFolder.StartsWith(drive.Root, StringComparison.OrdinalIgnoreCase));
+
+    // What keeps Loadout Bay busy may have changed: PS2 Setup's busy line is judged again (H5), and the Apps page's (J5).
+    private void BayBusyMayChange(string? property, params string[] names)
+    {
+        if (property is null || names.Contains(property))
+        {
+            Setup.BayBusyChanged();
+            Apps.BayBusyChanged();
+        }
+    }
 
     private void EjectMayChange(string? property, params string[] names)
     {
@@ -472,11 +787,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    // Something started or stopped writing to a drive: Eject and the drive's list ask again whether they may act.
+    // Something started or stopped writing to a drive: Eject and the drive's list ask again whether they may act. The Memory
+    // cards tab may tell it while the window is still being made.
     private void BusyChanged()
     {
-        Target.Eject?.Notify();
-        DriveGames.Notify();
+        Target?.Eject?.Notify();
+        DriveGames?.Notify();
     }
 
     // The Done lines' Eject is for the drive Loadout wrote to, while it stays picked and plugged in.
@@ -598,6 +914,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             _selected = value;
             OnPropertyChanged();
 
+            // PS2 Setup's news that came by itself counts as seen only once shown on that page.
+            Setup.IsPageShown = ReferenceEquals(value.Content, Setup);
+
             // The target picker's drives (and their free space) may have changed since these pages were last open.
             if (ReferenceEquals(value, Pages[0]) || ReferenceEquals(value, Pages[1]) || ReferenceEquals(value, Pages[3]))
             {
@@ -620,6 +939,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             else if (value.Content is SetupViewModel opened)
             {
                 opened.Opened(Installed.IsConnected);
+            }
+            else if (value.Content is SettingsViewModel settings)
+            {
+                // The PS2 Loadout connected to last, for "Automatic backups".
+                settings.ReadAutoBackup();
             }
         }
     }
@@ -648,8 +972,15 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// What closing Loadout would stop: a backup, an install on the PS2, a save or a restore of PS2 Setup, said for the
-    /// question the window asks before it closes; null when nothing runs.
+    /// True while the put-right's answers at a Connect are asked and made (F7), or it writes OPL's card's backup back (J2): an
+    /// update's restart waits.
+    /// </summary>
+    public bool PutRightRuns => _putRights.Answering || _putRights.PuttingBack is not null;
+
+    /// <summary>
+    /// What closing Loadout would stop: a backup, an install on the PS2, a save or a restore of PS2 Setup, the put-right's
+    /// answers at a Connect or its put-back of OPL's card, said for the question the window asks before it closes; null when
+    /// nothing runs.
     /// </summary>
     public string? CloseWarning()
     {
@@ -660,13 +991,21 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 : null;
         // A save or a restore of PS2 Setup: its changes aren't asked about over this, as they are being saved.
         var setup = Setup.IsSaving ? Loadout.Setup.SetupTexts.ClosingWhileSaving : null;
-        var parts = new[] { Backup.RunningBackup, install, setup }.Where(part => part is not null).ToList();
+
+        // The put-right's answers at a Connect, which may change a memory card (F7).
+        var putRight = _putRights.Answering ? Loadout.Cards.CardTexts.ClosingWhilePuttingRight : null;
+
+        // J2: a Connect's put-right writing OPL's card's backup back, a whole write and read again.
+        var putBack = _putRights.PuttingBack is { } card ? Loadout.Cards.CardTexts.ClosingWhilePuttingBack(card) : null;
+        var parts = new[] { Backup.RunningBackup, install, setup, putRight, putBack }.Where(part => part is not null).ToList();
         return parts.Count == 0 ? null : string.Join(" ", parts);
     }
 
     /// <summary>Disposes the page view models. The window calls this when it closes.</summary>
     public void Dispose()
     {
+        // The automatic backup stops without asking.
+        _autoBackups.Dispose();
         Install.Dispose();
         DriveGames.Dispose();
         Backup.Dispose();

@@ -52,6 +52,37 @@ public static class SaveFileReader
         }
     }
 
+    /// <summary>
+    /// The save in a file on this PC, as Add from a file… reads it (off the UI thread): a file larger than any save could be in
+    /// any format, twice <see cref="MostBytes"/>, isn't read into memory, and isn't a save; one that can't be opened says why
+    /// (wording for the UX review), never with its path.
+    /// </summary>
+    public static SaveFileRead ReadFile(string path)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        var name = Path.GetFileName(path);
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (stream.Length > 2L * MostBytes)
+            {
+                return new SaveFileRead(null, $"{name} isn't a PS2 save Loadout can read, or it's damaged.");
+            }
+
+            var bytes = new byte[stream.Length];
+            stream.ReadExactly(bytes);
+            return Read(name, bytes);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new SaveFileRead(null, $"Loadout can't open {name}: it isn't there any more.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new SaveFileRead(null, $"Loadout can't open {name}: {CardTexts.PathFree(ex.Message, path).TrimEnd().TrimEnd('.')}.");
+        }
+    }
+
     internal static bool IsFile(ushort mode) => (mode & KindBits) == (McLayout.Exists | FileBit);
 
     internal static bool IsFolder(ushort mode) => (mode & KindBits) == (McLayout.Exists | McLayout.Folder);

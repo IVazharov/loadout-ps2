@@ -65,6 +65,20 @@ public partial class QuestionDialog : LoadoutWindow
     // The body shown: the question's, or the picked option's (QuestionView.Body).
     private string _body;
 
+    // The title and the kind shown: the question's, or the picked option's and box's (QuestionView.Title, Kind).
+    private string _title;
+    private QuestionKind _kind;
+
+    // The button Enter presses (ShowKind), which the keyboard starts on unless something else takes it; null until the
+    // constructor shows the question's kind.
+    private DialogButton? _default;
+
+    // True while the constructor sets the choice above the picker, before the picker has its option.
+    private bool _settingFirst;
+
+    // True once the question's third button (Question.Alternate) closed the dialog.
+    private bool _alternateChosen;
+
     // The text the dialog last put in the box (QuestionText.Initial, QuestionPicker.TextFor's): while the box still holds
     // it, the user hasn't typed, and a new option puts its own text in.
     private string _putText = string.Empty;
@@ -93,18 +107,13 @@ public partial class QuestionDialog : LoadoutWindow
             MaxHeight = owner.ActualHeight * 0.85;
         }
 
+        _title = question.Title;
         TitleText.Text = question.Title;
         // A path or a link in the body or a note isn't broken after a slash; what is copied stays as it is.
         _body = question.Body;
         BodyText.Text = UserFacingText.KeepPathsWhole(question.Body);
         AutomationProperties.SetName(this, question.Title);
         AutomationProperties.SetHelpText(this, question.Body);
-        if (question.Kind != QuestionKind.Question)
-        {
-            KindIcon.Data = (Geometry)FindResource(question.Kind == QuestionKind.Warn ? "IconWarn" : "IconError");
-            KindIcon.SetResourceReference(Shape.FillProperty, question.Kind == QuestionKind.Warn ? "AppWarn" : "AppError");
-            KindIcon.Visibility = Visibility.Visible;
-        }
 
         if (question.Items is { Count: > 0 } items && question.ChooseItem)
         {
@@ -189,8 +198,9 @@ public partial class QuestionDialog : LoadoutWindow
                 RiskText.Visibility = Visibility.Hidden;
             }
 
-            // Beside a line of text, the choice is as wide as its box, lined up with it.
-            if (question.Text is not null)
+            // Beside a line of text, the choice is as wide as its box, lined up with it; a picker that asks for it takes the
+            // whole width too (Copy to…'s, UX-026).
+            if (question.Text is not null || picker.Stretch)
             {
                 PickerBox.HorizontalAlignment = HorizontalAlignment.Stretch;
             }
@@ -203,35 +213,70 @@ public partial class QuestionDialog : LoadoutWindow
                 rows.Children.Insert(rows.Children.IndexOf(TextRow), PickerRow);
                 rows.Children.Insert(rows.Children.IndexOf(TextRow), ChoiceNoteText);
             }
+
+            // The choice above the picker (Copy to…'s "Backup", the owner's call 1), its first enabled option picked when the one
+            // given can't be; set before the picker's own option is, so the first view is the right one's.
+            if (question.FirstPicker is { } firstPicker)
+            {
+                FirstLabel.Text = firstPicker.Label;
+                AutomationProperties.SetName(FirstBox, firstPicker.Label);
+                FirstBox.ItemsSource = firstPicker.Enabled is { } able
+                    ? firstPicker.Options.Select((option, i) => new ComboBoxItem { Content = option, IsEnabled = i >= able.Count || able[i] }).ToList()
+                    : firstPicker.Options;
+                var at = firstPicker.Selected;
+                if (firstPicker.Enabled is { } can && at >= 0 && at < can.Count && !can[at])
+                {
+                    at = Enumerable.Range(0, firstPicker.Options.Count).FirstOrDefault(i => i >= can.Count || can[i], at);
+                }
+
+                _settingFirst = true;
+                FirstBox.SelectedIndex = at;
+                _settingFirst = false;
+                FirstRow.Visibility = Visibility.Visible;
+            }
+
+            // The box under the items (Copy to…'s "Delete them from … once copied"), off as the dialog opens; one that can't be
+            // ticked says why under it, which a screen reader reads as its help.
+            if (question.Check is { } check)
+            {
+                TickLabel.Text = check.Label;
+                AutomationProperties.SetName(TickBox, check.Label.Replace("_", string.Empty, StringComparison.Ordinal));
+                TickBox.IsEnabled = check.Enabled;
+                TickBox.Visibility = Visibility.Visible;
+                if (!check.Enabled && !string.IsNullOrWhiteSpace(check.Reason))
+                {
+                    TickReason.Text = check.Reason;
+                    TickReason.Visibility = Visibility.Visible;
+                    AutomationProperties.SetHelpText(TickBox, check.Reason);
+                }
+            }
+        }
+
+        if (ShowsOwnNote)
+        {
+            ShowNote(question.Note, question.NoteIsWarning);
         }
 
         ConfirmButton.Content = question.ConfirmLabel;
         CancelButton.Content = question.CancelLabel;
+        if (question.Alternate is { } alternate)
+        {
+            AlternateLabel.Text = alternate;
+            AutomationProperties.SetName(AlternateButton, alternate.Replace("_", string.Empty, StringComparison.Ordinal));
+            AlternateButton.Visibility = Visibility.Visible;
+        }
 
         // A message has nothing to confirm: its one button closes it.
-        var message = question.ConfirmLabel.Length == 0;
-        if (message)
+        if (question.ConfirmLabel.Length == 0)
         {
             ConfirmButton.Visibility = Visibility.Collapsed;
         }
 
-        // Amber never pulls towards data loss: a destructive action is a secondary button in the error colour,
-        // and the safe choice is the default. A notice's action is a side trip (open a folder), so Close is the default.
-        // A warning about a change that keeps the old files has Cancel as the default too, but a plain Confirm: red is for
-        // what is lost for good.
-        var defaultButton = question.Destructive || question.CancelIsDefault || confirmAction is not null || message ? CancelButton : ConfirmButton;
-        defaultButton.IsDefault = true;
-        if (question.Destructive)
-        {
-            ConfirmButton.SetResourceReference(ForegroundProperty, "AppError");
-        }
-        else if (confirmAction is null && !question.CancelIsDefault)
-        {
-            ConfirmButton.SetResourceReference(StyleProperty, "PrimaryButton");
-        }
+        ShowKind(question.Kind, question.CancelIsDefault);
 
         // After the buttons have their styles: the first view may turn Confirm off. An option that can't be picked gives way
-        // to the first that can; with none, it stays, and its view says why Confirm is off.
+        // to the first that can; with none, it stays, and its view says why Confirm is off. A picker with no option at all
+        // still gets the view of none from ShowFor, which says why.
         if (question.Picker is { } first)
         {
             var selected = first.Selected;
@@ -242,6 +287,10 @@ public partial class QuestionDialog : LoadoutWindow
             }
 
             PickerBox.SelectedIndex = selected;
+            if (PickerBox.SelectedIndex < 0 && question.ShowFor is not null)
+            {
+                ShowOption();
+            }
         }
 
         if (question.Text is not null)
@@ -272,7 +321,7 @@ public partial class QuestionDialog : LoadoutWindow
             }
             else
             {
-                defaultButton.Focus();
+                ButtonOf(_default ?? DialogButton.Confirm).Focus();
             }
         };
     }
@@ -302,20 +351,36 @@ public partial class QuestionDialog : LoadoutWindow
     }
 
     // The option picked and the text typed (trimmed), when the question has a Picker (and Text) and Confirm was chosen;
-    // with ChooseItem, the item chosen from the list too.
+    // with ChooseItem, the item chosen from the list too; with a box, whether it was ticked. A new dialog each time, so
+    // nothing is kept from one to the next.
     public static QuestionAnswer? Answer(Window owner, Question question) => Answer(owner, question, dialog => dialog.ShowDialog());
 
     // Answer with the dialog shown by show, ShowDialog in the app (the off-screen checks drive it without a window).
     internal static QuestionAnswer? Answer(Window? owner, Question question, Func<QuestionDialog, bool?> show)
     {
         var dialog = new QuestionDialog(owner, question, null);
+
+        // A question with a third button and no picker (the owner's call 6): Confirm or that button, never Cancel.
+        if (question is { Alternate: not null, Picker: null })
+        {
+            return dialog.Run(show) ? new QuestionAnswer(-1, string.Empty) { Alternate = dialog._alternateChosen } : null;
+        }
+
         return dialog.Run(show) && dialog.PickerBox.SelectedIndex >= 0
             ? new QuestionAnswer(dialog.PickerBox.SelectedIndex, dialog.AnswerBox.Text.Trim())
             {
                 Item = question.ChooseItem && dialog.ChoiceList.SelectedIndex >= 0 ? dialog.ChoiceList.SelectedIndex : null,
+                Checked = dialog.Ticked,
+                First = question.FirstPicker is not null && dialog.FirstBox.SelectedIndex >= 0 ? dialog.FirstBox.SelectedIndex : null,
             }
             : null;
     }
+
+    // True while the question's box shows ticked; one that can't be ticked never is.
+    private bool Ticked => TickBox.Visibility == Visibility.Visible && TickBox.IsEnabled && TickBox.IsChecked == true;
+
+    // True when the question's own note shows (Question.Note): it has one, and no picker, line of text or item's view gives one.
+    private bool ShowsOwnNote => _question is { Picker: null, Text: null, ItemShow: null, Note.Length: > 0 };
 
     private static bool HasText(string text) => text.Any(char.IsLetterOrDigit);
 
@@ -432,16 +497,49 @@ public partial class QuestionDialog : LoadoutWindow
         }
     }
 
-    // The picker's option decides the items, the note, and whether Confirm can be pressed; while the user hasn't typed,
-    // it puts its own text in the box (QuestionPicker.TextFor), which the text's check then judges.
-    private void PickerBox_OnSelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void PickerBox_OnSelectionChanged(object sender, SelectionChangedEventArgs e) => ShowOption();
+
+    // The choice above the picker changes what its option shows (Question.ShowWith), as Copy to…'s "Backup" does.
+    private void FirstBox_OnSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_question.Picker is not { } picker || PickerBox.SelectedIndex < 0)
+        if (!_settingFirst)
+        {
+            ShowOption();
+        }
+    }
+
+    // Ticking the box or clearing it changes what the option shows (Question.ShowFor), as Copy to…'s moving does.
+    private void TickBox_OnChanged(object sender, RoutedEventArgs e) => ShowOption();
+
+    // The picker's option, with the box's state, decides the items, the note, and whether Confirm can be pressed, and may
+    // change the title, the body, the kind and the default button (Question.ShowFor, else QuestionPicker.Show); while the
+    // user hasn't typed, it puts its own text in the box (QuestionPicker.TextFor), which the text's check then judges.
+    private void ShowOption()
+    {
+        if (_question.Picker is not { } picker)
         {
             return;
         }
 
-        var view = picker.Show(PickerBox.SelectedIndex);
+        var index = PickerBox.SelectedIndex;
+        QuestionView view;
+        if (_question.ShowWith is { } showWith && _question.FirstPicker is not null)
+        {
+            view = showWith(Math.Max(0, FirstBox.SelectedIndex), index, Ticked);
+        }
+        else if (_question.ShowFor is { } showFor)
+        {
+            view = showFor(index, Ticked);
+        }
+        else if (index >= 0)
+        {
+            view = picker.Show(index);
+        }
+        else
+        {
+            return;
+        }
+
         ItemList.ItemsSource = Listed(view.Items, view.ItemTips, view);
         if (picker.RiskLine is not null)
         {
@@ -462,23 +560,76 @@ public partial class QuestionDialog : LoadoutWindow
             ConfirmButton.Content = label;
         }
 
-        if (view.Body is { } body)
-        {
-            _body = body;
-            BodyText.Text = UserFacingText.KeepPathsWhole(body);
-            AutomationProperties.SetHelpText(this, body);
-        }
+        // A body, title, kind or default of the view's own, else the question's (Copy to…'s Warn, Cancel the default, once its
+        // box is ticked, and its Question again once it is cleared).
+        _body = view.Body ?? _question.Body;
+        BodyText.Text = UserFacingText.KeepPathsWhole(_body);
+        AutomationProperties.SetHelpText(this, _body);
+        _title = view.Title ?? _question.Title;
+        TitleText.Text = _title;
+        AutomationProperties.SetName(this, _title);
+        ShowKind(view.Kind ?? _question.Kind, view.CancelIsDefault ?? _question.CancelIsDefault);
 
         _view = view;
-        if (picker.TextFor is { } textFor && _question.Text is not null && string.Equals(AnswerBox.Text, _putText, StringComparison.Ordinal))
+        if (picker.TextFor is { } textFor && index >= 0 && _question.Text is not null && string.Equals(AnswerBox.Text, _putText, StringComparison.Ordinal))
         {
-            AnswerBox.Text = textFor(PickerBox.SelectedIndex);
+            AnswerBox.Text = textFor(index);
             AnswerBox.CaretIndex = AnswerBox.Text.Length;
             _putText = AnswerBox.Text;
         }
 
         ShowItem();
     }
+
+    // The kind shown and its icon, which button Enter presses, and where the keyboard goes when that changes: the one place
+    // for them, which the constructor calls with the question's and each view of a picker's option with its own. The
+    // sound plays once, in Run, for the kind the dialog opens with; a view's later kind is silent. The default is
+    // DialogDefault.Of's: amber never pulls towards data loss, so a destructive action is a secondary button in the error
+    // colour and the safe choice is the default; a warning about a change that keeps the old files has Cancel as the
+    // default too, but a plain Confirm, as red is for what is lost for good. A view that moves the default off the button
+    // that has the keyboard moves the keyboard with it (DialogDefault.FocusAfter), as that button would take Enter itself:
+    // Alt+D ticking Copy to…'s box leaves the keyboard on Confirm, and Enter then cancels.
+    private void ShowKind(QuestionKind kind, bool cancelIsDefault)
+    {
+        _kind = kind;
+        if (kind == QuestionKind.Question)
+        {
+            // A question whose option or box can make it a warning keeps the icon's room, so its text never moves as the icon
+            // comes and goes (Copy to…'s box; the UX review's UX-036).
+            KindIcon.Visibility = _question.ShowFor is not null || _question.Check is not null ? Visibility.Hidden : Visibility.Collapsed;
+        }
+        else
+        {
+            KindIcon.Data = (Geometry)FindResource(kind == QuestionKind.Warn ? "IconWarn" : "IconError");
+            KindIcon.SetResourceReference(Shape.FillProperty, kind == QuestionKind.Warn ? "AppWarn" : "AppError");
+            KindIcon.Visibility = Visibility.Visible;
+        }
+
+        var before = _default;
+        var now = DialogDefault.Of(_question.Destructive, cancelIsDefault, notice: _confirmAction is not null, message: _question.ConfirmLabel.Length == 0);
+        _default = now;
+        ConfirmButton.IsDefault = now == DialogButton.Confirm;
+        CancelButton.IsDefault = now == DialogButton.Cancel;
+        if (_question.Destructive)
+        {
+            ConfirmButton.SetResourceReference(ForegroundProperty, "AppError");
+        }
+        else if (_confirmAction is null && !cancelIsDefault)
+        {
+            ConfirmButton.SetResourceReference(StyleProperty, "PrimaryButton");
+        }
+        else
+        {
+            ConfirmButton.ClearValue(StyleProperty);
+        }
+
+        if (before is { } was && DialogDefault.FocusAfter(was, now, ButtonOf(was).IsKeyboardFocusWithin) is { } next)
+        {
+            ButtonOf(next).Focus();
+        }
+    }
+
+    private Button ButtonOf(DialogButton button) => button == DialogButton.Cancel ? CancelButton : ConfirmButton;
 
     // With ChooseItem and ItemShow, the item chosen decides the note, Confirm's label and whether it is on, after the
     // picker's view (PS2BBL Add…'s "_Next…" for "Another program on the PS2…").
@@ -502,12 +653,12 @@ public partial class QuestionDialog : LoadoutWindow
 
     private bool Run(Func<QuestionDialog, bool?> show)
     {
-        // The sounds MessageBox played.
-        if (_question.Kind == QuestionKind.Warn)
+        // The sounds MessageBox played, for the kind the dialog opens with.
+        if (_kind == QuestionKind.Warn)
         {
             SystemSounds.Exclamation.Play();
         }
-        else if (_question.Kind == QuestionKind.Error)
+        else if (_kind == QuestionKind.Error)
         {
             SystemSounds.Hand.Play();
         }
@@ -534,6 +685,13 @@ public partial class QuestionDialog : LoadoutWindow
         StaticPropertyChanged?.Invoke(null, new PropertyChangedEventArgs(nameof(IsOpen)));
     }
 
+    // The third button (Question.Alternate) closes the dialog as Confirm does, saying it was chosen.
+    private void Alternate_OnClick(object sender, RoutedEventArgs e)
+    {
+        _alternateChosen = true;
+        DialogResult = true;
+    }
+
     private void Confirm_OnClick(object sender, RoutedEventArgs e)
     {
         if (_confirmAction is null)
@@ -557,10 +715,10 @@ public partial class QuestionDialog : LoadoutWindow
 
     // What MessageBox copies, without its dashes: the title, the body (with the risk line while it shows) and the items,
     // under the picker's heading for them when it has one ("Restoring this version changes:"), which gives their arrows
-    // their direction.
+    // their direction; then the notes.
     private string PlainText()
     {
-        var parts = new List<string> { _question.Title, _body };
+        var parts = new List<string> { _title, _body };
         if (_view is { ShowsRiskLine: true } && _question.Picker?.RiskLine is { } risk)
         {
             parts.Add(risk);
@@ -581,6 +739,10 @@ public partial class QuestionDialog : LoadoutWindow
         if (_view is { Note.Length: > 0 } view)
         {
             parts.Add(view.Note);
+        }
+        else if (ShowsOwnNote)
+        {
+            parts.Add(_question.Note);
         }
 
         return string.Join(Environment.NewLine + Environment.NewLine, parts);

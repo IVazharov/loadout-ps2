@@ -31,6 +31,34 @@ public sealed record PageStatus(StatusKind Kind, string Headline, string Detail 
     public static PageStatus NoAddress { get; } = Warn("No PS2 address", "Enter it in Settings.");
 
     /// <summary>
+    /// A page waiting for Loadout Bay's turn as <paramref name="waiting"/>: Busy "Waiting for Loadout Bay" / "Artwork is using
+    /// it.", or "The job before it is using it." behind its own page's (the UX review's UX-043).
+    /// </summary>
+    public static PageStatus WaitingFor(Loadout.Bay.BayUse holder, Loadout.Bay.BayUse waiting) =>
+        Busy(Loadout.Bay.BayTurn.Waiting, Loadout.Bay.BayTurn.UsingIt(holder, waiting));
+
+    /// <summary>
+    /// A card job's or the automatic backup's news (Core's <see cref="Loadout.Cards.CardNews"/>) as a status shows it, with its
+    /// link at the right (the owner's call 4 of task 18's fix round 7a).
+    /// </summary>
+    public static PageStatus Of(Loadout.Cards.CardNews news)
+    {
+        ArgumentNullException.ThrowIfNull(news);
+        var status = news.Kind switch
+        {
+            Loadout.Cards.CardNewsKind.Busy => Busy(news.Headline, news.Detail),
+            Loadout.Cards.CardNewsKind.Ok => Ok(news.Headline, news.Detail),
+            Loadout.Cards.CardNewsKind.Warn => Warn(news.Headline, news.Detail),
+            Loadout.Cards.CardNewsKind.Info => Idle(news.Headline, news.Detail),
+            _ => Error(news.Headline, news.Detail),
+        };
+        return news.Link is { } link ? status with { Link = link.Label, CardLink = link } : status;
+    }
+
+    /// <summary>A card job's news link (Put it back, Show memory card 2, Open the backup, Show in folder) behind <see cref="Link"/>; null for none.</summary>
+    public Loadout.Cards.CardNewsLink? CardLink { get; init; }
+
+    /// <summary>
     /// A Loadout Bay failure in a detail line. Without an answer, Install and Artwork point to Connect and
     /// Find Bay, which search the network; they don't search themselves.
     /// </summary>

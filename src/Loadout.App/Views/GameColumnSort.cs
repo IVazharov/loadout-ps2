@@ -8,6 +8,22 @@ using Loadout.App.Controls;
 
 namespace Loadout.App;
 
+/// <summary>
+/// Rows that sort themselves (the Memory cards tab's save list, whose locked group stays last): a header's click, or the
+/// header menu's Sort by, hands them the column's path and direction instead of sorting the list in place.
+/// </summary>
+public interface ISortsByColumn
+{
+    /// <summary>The path the rows are sorted by now.</summary>
+    string SortPath { get; }
+
+    /// <summary>True while they are sorted from last to first.</summary>
+    bool SortDescending { get; }
+
+    /// <summary>Sorts them by the column of <paramref name="path"/>.</summary>
+    void SortBy(string path, bool descending);
+}
+
 public static class GameColumnSort
 {
     private static readonly DependencyProperty EnabledProperty = DependencyProperty.RegisterAttached(
@@ -65,21 +81,20 @@ public static class GameColumnSort
         ArgumentNullException.ThrowIfNull(list);
         ArgumentNullException.ThrowIfNull(column);
         var path = PathOf(column);
-        if (path is null || list.ItemsSource is not IList source || source.Count == 0)
+        var sorts = list.ItemsSource as ISortsByColumn;
+        if (path is null || list.ItemsSource is not IList source || (source.Count == 0 && sorts is null))
         {
             return;
         }
 
         var descending = TableColumns.GetSortDirection(column) == TableSort.Ascending;
-        if (list.View is GridView view)
+        MarkSorted(list, column, descending);
+        if (sorts is not null)
         {
-            foreach (var other in view.Columns)
-            {
-                TableColumns.SetSortDirection(other, TableSort.None);
-            }
+            sorts.SortBy(path, descending);
+            return;
         }
 
-        TableColumns.SetSortDirection(column, descending ? TableSort.Descending : TableSort.Ascending);
         var rows = new object[source.Count];
         source.CopyTo(rows, 0);
         Array.Sort(rows, (left, right) =>
@@ -92,6 +107,34 @@ public static class GameColumnSort
         {
             source.Add(row);
         }
+    }
+
+    /// <summary>
+    /// Marks, for the header's chevron, the column rows that sort themselves (<see cref="ISortsByColumn"/>) are sorted by: a
+    /// list made again as its page shows gets the session's sort back on its header.
+    /// </summary>
+    public static void ShowSort(ListView list)
+    {
+        ArgumentNullException.ThrowIfNull(list);
+        if (list.ItemsSource is ISortsByColumn sorts && list.View is GridView view
+            && view.Columns.FirstOrDefault(column => PathOf(column) == sorts.SortPath) is { } sorted)
+        {
+            MarkSorted(list, sorted, sorts.SortDescending);
+        }
+    }
+
+    // The column's chevron set, the others' cleared.
+    private static void MarkSorted(ListView list, GridViewColumn column, bool descending)
+    {
+        if (list.View is GridView view)
+        {
+            foreach (var other in view.Columns)
+            {
+                TableColumns.SetSortDirection(other, TableSort.None);
+            }
+        }
+
+        TableColumns.SetSortDirection(column, descending ? TableSort.Descending : TableSort.Ascending);
     }
 
     // Values of one comparable type (numbers, dates) compare as themselves, so Size sorts by its

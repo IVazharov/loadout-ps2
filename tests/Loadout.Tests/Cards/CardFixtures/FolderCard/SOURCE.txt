@@ -1,0 +1,119 @@
+PCSX2 folder memory card fixture for Task 11b (project 3, Memory cards). Made by tester E on 2026-12-11, 13:07:00 to
+13:07:38 local time (UTC+2), and read back 13:07:57 to 13:08:24.
+
+Mcd-p3e-folder.ps2\ is the card directory exactly as PCSX2 left it in its memcards folder after a clean close
+(pcsx2-close.ps1), copied byte for byte with every _pcsx2_* file (Python shutil.copytree with copy2; each file's SHA-256
+compared with the card's afterwards: all equal).
+
+Build: worktree C:\repos\loadout-wt-p3 at 95202604365ddc614744251b575a18566d0c90b0 (9520260), VERSION 0.12.0-dev.188.
+loadout-bay.elf SHA-256 93ceda93d78b04340ece1c64342fb2be82b382c061e32befcaab29d2091f4550; the Bay answered
+"Loadout Bay 0.12.0-dev.188, protocol 8, hard disk found." Started in PCSX2 2.8.2 (pcsx2-qt 2.8.2.0, BIOS romver
+0160EC20020319, Europe v01.60) with pcsx2-run-elf.ps1, so it ran from memory (pcsx2-qt -fastboot -elf <elf>). Commands:
+Loadout.SpeedTest of the same worktree (tools\Loadout.SpeedTest\bin\Release\net10.0, no source newer than it), each
+command its own connection, against 192.168.77.2. The card was PCSX2's slot 2 (memory card 2, mc1:), set in PCSX2.ini
+[MemoryCards] Slot2_Filename = Mcd-p3e-folder.ps2, Slot2_Enable = true.
+
+How it was made:
+  A directory Mcd-p3e-folder.ps2 holding only an empty _pcsx2_superblock (0 bytes: "created, never formatted"), then
+  PCSX2 started with the Bay, and (every command with 192.168.77.2 first; <s> = the scratch folder of the saves):
+    bay                         -> Loadout Bay 0.12.0-dev.188, protocol 8, hard disk found.
+    console                     -> romver=0160EC20020319 ...
+    card info                   -> Memory card 1: Ps2 | 7884 KB free | size not known | not swapped
+                                   Memory card 2: Ps2Unformatted | 0 KB free | size not known | not swapped
+    path list mc1:/             -> Loadout Bay found no formatted PS2 memory card in slot 2. (status -19)
+    card format 2 --confirmed   -> Formatted memory card 2.
+    card info                   -> Memory card 2: Ps2 | 8000 KB free | size not known | not swapped
+    path list mc1:/             -> 0 entries
+    path class mc1:/BASLUS-99911BWNETCNF -> Confirm: Loadout asks before it changes a memory card.
+    path mkdir mc1:/BASLUS-99911BWNETCNF --confirmed -> Made the folder mc1:/BASLUS-99911BWNETCNF.
+    path put <s>/BASLUS-99911BWNETCNF/list.ico mc1:/BASLUS-99911BWNETCNF/list.ico --new-card-file --confirmed
+                                -> Wrote 2500 bytes ..., SHA-256 80168c04...491524a.
+    path put <s>/BASLUS-99911BWNETCNF/data.bin mc1:/BASLUS-99911BWNETCNF/data.bin --new-card-file --confirmed
+                                -> Wrote 4097 bytes ..., SHA-256 3ecd5278...899fdfd.
+    path put <s>/BASLUS-99911BWNETCNF/icon.sys mc1:/BASLUS-99911BWNETCNF/icon.sys --new-card-file --confirmed
+                                -> Wrote 964 bytes ..., SHA-256 45facbb1...d8fef97.
+    path mkdir mc1:/BESLES-99912DATA-SYSTEM --confirmed -> Made the folder mc1:/BESLES-99912DATA-SYSTEM.
+    path put <s>/BESLES-99912DATA-SYSTEM/list.ico mc1:/BESLES-99912DATA-SYSTEM/list.ico --new-card-file --confirmed
+                                -> Wrote 1024 bytes ..., SHA-256 e5d3668c...3b8d416.
+    path put <s>/BESLES-99912DATA-SYSTEM/SAVE0.DAT mc1:/BESLES-99912DATA-SYSTEM/SAVE0.DAT --new-card-file --confirmed
+                                -> Wrote 3000 bytes ..., SHA-256 24995dae...6ade3b1fb.
+    path put <s>/BESLES-99912DATA-SYSTEM/icon.sys mc1:/BESLES-99912DATA-SYSTEM/icon.sys --new-card-file --confirmed
+                                -> Wrote 964 bytes ..., SHA-256 17aa12b6...c143a78.
+    path list mc1:/             -> BASLUS-99911BWNETCNF/ | folder | 2026-12-11 11:09:13 UTC | mode 0x8427
+                                   BESLES-99912DATA-SYSTEM/ | folder | 2026-12-11 11:09:19 UTC | mode 0x8427
+    path list mc1:/BASLUS-99911BWNETCNF
+                                -> list.ico | 2500 bytes | 2026-12-11 11:09:10 UTC | mode 0x8417
+                                   data.bin | 4097 bytes | 2026-12-11 11:09:12 UTC | mode 0x8417
+                                   icon.sys | 964 bytes | 2026-12-11 11:09:13 UTC | mode 0x8417
+    path list mc1:/BESLES-99912DATA-SYSTEM
+                                -> list.ico | 1024 bytes | 2026-12-11 11:09:16 UTC | mode 0x8417
+                                   SAVE0.DAT | 3000 bytes | 2026-12-11 11:09:18 UTC | mode 0x8417
+                                   icon.sys | 964 bytes | 2026-12-11 11:09:19 UTC | mode 0x8417
+    path setinfo mc1:/BESLES-99912DATA-SYSTEM/SAVE0.DAT --mode 0x3 --confirmed
+                                -> Set ...SAVE0.DAT: created as it was, modified as it was, mode 0x0003.
+    path list mc1:/BESLES-99912DATA-SYSTEM
+                                -> SAVE0.DAT | 3000 bytes | 2026-12-11 11:09:18 UTC | mode 0x8413 (the others as before)
+    card info                   -> Memory card 2: Ps2 | 7979 KB free | size not known | not swapped
+  Every command answered status 0 except the first path list (-19, the card not yet formatted). Then pcsx2-close.ps1.
+  Times on the card are PCSX2's clock, which runs ahead of the PC's (about 1 min 50 s here).
+
+THE MODE SET ON SAVE0.DAT IS NOT IN THE FIXTURE: PCSX2 did not write SAVE0.DAT's _pcsx2_meta file again after the
+PATH_SETINFO (it still says 0x8417, written when the file's data was), and after a restart the Bay lists SAVE0.DAT as
+mode 0x8417. Its _pcsx2_index line was rewritten, unchanged. Since the meta file wins over the index (research 1.4),
+a later check showed times set with setinfo on a file are lost the same way after a restart, while a folder's times
+(index $ROOT, no _pcsx2_meta_directory) are kept.
+
+The two folders' names, and PCSX2's filter: with Loadout Bay started as an ELF, PCSX2 2.8.2 logs "Serial: loadout-bay"
+but indexes the folder card with filter "" (emulog.txt: FolderMcd: Indexing slot 1 with filter ""). Then a folder is
+loaded only if its name contains DATA-SYSTEM or BWNETCNF, case-sensitively; the ELF's name does not count. Tried with
+folders on this card after a restart: BASLUS-99921DATA-SYSTEM and BASLUS-99922BWNETCNF listed; BASLUS-99923LOADOUT-BAY,
+BASLUS-99924data-system, BASLUS-99911loadout-bay and BESLES-99912loadout-bay hidden (path list mc1:/ omitted them, and
+path list of each answered -2). Whatever the name, PCSX2 writes a folder the Bay makes to the host; only a later run
+hides it. So the saves are named BASLUS-99911BWNETCNF (contains BWNETCNF) and BESLES-99912DATA-SYSTEM (contains
+DATA-SYSTEM). Loadout matches its system folders by whole name (B?DATA-SYSTEM), so neither is one of them. Checked by
+the read-back below: both folders and all six files listed after a restart.
+
+The saves (made by the tester's own scratch Python, not taken from a fixture): byte k (from 0) of a save's n-th data
+file is (k * 7 + n) & 0xFF, as in fixtures\SOURCE.txt. icon.sys: 964 bytes, magic PS2D, kind 0, line 2 at byte 12,
+background opacity 0x60, corners (40,60,120) (40,60,120) (10,10,40) (10,10,40), three lights and ambient, title
+"LOADOUT TEST" + "FOLDER SAVE 1" (or 2) in ASCII, list/copy/delete icon names all "list.ico". list.ico is NOT a valid
+icon model (pattern bytes only).
+  BASLUS-99911BWNETCNF: list.ico 2,500 bytes (n=1), data.bin 4,097 bytes (n=2), icon.sys (written last)
+  BESLES-99912DATA-SYSTEM: list.ico 1,024 bytes (n=1), SAVE0.DAT 3,000 bytes (n=2), icon.sys (written last)
+
+Read back (PCSX2 started again with the same card, 13:07:57): card info -> Memory card 2: Ps2 | 7979 KB free;
+path list mc1:/ and of each folder -> the same names, sizes, times and modes as above, except SAVE0.DAT mode 0x8417;
+path get of each of the six files -> SHA-256 and bytes equal to what was written (cmp). After pcsx2-close.ps1 the card
+directory still equalled this copy file for file (PCSX2 wrote nothing in a run that wrote nothing).
+
+The tree (path | bytes | SHA-256):
+  Mcd-p3e-folder.ps2/_pcsx2_superblock | 8192 | 84690a848d698c35d4977cb8057bb283bc50d1a2f1ba989558fe65199a34e91e
+  Mcd-p3e-folder.ps2/BASLUS-99911BWNETCNF/_pcsx2_index | 269 | d3a4a0d3a68a275068807e6bd38dc97ae89f2277466dd679ed6146684d867be2
+  Mcd-p3e-folder.ps2/BASLUS-99911BWNETCNF/data.bin | 4097 | 3ecd5278a1cee700b9b86b8e4f2574ce416e86c7f0f58cff72f84b32f899fdfd
+  Mcd-p3e-folder.ps2/BASLUS-99911BWNETCNF/icon.sys | 964 | 45facbb13e0b21d12a760f4ac3cbaafb4877c78e7a264b0352e1498fbd8fef97
+  Mcd-p3e-folder.ps2/BASLUS-99911BWNETCNF/list.ico | 2500 | 80168c04173d74c022281cdd0fbfc2bf4fb8dc7c1a7e364974fae1bf6491524a
+  Mcd-p3e-folder.ps2/BASLUS-99911BWNETCNF/_pcsx2_meta/data.bin | 512 | 7f9f27666de3e90eb6bc3e0ba97f2a82a5564e5c42602c11f0497dea15e10ede
+  Mcd-p3e-folder.ps2/BASLUS-99911BWNETCNF/_pcsx2_meta/icon.sys | 512 | b090a02822f84aac63c3092d055d00837e316348c0b927b4ca1755213bc62539
+  Mcd-p3e-folder.ps2/BASLUS-99911BWNETCNF/_pcsx2_meta/list.ico | 512 | 18f13788498f953f3759951f50a061c9d97cb185e4254926835040d87462ec35
+  Mcd-p3e-folder.ps2/BESLES-99912DATA-SYSTEM/SAVE0.DAT | 3000 | 24995dae024325d18ea1493d9e7992788e6aa669df576a8d33b11346ade3b1fb
+  Mcd-p3e-folder.ps2/BESLES-99912DATA-SYSTEM/_pcsx2_index | 270 | 0c49fc3c2f51ada45f79922fc94edca60607f801f443708441acc09064a5a03d
+  Mcd-p3e-folder.ps2/BESLES-99912DATA-SYSTEM/icon.sys | 964 | 17aa12b6fb7a4c5eb246d448ba0d4ef631a0fd29704498f65d2ff3c40c143a78
+  Mcd-p3e-folder.ps2/BESLES-99912DATA-SYSTEM/list.ico | 1024 | e5d3668c0de55a2cbcb398253ca48b100ae59af4ec2a7214672db89033b8d416
+  Mcd-p3e-folder.ps2/BESLES-99912DATA-SYSTEM/_pcsx2_meta/SAVE0.DAT | 512 | 191ad08684c93bcf975f4c369303c8adace1b558feeb8632b67ea7f54022de0d
+  Mcd-p3e-folder.ps2/BESLES-99912DATA-SYSTEM/_pcsx2_meta/icon.sys | 512 | 5cd780822f04c49fa4933050a1c3d0d2fdb80fe2710064a84206109d254270ca
+  Mcd-p3e-folder.ps2/BESLES-99912DATA-SYSTEM/_pcsx2_meta/list.ico | 512 | ab62f73a4f20d9187a6f286ede497a2af978cf82e20855ff365b336e7a614002
+  No _pcsx2_meta_directory (both folders mode 0x8427), no root _pcsx2_index, nothing else.
+
+What the files hold:
+  _pcsx2_superblock: "Sony PS2 Memory Card Format 1.1.0.0" (the ROM 1.60 MCMAN's), page 512, 16 pages per block,
+    0x30 clusters per card 0x2000, 0x34 alloc_offset 0x29, 0x38 alloc_end 0x1FF0 (8176, not 8135), 0x40/0x44 backup
+    blocks 0x3FF/0x3FE, 0x50 ifc_list[0] 8, 0xD0 FF x 128, 0x150 02 2B 00 00, 0x154 0x400, 0x158 0x100, 0x15C 8,
+    0x160 FFFFFFFF, 0x170 0x1F41 (8001), 0x17C FFFFFFFF; FF from 0x180 to the end.
+  _pcsx2_index: rapidyaml's flow style on one line, keys unquoted, no line end at all, e.g.
+    {$ROOT: {timeCreated: 1797019748,timeModified: 1797019753},list.ico: {order: 1,timeCreated: 1797019750,timeModified: 1797019750},data.bin: {order: 2,timeCreated: 1797019752,timeModified: 1797019752},icon.sys: {order: 3,timeCreated: 1797019753,timeModified: 1797019753}}
+    {$ROOT: {timeCreated: 1797019755,timeModified: 1797019759},list.ico: {order: 1,timeCreated: 1797019756,timeModified: 1797019756},SAVE0.DAT: {order: 2,timeCreated: 1797019757,timeModified: 1797019758},icon.sys: {order: 3,timeCreated: 1797019759,timeModified: 1797019759}}
+    Times are Japan time written as UTC: minus 32,400 s gives UTC (1797019748 = 2026-12-11 11:09:08 UTC).
+  _pcsx2_meta/<file>: one per file, as every file the Bay wrote has mode 0x8417 (no 0x0080 bit), not PCSX2's default
+    0x8497. Each is the 512-byte entry: mode 0x8417, length, created and modified (Japan time, equal to the index's),
+    the cluster PCSX2 gave it in memory (data.bin 7, icon.sys 13, list.ico 4; SAVE0.DAT 17, icon.sys 21, list.ico 16),
+    dir_entry 0, attr 0, the name at 0x40, zeroes elsewhere.

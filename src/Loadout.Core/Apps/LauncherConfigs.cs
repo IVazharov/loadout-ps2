@@ -323,12 +323,13 @@ public static class LauncherConfigs
     /// Adds Loadout Bay to every settings file on the PS2 that a launcher reads and that can take it: reads each file,
     /// adds the item and writes it back with the user's yes (Loadout Bay keeps the old file as <c>.bak</c>). With
     /// <paramref name="copies"/>, each file is first copied to this PC as PS2 Setup copies the files it replaces, all of
-    /// this call's in one folder under <paramref name="copiesRoot"/> (<see cref="SetupCopies.DefaultRoot"/> when null), so
-    /// PS2 Setup's Restore previous menu… can bring it back; a file whose copy can't be kept isn't written, and the result
-    /// says why. A file that a launcher doesn't read, because another one of higher priority shadows it, is never
-    /// written, nor HOSDMenu's menu on a PSBBN Definitive disk, which PSBBN's installer writes again at each sync. Changes
-    /// nothing, and says why, when Loadout couldn't read the launchers' settings, Loadout Bay isn't on the hard disk, no
-    /// launcher has a menu to add to, or Loadout Bay's guard refuses the file (a multi-install memory card, for one).
+    /// this call's in one folder under <paramref name="copiesRoot"/> (<see cref="SetupCopies.DefaultRoot"/> when null) and
+    /// each with <paramref name="info"/>'s console key, so PS2 Setup's Restore previous menu… can bring it back; a file
+    /// whose copy can't be kept isn't written, and the result says why. A file that a launcher doesn't read, because
+    /// another one of higher priority shadows it, is never written, nor HOSDMenu's menu on a PSBBN Definitive disk, which
+    /// PSBBN's installer writes again at each sync. Changes nothing, and says why, when Loadout couldn't read the
+    /// launchers' settings, Loadout Bay isn't on the hard disk, no launcher has a menu to add to, or Loadout Bay's guard
+    /// refuses the file (a multi-install memory card, for one).
     /// </summary>
     public static async Task<BayEntryResult> AddAsync(
         LoadoutBayClient bay, BayConsoleInfo info, CancellationToken cancellationToken, SetupCopyStore? copies = null, string? copiesRoot = null)
@@ -359,7 +360,7 @@ public static class LauncherConfigs
         var reasons = new List<string>();
         var files = new List<BayEntryFile>();
         var perhaps = new List<BayEntryFile>();
-        var kept = copies is null ? null : new SaveCopies(copies, copiesRoot ?? SetupCopies.DefaultRoot, DateTimeOffset.Now);
+        var kept = copies is null ? null : new SaveCopies(copies, copiesRoot ?? SetupCopies.DefaultRoot, DateTimeOffset.Now, info.ConsoleKey);
         var wrote = false;
         var failed = false;
         foreach (var (launcher, name) in effective)

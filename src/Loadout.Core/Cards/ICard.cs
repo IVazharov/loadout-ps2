@@ -1,0 +1,225 @@
+using Loadout.Bay;
+
+namespace Loadout.Cards;
+
+/// <summary>
+/// A card the Memory cards tab lists and changes: a memory card in the PS2, OPL's game card on its hard disk or on a drive,
+/// a PCSX2 card, or a whole-card backup (only read). Folder names are the card's, a byte a character (Latin-1).
+/// </summary>
+public interface ICard
+{
+    /// <summary>The card, as backups and card jobs name it.</summary>
+    CardSource Source { get; }
+
+    /// <summary>What the card is, which decides the rules that apply to it.</summary>
+    CardKind Kind { get; }
+
+    /// <summary>The card as it is now: its state, room, saves (each top folder a row), facts, and why it is only read.</summary>
+    Task<CardRead> ReadAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Reads the saves in <paramref name="folders"/>, one after the other (over one connection on the PS2's cards), giving
+    /// each to <paramref name="eachSave"/>: its contents, or why it can't be copied (a save with a folder inside, one that
+    /// doesn't read whole, one that isn't there).
+    /// </summary>
+    Task ReadSavesAsync(IReadOnlyList<string> folders, Func<SaveRead, Task> eachSave, CancellationToken ct);
+
+    /// <summary>The whole card, for a whole-card backup (<see cref="WholeRead"/>).</summary>
+    Task<WholeRead> ReadWholeAsPs2Async(IProgress<CardStep>? progress, CancellationToken ct);
+
+    /// <summary>
+    /// Makes the changes, in order. Throws <see cref="CardChangedException"/> when the card isn't as it was read (nothing
+    /// changed then), <see cref="CardNoRoomException"/> for a save that doesn't fit, and
+    /// <see cref="CardTakenOutException"/> when the card went away while it was changed.
+    /// </summary>
+    Task ApplyAsync(IReadOnlyList<CardOp> ops, IProgress<CardStep>? progress, CancellationToken ct);
+
+    /// <summary>
+    /// Makes the card an empty one of the same size. <paramref name="backupFile"/> is the whole-card backup a real card's
+    /// format record names; a card image keeps its own.
+    /// </summary>
+    Task FormatAsync(string? backupFile, CancellationToken ct);
+}
+
+/// <summary>A save read for a copy: its contents, or the reason it can't be copied.</summary>
+public sealed record SaveRead(string Folder, SaveContent? Save, string? Problem)
+{
+    /// <summary>
+    /// True when the read met a card swapped meanwhile (Loadout Bay's swap status): <see cref="Problem"/> says so, and a
+    /// card's reads stop there (<see cref="RealCard.ReadSavesAsync"/>).
+    /// </summary>
+    internal bool Swapped { get; init; }
+}
+
+/// <summary>
+/// A whole card for its backup: a card image as it is, also one whose check fails or that isn't a card (the backup gives it
+/// its ECC, or keeps it raw); a real card's built as a <c>.ps2</c>, folders inside saves included, the saves that couldn't
+/// be read left out and named in <paramref name="Unread"/> with why. <paramref name="Saves"/> counts the card's top folders.
+/// </summary>
+public sealed record WholeRead(byte[] Image, int Saves, IReadOnlyList<(string Title, string Why)> Unread);
+
+/// <summary>What a slot or a card image holds.</summary>
+public enum CardState
+{
+    /// <summary>A PS2 memory card Loadout reads.</summary>
+    Ready,
+
+    /// <summary>No card in the slot.</summary>
+    NoCard,
+
+    /// <summary>A PS2 card that isn't formatted.</summary>
+    NotFormatted,
+
+    /// <summary>A PlayStation card.</summary>
+    PlayStation,
+
+    /// <summary>A card, or a file, Loadout can't read: <see cref="CardRead.Problem"/> says why.</summary>
+    CantRead,
+}
+
+/// <summary>A file in a save: its name (a byte a character), size, and modified time (UTC), when the card keeps one.</summary>
+public sealed record SaveRowFile(string Name, long Size, DateTime? Modified);
+
+/// <summary>
+/// A top folder of a card, as the save list shows it: its <c>icon.sys</c> (null without one, or for one Loadout can't
+/// read: <see cref="Files"/> tells which), the room it takes in KB, when it was saved (UTC), its files, and a problem that
+/// keeps it from being copied. The PS2's browser shows a folder whose files have no <c>icon.sys</c> as Corrupted Data.
+/// </summary>
+public sealed record SaveRow(string Folder, IconSys? Sys, int Kb, DateTime? Modified, IReadOnlyList<SaveRowFile> Files, string? Problem)
+{
+    /// <summary>What it holds (<see cref="SaveContent.ContentHash"/>), for every save of a card image or folder card that reads whole; null for a real card's and a listed OPL card's, which are only listed.</summary>
+    public string? ContentHash { get; init; }
+
+    /// <summary>
+    /// True for a save with a folder inside: it is listed, never copied, moved, replaced or restored, deleted only through
+    /// the "for good" question, and kept whole in a whole-card backup.
+    /// </summary>
+    public bool HoldsFolder { get; init; }
+
+    /// <summary>False when Loadout can't delete it.</summary>
+    public bool CanDelete { get; init; } = true;
+}
+
+/// <summary>
+/// A card as read: its state, free room and room when empty in KB (null when unknown), its saves, its facts for the rules
+/// (null when it can't be read), why it is only read (null when it can be changed), and a problem (why it can't be read, or
+/// why its check failed, for the log).
+/// </summary>
+public sealed record CardRead(CardState State, int? FreeKb, int? TotalKb, IReadOnlyList<SaveRow> Saves, CardFacts? Facts, string? ReadOnlyReason, string? Problem)
+{
+    /// <summary>
+    /// For PCSX2's folder card whose room isn't one free figure: the KB its saves take on this PC, the root's entries among
+    /// them. Set when it holds more than PCSX2 loads for one game (<see cref="FreeKb"/> null then, as each game sees its own
+    /// folders and the PS2's, up to <see cref="TotalKb"/>), and for one PCSX2 hasn't formatted whose folder holds saves,
+    /// which PCSX2 loads none of; null otherwise.
+    /// </summary>
+    public int? OnThisPcKb { get; init; }
+
+    /// <summary>
+    /// True for a PCSX2 card in its slot that couldn't be read just now, as PCSX2 wrote it while Loadout read it (two reads
+    /// that differ while PCSX2 runs, G1 and H1): told as "can't be read right now", never as a file that isn't a card (M9).
+    /// </summary>
+    public bool ForNow { get; init; }
+
+    /// <summary>
+    /// True for PCSX2's folder card in its slot whose files PCSX2 holds while it runs, sharing them with no other program
+    /// (PCSX2 2.8.2; Tester H's H1): it can't be read until PCSX2 lets them go, so it is told once as "PCSX2 is using it",
+    /// with no saves listed, and only read (<see cref="CardTexts.Pcsx2Running"/>, M12).
+    /// </summary>
+    public bool InUse { get; init; }
+
+    /// <summary>
+    /// True for a card only an open record of a change that didn't finish names, as its file (or a drive's <c>VMC</c> folder)
+    /// isn't there (C15-3; <see cref="CardActions.MissingRead"/>): nothing of it is read, and it is only listed so that its way
+    /// out can be reached (re-review 4's Minor 1, K1).
+    /// </summary>
+    public bool Missing { get; init; }
+}
+
+/// <summary>How far a card job is: <paramref name="Done"/> of <paramref name="Of"/>, and what it is at now.</summary>
+public sealed record CardStep(int Done, int Of, string Current)
+{
+    /// <summary>
+    /// True once OPL's card on the PS2's hard disk failed its one write and is being put back as it was, a whole write and
+    /// read again (G10): the job's busy line says so (<see cref="CardTexts.PuttingBack"/>), with closing's own wait.
+    /// <see cref="Done"/> doesn't count then.
+    /// </summary>
+    public bool PuttingBack { get; init; }
+}
+
+/// <summary>
+/// The card isn't as Loadout read it (another card, other saves, PCSX2 started, a check that fails now), so nothing was
+/// changed. The message says why, for the log.
+/// </summary>
+public sealed class CardChangedException(string message, Exception? innerException = null) : Exception(message, innerException)
+{
+    /// <summary>
+    /// True when PCSX2 or another program holds the card now, so its write was refused: a PCSX2 card put in one of its slots
+    /// since it was read, or a card file another program has open, while PCSX2 runs (the owner's call 7 of task 18's fix
+    /// round 7a); the message is the reason the news gives (<see cref="CardTexts.CardHeld"/>).
+    /// </summary>
+    public bool Held { get; init; }
+}
+
+/// <summary>
+/// The card went away while it was changed: <see cref="Done"/> names the saves done before, <see cref="Current"/> what was
+/// being written (a save, or the card for a card image's one write). The card job's record stays for the put-right. A drive's
+/// card whose drive was taken out before anything was changed (<see cref="BeforeChange"/>) says so instead: no record was
+/// opened, and the job tells M19 with nothing done (Tester H's H7). <paramref name="message"/> is for the log; null gives the
+/// change's own words.
+/// </summary>
+public sealed class CardTakenOutException(IReadOnlyList<string> done, string current, Exception? innerException = null, string? message = null)
+    : Exception(message ?? "The card went away while Loadout was changing it.", innerException)
+{
+    public IReadOnlyList<string> Done { get; } = done;
+
+    public string Current { get; } = current;
+
+    /// <summary>
+    /// True when the card went before anything on it was changed, as a drive taken out between a job's read and its write:
+    /// nothing was written and no record kept, so there is nothing to put right.
+    /// </summary>
+    public bool BeforeChange { get; init; }
+}
+
+/// <summary>
+/// The connection to Loadout Bay was lost, or a reply never came, while a change of a card on the PS2 only read it, before
+/// anything was sent and before its record opened: the card is as it was (round 3a's Minor 2, J3). The job tells it with its
+/// words for an end that changed nothing ("Nothing was copied" / "Loadout couldn't read memory card 2: …"), never as a
+/// connection lost while writing. Loadout Bay's failure, whose message this carries, is inside.
+/// </summary>
+public sealed class CardReadLostException(Loadout.Bay.LoadoutBayException lost) : IOException(lost.Message, lost);
+
+/// <summary>
+/// The one rule the card job runner, the automatic backup and the Memory cards tab's plans share for what stops a save or a
+/// card: why a save can't be copied, moved or backed up, and which exceptions are a card's or this PC's failure, told as
+/// their news.
+/// </summary>
+public static class CardFailure
+{
+    /// <summary>A card's or this PC's failure, told as news; a cancel isn't one, nor a misuse (<see cref="ArgumentException"/>).</summary>
+    public static bool Is(Exception ex) =>
+        ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or NotSupportedException
+            or LoadoutBayException or CardChangedException or CardTakenOutException or CardNoRoomException or SaveBackupException;
+
+    /// <summary>Why a save of a card can't be copied, moved or backed up: its problem, or a folder inside; null when it can.</summary>
+    public static string? WhyNot(SaveRow row) => row.Problem ?? (row.HoldsFolder ? CardTexts.HoldsFolder : null);
+}
+
+/// <summary>A save doesn't fit: it needs <see cref="NeededKb"/>, and the card has <see cref="FreeKb"/> free. Nothing was changed.</summary>
+public sealed class CardNoRoomException(string save, int neededKb, int freeKb)
+    : Exception("A save doesn't fit in the card's free room.")
+{
+    /// <summary>The save's title.</summary>
+    public string Save { get; } = save;
+
+    public int NeededKb { get; } = neededKb;
+
+    public int FreeKb { get; } = freeKb;
+
+    /// <summary>
+    /// True on PCSX2's folder card holding more than one game sees: the figures are the room of the save's game, as PCSX2
+    /// loads such a card one game at a time (<see cref="Pcsx2FolderCard.RoomFor"/>).
+    /// </summary>
+    public bool PerGame { get; init; }
+}

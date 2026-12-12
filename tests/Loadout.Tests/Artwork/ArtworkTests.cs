@@ -194,6 +194,27 @@ public class ArtworkTests
         return false;
     }
 
+    [Fact]
+    public async Task TheSaveListsCoverIsTheCachedOneOrTheCoverAloneDownloaded()
+    {
+        var cache = new ArtworkCache(Path.Combine(NewDirectory(), "artwork-cache"));
+        var provider = new MapProvider();
+        provider.Files[("SLUS-21005", OplArtKind.Cover)] = TinyImages.Png((2, 3, 4), (5, 6, 7));
+        provider.Files[("SLUS-21005", OplArtKind.Background)] = TinyImages.Png((2, 3, 4), (5, 6, 7));
+        var downloader = new ArtworkDownloader(provider, cache);
+
+        var cover = await downloader.CoverAsync(Disc("SLUS_210.05"));
+
+        Assert.NotNull(cover);
+        Assert.Equal(cache.CoverOrIconPath("SLUS-21005"), cover);
+        Assert.Equal(1, provider.Calls);
+        Assert.Null(cache.TryGet(Disc("SLUS_210.05"), OplArtKind.Background));
+
+        // Cached: not asked again; none online: null.
+        Assert.Equal(cover, await new ArtworkDownloader(new MapProvider { ThrowIfCalled = true }, cache).CoverAsync(Disc("SLUS_210.05")));
+        Assert.Null(await downloader.CoverAsync(Disc("SLES_538.86")));
+    }
+
     private sealed class MapProvider : IArtworkProvider
     {
         public Dictionary<(string Disc, OplArtKind Kind), byte[]> Files { get; } = new();

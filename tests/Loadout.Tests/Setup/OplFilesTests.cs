@@ -643,6 +643,32 @@ public sealed class OplFilesTests : IDisposable
     }
 
     [Fact]
+    public void ACardThatIsntFormattedIsntOfferedForThatReason()
+    {
+        // CARD_INFO tells a card in slot 2 that isn't formatted from an empty slot, which its listing can't.
+        var unformatted = OplFiles.Places(Snapshot(PlusOplInfo) with { Card1 = true, CardSlots = Slots(BayCardKind.Ps2, BayCardKind.Ps2Unformatted) }, Known);
+        Assert.Equal([OplPlace.HardDisk, OplPlace.Card1], unformatted.Offered.Select(offer => offer.Place));
+        Assert.Equal(["Memory card 2 isn't offered: it isn't formatted.", "The USB stick isn't offered: it isn't in the PS2."], unformatted.NotOffered);
+
+        var card1 = OplFiles.Places(Snapshot(PlusOplInfo) with { Card2 = true, CardSlots = Slots(BayCardKind.Ps2Unformatted, BayCardKind.Ps2) }, Known);
+        Assert.Equal("Memory card 1 isn't offered: it isn't formatted.", card1.NotOffered[0]);
+
+        // A PlayStation card, or another kind such as a PocketStation, is in the slot but isn't a PS2 memory card.
+        foreach (var kind in new[] { BayCardKind.PlayStation, BayCardKind.Other })
+        {
+            var other = OplFiles.Places(Snapshot(PlusOplInfo) with { Card1 = true, CardSlots = Slots(BayCardKind.Ps2, kind) }, Known);
+            Assert.Equal("Memory card 2 isn't offered: it isn't a PS2 memory card.", other.NotOffered[0]);
+        }
+
+        // An empty slot, and a Loadout Bay without CARD_INFO (or whose CARD_INFO failed), say it isn't in the PS2, as before.
+        foreach (var slots in new[] { Slots(BayCardKind.Ps2, BayCardKind.None), null })
+        {
+            var out2 = OplFiles.Places(Snapshot(PlusOplInfo) with { Card1 = true, CardSlots = slots }, Known);
+            Assert.Equal("Memory card 2 isn't offered: it isn't in the PS2.", out2.NotOffered[0]);
+        }
+    }
+
+    [Fact]
     public void ThePlacesFollowOplsOrderForTheDeviceItStartsFrom()
     {
         // PS2BBL starts OPL from the stick: OPL looks at the stick before the hard disk, which the lines say.
@@ -768,6 +794,38 @@ public sealed class OplFilesTests : IDisposable
 
         // In whole 1 KB clusters: icon.sys 1 KB, opl.icn 22 KB, the settings file 1 KB, the folder's five entries of 512
         // bytes (".", "..", and the three files) 3 KB, and 1 KB for the folder's own entry in the card's root.
+        Assert.Equal(28 * 1024, OplFiles.NewFolderBytes);
+    }
+
+    [Fact]
+    public void OplsIconInAFolderThereCountsTheEntriesItAdds()
+    {
+        // Memory card 1's OPL folder holds conf_opl.cfg alone: ".", ".." and it take two clusters of the folder's 512-byte
+        // entries, two to a cluster. OPL's icon adds two entries, a cluster more: icon.sys 1 KB, opl.icn 22 KB and 1 KB.
+        IReadOnlyList<BayPathEntry> Entries(params string[] names) => [.. names.Select(name => new BayPathEntry(name, false, 100, null))];
+        SetupSnapshot Listed(params string[] names) => Snapshot(On(Card1File)) with
+        {
+            Listings = new Dictionary<string, IReadOnlyList<BayPathEntry>?>(StringComparer.OrdinalIgnoreCase) { ["mc0:/OPL"] = Entries(names) },
+        };
+        Assert.Equal(24 * 1024, OplFiles.IconRoom(Listed("conf_opl.cfg"), Card1File, []));
+
+        // opl.icn written already (by the save that stopped): icon.sys, and a cluster more for its entry.
+        Assert.Equal(2 * 1024, OplFiles.IconRoom(Listed("conf_opl.cfg"), Card1File, ["mc0:/OPL/opl.icn"]));
+        Assert.Equal(2 * 1024, OplFiles.IconRoom(Listed("conf_opl.cfg", "opl.icn"), Card1File, []));
+
+        // With conf_network.cfg there too, icon.sys's entry fits the folder's last cluster: icon.sys alone.
+        Assert.Equal(1024, OplFiles.IconRoom(Listed("conf_opl.cfg", "opl.icn", "conf_network.cfg"), Card1File, []));
+
+        // A new settings file in a folder that holds OPL's icon only: its entry, a cluster more. Everything there: none.
+        Assert.Equal(1024, OplFiles.IconRoom(Listed("icon.sys", "opl.icn"), Card1File, []));
+        Assert.Equal(0, OplFiles.IconRoom(Listed("conf_opl.cfg", "icon.sys", "opl.icn"), Card1File, []));
+
+        // A folder the save made before it stopped: what a new one takes (NewFolderBytes, 28 KB) but the file's own 1 KB,
+        // the folder's entry in the card's root and its first cluster, which "." and ".." take: 25 KB. One not there yet
+        // takes NewFolderBytes less the file, as before.
+        var none = Snapshot(SlimInfo) with { Card1 = true };
+        Assert.Equal(25 * 1024, OplFiles.IconRoom(none, Card1File, ["mc0:/OPL"]));
+        Assert.Equal(OplFiles.NewFolderBytes - 1024, OplFiles.IconRoom(none, Card1File, []));
         Assert.Equal(28 * 1024, OplFiles.NewFolderBytes);
     }
 

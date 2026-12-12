@@ -51,6 +51,48 @@ public sealed class SaveFilesTests
     }
 
     [Fact]
+    public void AFileIsReadFromThisPcOnlyWhenItsSizeCanBeASave()
+    {
+        var folder = Directory.CreateTempSubdirectory("loadout-save-files-").FullName;
+        try
+        {
+            // Add from a file… reads each file chosen: a save, by its bytes whatever its name.
+            var file = Path.Combine(folder, "Loadout test 27.psu");
+            File.WriteAllBytes(file, Psu.Write(ThreeFiles));
+            AssertSame(ThreeFiles, SaveFileReader.ReadFile(file).Save!);
+
+            // A file larger than any save is never read into memory: it isn't a save.
+            var huge = Path.Combine(folder, "Silent Hill 2.max");
+            using (var stream = File.Create(huge))
+            {
+                stream.SetLength(129L << 20);
+            }
+
+            Assert.Equal(new SaveFileRead(null, Problem), SaveFileReader.ReadFile(huge));
+
+            // One that can't be opened says why (wording for the UX review).
+            var gone = SaveFileReader.ReadFile(Path.Combine(folder, "Gone.psu"));
+            Assert.Null(gone.Save);
+            Assert.StartsWith("Loadout can't open Gone.psu: ", gone.Problem, StringComparison.Ordinal);
+
+            // F10: one another program holds names the file, never its folder.
+            SaveFileRead held;
+            using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                held = SaveFileReader.ReadFile(file);
+            }
+
+            Assert.Null(held.Save);
+            Assert.StartsWith("Loadout can't open Loadout test 27.psu: ", held.Problem, StringComparison.Ordinal);
+            Assert.DoesNotContain(folder, held.Problem, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            TempDirectory.Delete(folder);
+        }
+    }
+
+    [Fact]
     public void PsuWrittenReadsBack()
     {
         foreach (var save in (SaveContent[])[ThreeFiles, EmptyFile, .. CardFixtureBuilder.TheSaves, ThreeFiles with { Files = [] }, OddNames])

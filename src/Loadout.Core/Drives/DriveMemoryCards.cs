@@ -146,6 +146,65 @@ public static class DriveMemoryCards
         }
     }
 
+    /// <summary>
+    /// Each game on the drive (<see cref="DriveGameScanner.Scan"/>), by title, and the card its settings name: OPL's
+    /// <c>CFG\&lt;game&gt;.cfg</c>, else NHDDL's <c>nhddl\&lt;game&gt;.yaml</c> (a card in <c>VMC</c> by its name, as OPL names
+    /// it; one elsewhere as the settings give it; a line NHDDL has turned off names none); null when neither names one, or
+    /// their file can't be read.
+    /// </summary>
+    public static IReadOnlyList<(DriveGame Game, string? Card)> NamedCards(string root)
+    {
+        ArgumentNullException.ThrowIfNull(root);
+        return [.. DriveGameScanner.Scan(root).Select(game => (game, ByOpl(root, game) ?? ForNhddl(root, game)))];
+    }
+
+    // The card OPL's settings for the game name.
+    private static string? ByOpl(string root, DriveGame game)
+    {
+        if (!DiscId.TryParse(game.DiscId, out var discId))
+        {
+            return null;
+        }
+
+        var settings = ReadIfThere(Path.Combine(root, "CFG", OplGameSettings.FileName(discId)));
+        return settings is null ? null : OplGameSettings.Parse(settings).MemoryCard;
+    }
+
+    // The card NHDDL's settings for the game name, in a line that is on: /VMC/<name>.bin as its name.
+    private static string? ForNhddl(string root, DriveGame game)
+    {
+        if (game.NhddlFileName is not { } file || ReadIfThere(Path.Combine(root, NhddlGameSettings.Folder, NhddlGameSettings.FileName(file))) is not { } bytes)
+        {
+            return null;
+        }
+
+        const string Folder = "/VMC/";
+        const string Extension = ".bin";
+        var card = NhddlGameSettings.MemoryCardOn(Encoding.UTF8.GetString(bytes));
+        if (string.IsNullOrEmpty(card))
+        {
+            return null;
+        }
+
+        var inVmc = card.Length > Folder.Length + Extension.Length
+            && card.StartsWith(Folder, StringComparison.OrdinalIgnoreCase)
+            && card.EndsWith(Extension, StringComparison.OrdinalIgnoreCase)
+            && card.IndexOf('/', Folder.Length) < 0;
+        return inVmc ? card[Folder.Length..^Extension.Length] : card;
+    }
+
+    private static byte[]? ReadIfThere(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? File.ReadAllBytes(path) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     private static string CardPath(string root, string card) => Path.Combine(root, "VMC", card + ".bin");
 
     // The cards the game's OPL and NHDDL settings name, and which of the two loaders it is set up for.

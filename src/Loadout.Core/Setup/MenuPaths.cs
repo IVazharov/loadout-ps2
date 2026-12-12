@@ -413,8 +413,9 @@ public sealed class MenuPaths
         var other = each.Select(one => one.Found.Other).FirstOrDefault(held => held is not null) ?? string.Empty;
         var capitals = other.Length > 0 ? "A memory card tells capitals apart, so " + Launcher + " wouldn't find " + name + "." : string.Empty;
         var outs = each.Where(one => one.Found.Out).Select(one => one.Card).ToList();
-        var unchecked_ = outs.Count == 2 ? CouldntCheck(name, "no memory card is in the PS2")
-            : outs.Count == 1 ? CouldntCheck(name, "memory card " + (outs[0] + 1) + " isn't in the PS2")
+        // A card that isn't formatted is out too, as Loadout Bay finds no formatted card there (the UX review's UX-077).
+        var unchecked_ = outs.Count == 2 ? CouldntCheck(name, "no formatted memory card is in the PS2")
+            : outs.Count == 1 ? CouldntCheck(name, "memory card " + (outs[0] + 1) + " isn't in the PS2, or isn't formatted")
             : each.Any(one => one.Found.Failed) ? CouldntCheck(name, "Loadout Bay couldn't read its folder")
             : null;
         if (unchecked_ is not null)

@@ -29,7 +29,7 @@ public sealed class SetupCopiesTests : IDisposable
     [Fact]
     public void ACopyGoesUnderItsSavesDateAndThePs2sPlace()
     {
-        var copy = SetupCopies.Keep(Store(), SetupCopies.SaveFolder(Copies, Morning), CardSettings, Before, Morning);
+        var copy = SetupCopies.Keep(Store(), SetupCopies.SaveFolder(Copies, Morning), CardSettings, Before, Morning, consoleKey: null);
 
         var file = Path.Combine(Copies, "2026-11-27 10.42.05", "Memory card 1", "OPL", "conf_opl.cfg");
         Assert.Equal(Before, File.ReadAllBytes(file));
@@ -67,11 +67,11 @@ public sealed class SetupCopiesTests : IDisposable
     {
         var store = Store();
         var first = SetupCopies.SaveFolder(Copies, Morning);
-        var kept = SetupCopies.Keep(store, first, CardSettings, Before, Morning);
+        var kept = SetupCopies.Keep(store, first, CardSettings, Before, Morning, consoleKey: null);
 
         // The same second as the clock gives it in UTC: still named by this PC's time.
         var second = SetupCopies.SaveFolder(Copies, Morning.ToUniversalTime());
-        SetupCopies.Keep(store, second, CardSettings, After, Morning);
+        SetupCopies.Keep(store, second, CardSettings, After, Morning, consoleKey: null);
         var third = SetupCopies.SaveFolder(Copies, Morning);
 
         Assert.Equal(Path.Combine(Copies, "2026-11-27 10.42.05"), first);
@@ -89,9 +89,9 @@ public sealed class SetupCopiesTests : IDisposable
     {
         var store = Store();
         var folder = SetupCopies.SaveFolder(Copies, Morning);
-        var kept = SetupCopies.Keep(store, folder, CardSettings, Before, Morning);
+        var kept = SetupCopies.Keep(store, folder, CardSettings, Before, Morning, consoleKey: null);
 
-        Assert.ThrowsAny<IOException>(() => SetupCopies.Keep(store, folder, CardSettings, After, Morning.AddSeconds(1)));
+        Assert.ThrowsAny<IOException>(() => SetupCopies.Keep(store, folder, CardSettings, After, Morning.AddSeconds(1), consoleKey: null));
 
         Assert.Equal(Before, File.ReadAllBytes(kept.File));
         Assert.Equal([kept], store.For(CardSettings));
@@ -102,7 +102,7 @@ public sealed class SetupCopiesTests : IDisposable
     {
         var store = Store();
         SetupCopy KeepAt(int minutes) =>
-            SetupCopies.Keep(store, SetupCopies.SaveFolder(Copies, Morning.AddMinutes(minutes)), CardSettings, Before, Morning.AddMinutes(minutes));
+            SetupCopies.Keep(store, SetupCopies.SaveFolder(Copies, Morning.AddMinutes(minutes)), CardSettings, Before, Morning.AddMinutes(minutes), consoleKey: null);
         var oldest = KeepAt(0);
         var edited = KeepAt(1);
         var deleted = KeepAt(2);
@@ -119,6 +119,30 @@ public sealed class SetupCopiesTests : IDisposable
     }
 
     [Fact]
+    public void ACopyKeepsThePs2sConsoleKeyAndOnlyTheSamePs2sAreRestorableForIt()
+    {
+        const string ThisPs2 = "2125b2c332b1113aae9bfc5e9f7e3b4c91d828cb942c2df1eeb02502eccae9e9";
+        var otherPs2 = new string('f', 64);
+        var store = Store();
+        SetupCopy KeepAt(int minutes, string? key) =>
+            SetupCopies.Keep(store, SetupCopies.SaveFolder(Copies, Morning.AddMinutes(minutes)), CardSettings, Before, Morning.AddMinutes(minutes), key);
+        var keyless = KeepAt(0, null);
+        var mine = KeepAt(1, ThisPs2);
+        var other = KeepAt(2, otherPs2);
+
+        Assert.Equal((ThisPs2, otherPs2, (string?)null), (mine.ConsoleKey, other.ConsoleKey, keyless.ConsoleKey));
+        Assert.Equal([other, mine, keyless], Store().For(CardSettings));
+
+        // The ordinary Restore… offers every copy; one for a PS2 offers its own and those made before Loadout kept the key.
+        Assert.Equal([other, mine, keyless], SetupCopies.Restorable(store, CardSettings));
+        Assert.Equal([mine, keyless], SetupCopies.Restorable(store, CardSettings, ThisPs2));
+        Assert.Equal([other, keyless], SetupCopies.Restorable(store, CardSettings, otherPs2));
+
+        // A PS2 whose Loadout Bay gives no console ID can't tell its copies from another's: every copy counts as its own.
+        Assert.Equal([other, mine, keyless], SetupCopies.Restorable(store, CardSettings, null));
+    }
+
+    [Fact]
     public void ACopyThatCantBeWrittenLeavesNoRecord()
     {
         var store = Store();
@@ -126,7 +150,7 @@ public sealed class SetupCopiesTests : IDisposable
         // A file where the card's folder should be.
         File.WriteAllBytes(Path.Combine(folder, "Memory card 1"), []);
 
-        Assert.ThrowsAny<IOException>(() => SetupCopies.Keep(store, folder, CardSettings, Before, Morning));
+        Assert.ThrowsAny<IOException>(() => SetupCopies.Keep(store, folder, CardSettings, Before, Morning, consoleKey: null));
 
         Assert.Empty(store.For(CardSettings));
         Assert.Empty(store.OfSave("2026-11-27 10.42.05"));

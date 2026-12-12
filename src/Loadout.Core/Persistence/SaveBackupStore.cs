@@ -1,0 +1,684 @@
+using System.Text.Json;
+using Loadout.Cards;
+using Loadout.Core;
+using Microsoft.Data.Sqlite;
+
+namespace Loadout.Persistence;
+
+/// <summary>
+/// A save's backup on this PC: its <c>.psu</c> <paramref name="File"/> (full path), the save's <paramref name="Folder"/> on
+/// the card (its bytes one character each), the save row's <paramref name="Title"/>, the disc ID in the folder's name,
+/// <see cref="SaveContent.ContentHash"/>, when the game saved it (<paramref name="Saved"/>, UTC) and when the backup was
+/// made, the card it came from, the files' sizes together (<paramref name="Bytes"/>), the KB it takes on a card
+/// (<see cref="CardRoom.SaveKb(SaveContent)"/>) and the <c>.psu</c>'s own size. <paramref name="IsFirst"/> marks the first
+/// backup of the save from that card, which is never trimmed. <paramref name="Usable"/> is false for a backup whose file no
+/// longer holds the save it recorded (<see cref="SaveBackups.Of"/>), which isn't offered for Restore.
+/// <see cref="Incomplete"/> marks a backup of a save known to be incomplete.
+/// </summary>
+public sealed record SaveBackupRecord(
+    string File,
+    string Folder,
+    string Title,
+    DiscId? Disc,
+    string ContentHash,
+    DateTime Saved,
+    DateTimeOffset Made,
+    CardSource Source,
+    long Bytes,
+    int Kb,
+    long FileSize,
+    bool IsFirst,
+    bool Usable)
+{
+    /// <summary>
+    /// True for a backup of a save Loadout knows is incomplete, what a copy to a memory card left when it was cut short (the
+    /// owner's call 2): never offered to go back on a card, never counted among the newest 5 a new backup keeps, nor the first.
+    /// </summary>
+    public bool Incomplete { get; init; }
+}
+
+/// <summary>Why a whole card was backed up: its item on the tab adds " before formatting" and the like.</summary>
+public enum WholeCardReason
+{
+    /// <summary>Back up of the whole card, or a file without a record.</summary>
+    Asked,
+
+    BeforeFormat,
+
+    /// <summary>Before Give memory cards… replaced it.</summary>
+    BeforeGiveMemoryCards,
+
+    /// <summary>The card as it was before a change that didn't finish.</summary>
+    CutChange,
+
+    /// <summary>Before an install replaced it (rows kept before this value say <see cref="BeforeGiveMemoryCards"/>).</summary>
+    BeforeInstall,
+}
+
+/// <summary>
+/// A backup of a whole card: its file (a <c>.ps2</c> with ECC, or a <c>.bin</c> as it was for a file that isn't a card), the
+/// card's name when it was made, its saves, why it was made, the card it came from, and the card job whose backup it was.
+/// </summary>
+public sealed record WholeCardRecord(string File, string CardName, DateTimeOffset Made, int Saves, WholeCardReason Reason, CardSource Source, long? JobId);
+
+/// <summary>What a card job does.</summary>
+public enum CardJobKind
+{
+    /// <summary>Writes OPL's game card on the PS2's hard disk anew.</summary>
+    WriteOplHdd,
+
+    /// <summary>Writes the pages of a card on a drive in place.</summary>
+    WriteDrive,
+
+    /// <summary>Writes a save to a memory card in the PS2.</summary>
+    WriteRealCard,
+
+    /// <summary>Deletes a save from a memory card in the PS2.</summary>
+    DeleteRealCard,
+
+    /// <summary>Formats a memory card in the PS2.</summary>
+    FormatRealCard,
+}
+
+/// <summary>
+/// The record of a write to a card, kept until it is done, so a write cut short is put right when the card is seen again.
+/// On a memory card in the PS2 there is one for each save: its <paramref name="Folder"/> and <paramref name="Title"/>,
+/// whether it replaces one, the replaced or deleted save's backup (<paramref name="BackupFile"/>), the files being written,
+/// and the names in the card's top folder at that write (<paramref name="CardFolders"/>); a save's write record also keeps
+/// the save's <see cref="SaveContent.ContentHash"/> as its <paramref name="NewHash"/> (modes and times left out), and no
+/// <paramref name="OldHash"/>. A card image's record leaves those empty, and keeps the image's SHA-256 before and after
+/// (lower-case hex) and its own raw backup of the card.
+/// <paramref name="CardName"/> is the card's file name for a card image. <paramref name="Id"/> is given by
+/// <see cref="CardJobs.Open"/>.
+/// </summary>
+public sealed record CardJobRecord(
+    long Id,
+    CardJobKind Kind,
+    CardSource Source,
+    string CardName,
+    string Folder,
+    string Title,
+    bool Replacing,
+    string? OldHash,
+    string? NewHash,
+    string? BackupFile,
+    IReadOnlyList<(string Name, long Size)> Files,
+    IReadOnlyList<string> CardFolders,
+    DateTimeOffset Started);
+
+/// <summary>
+/// What Loadout knows of one PS2, by its console key: the address it was last seen at and when, the answer to "Back up this
+/// PS2's saves at each Connect?" (null until given), and what the last automatic backup saw: Loadout Bay's start, each slot's
+/// card sign, and when it ran. The empty key holds an answer given in Settings before any PS2 was met.
+/// </summary>
+public sealed record ConsoleAnswer(
+    string ConsoleKey,
+    string Host,
+    DateTimeOffset? LastSeen,
+    bool? AutoBackup,
+    string? BayStarted,
+    string? Card1Sign,
+    string? Card2Sign,
+    DateTimeOffset? LastRun);
+
+/// <summary>
+/// The records of Backups on this PC in the app's SQLite file: each save's backup, each whole card's, the card jobs under
+/// way, and each PS2's answer. A backup's file is kept by its full path, case aside. <see cref="SaveBackups"/> and
+/// <see cref="CardJobs"/> keep the files; the PS2s' rows are this store's alone. Times are kept to the tick and come back in
+/// this PC's time. The console's key is a SHA-256, never its ID.
+/// </summary>
+public sealed class SaveBackupStore
+{
+    private const string SourceColumns = "source_kind, source_key, source_name, source_stem, source_sentence";
+
+    private const string BackupColumns =
+        "file, folder, title, disc_id, content_hash, saved, made, " + SourceColumns + ", bytes, kb, file_size, is_first";
+
+    private const string WholeCardColumns = "file, card_name, made, saves, reason, " + SourceColumns + ", job_id";
+
+    private const string JobColumns =
+        "id, kind, " + SourceColumns + ", card_name, folder, title, replacing, old_hash, new_hash, backup_file, files, card_folders, started";
+
+    private const string AnswerColumns = "console_key, host, last_seen, auto_backup, bay_started, card1, card2, last_auto";
+
+    private readonly string _connectionString;
+
+    public SaveBackupStore(string databasePath)
+    {
+        _connectionString = SqliteFile.Prepare(
+            databasePath,
+            """
+            CREATE TABLE IF NOT EXISTS save_backups (
+                file TEXT NOT NULL PRIMARY KEY COLLATE NOCASE,
+                folder TEXT NOT NULL,
+                title TEXT NOT NULL,
+                disc_id TEXT NULL,
+                content_hash TEXT NOT NULL,
+                saved INTEGER NOT NULL,
+                made INTEGER NOT NULL,
+                source_kind TEXT NOT NULL,
+                source_key TEXT NOT NULL,
+                source_name TEXT NOT NULL,
+                source_stem TEXT NOT NULL,
+                source_sentence TEXT NOT NULL,
+                bytes INTEGER NOT NULL,
+                kb INTEGER NOT NULL,
+                file_size INTEGER NOT NULL,
+                is_first INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS whole_cards (
+                file TEXT NOT NULL PRIMARY KEY COLLATE NOCASE,
+                card_name TEXT NOT NULL,
+                made INTEGER NOT NULL,
+                saves INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                source_kind TEXT NOT NULL,
+                source_key TEXT NOT NULL,
+                source_name TEXT NOT NULL,
+                source_stem TEXT NOT NULL,
+                source_sentence TEXT NOT NULL,
+                job_id INTEGER NULL
+            );
+            CREATE TABLE IF NOT EXISTS card_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                source_kind TEXT NOT NULL,
+                source_key TEXT NOT NULL,
+                source_name TEXT NOT NULL,
+                source_stem TEXT NOT NULL,
+                source_sentence TEXT NOT NULL,
+                card_name TEXT NOT NULL,
+                folder TEXT NOT NULL,
+                title TEXT NOT NULL,
+                replacing INTEGER NOT NULL,
+                old_hash TEXT NULL,
+                new_hash TEXT NULL,
+                backup_file TEXT NULL,
+                files TEXT NOT NULL,
+                card_folders TEXT NOT NULL,
+                started INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS incomplete_saves (
+                content_hash TEXT NOT NULL PRIMARY KEY,
+                folder TEXT NOT NULL,
+                marked INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS console_answers (
+                console_key TEXT NOT NULL PRIMARY KEY,
+                host TEXT NOT NULL,
+                last_seen INTEGER NULL,
+                auto_backup INTEGER NULL,
+                bay_started TEXT NULL,
+                card1 TEXT NULL,
+                card2 TEXT NULL,
+                last_auto INTEGER NULL
+            );
+            """);
+
+        // A whole card's file size, so a record follows only its own file when the saves folder moved; null for one recorded
+        // before it was kept, which then follows none.
+        using var connection = SqliteFile.Open(_connectionString);
+        SqliteFile.AddColumnIfMissing(connection, "whole_cards", "file_size", "INTEGER NULL");
+    }
+
+    /// <summary>
+    /// Notes a Connect to the PS2 with this console key at <paramref name="host"/>: the address of the newest Connect is
+    /// kept. The first PS2 met after an answer was given in Settings with no PS2 known takes that answer over, when it has
+    /// none of its own, and the answer given ahead is cleared, so only one PS2 ever takes it.
+    /// </summary>
+    public void Seen(string consoleKey, string host, DateTimeOffset now)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(consoleKey);
+        ArgumentNullException.ThrowIfNull(host);
+        using var connection = SqliteFile.Open(_connectionString);
+        using var transaction = connection.BeginTransaction(deferred: false);
+        var ahead = Answers(connection, transaction, string.Empty).FirstOrDefault()?.AutoBackup;
+        var known = Answers(connection, transaction, consoleKey).FirstOrDefault();
+        if (known is null)
+        {
+            Run(
+                connection,
+                transaction,
+                "INSERT INTO console_answers (console_key, host, last_seen, auto_backup) VALUES ($key, $host, $seen, $answer);",
+                consoleKey,
+                parameters =>
+                {
+                    parameters.AddWithValue("$host", host);
+                    parameters.AddWithValue("$seen", now.UtcTicks);
+                    parameters.AddWithValue("$answer", Flag(ahead));
+                });
+        }
+        else
+        {
+            if (known.LastSeen is null || known.LastSeen <= now)
+            {
+                Run(
+                    connection,
+                    transaction,
+                    "UPDATE console_answers SET host = $host, last_seen = $seen WHERE console_key = $key;",
+                    consoleKey,
+                    parameters =>
+                    {
+                        parameters.AddWithValue("$host", host);
+                        parameters.AddWithValue("$seen", now.UtcTicks);
+                    });
+            }
+
+            if (known.AutoBackup is null && ahead is not null)
+            {
+                Run(
+                    connection,
+                    transaction,
+                    "UPDATE console_answers SET auto_backup = $answer WHERE console_key = $key;",
+                    consoleKey,
+                    parameters => parameters.AddWithValue("$answer", Flag(ahead)));
+            }
+        }
+
+        Run(connection, transaction, "DELETE FROM console_answers WHERE console_key = $key;", string.Empty, _ => { });
+        transaction.Commit();
+    }
+
+    /// <summary>What Loadout knows of the PS2 with this console key, or null; the empty key gives an answer given ahead.</summary>
+    public ConsoleAnswer? Answer(string consoleKey)
+    {
+        ArgumentNullException.ThrowIfNull(consoleKey);
+        using var connection = SqliteFile.Open(_connectionString);
+        return Answers(connection, null, consoleKey).FirstOrDefault();
+    }
+
+    /// <summary>The PS2 Loadout connected to last, or null before it has met one.</summary>
+    public ConsoleAnswer? LastConnected()
+    {
+        using var connection = SqliteFile.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            $"SELECT {AnswerColumns} FROM console_answers WHERE console_key <> '' AND last_seen IS NOT NULL ORDER BY last_seen DESC, rowid DESC LIMIT 1;";
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? ReadAnswer(reader) : null;
+    }
+
+    /// <summary>
+    /// Keeps the answer to "Back up this PS2's saves at each Connect?" for the PS2 with this console key; with the empty key,
+    /// an answer given before any PS2 was met, which the first one met takes over (<see cref="Seen"/>).
+    /// </summary>
+    public void SetAnswer(string consoleKey, bool autoBackup)
+    {
+        ArgumentNullException.ThrowIfNull(consoleKey);
+        SqliteFile.Upsert(
+            _connectionString,
+            "UPDATE console_answers SET auto_backup = $answer WHERE console_key = $key;",
+            "INSERT INTO console_answers (console_key, host, auto_backup) VALUES ($key, '', $answer);",
+            parameters =>
+            {
+                parameters.AddWithValue("$key", consoleKey);
+                parameters.AddWithValue("$answer", autoBackup ? 1 : 0);
+            });
+    }
+
+    /// <summary>
+    /// Keeps what the automatic backup of the PS2 with this console key saw once it finished: Loadout Bay's start, each slot's
+    /// card sign (null for one it couldn't tell) and when it ran, in place of the last run's; a PS2 not seen yet gets a row
+    /// with no address.
+    /// </summary>
+    internal void Ran(string consoleKey, string? bayStarted, string? card1Sign, string? card2Sign, DateTimeOffset at)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(consoleKey);
+        SqliteFile.Upsert(
+            _connectionString,
+            "UPDATE console_answers SET bay_started = $started, card1 = $card1, card2 = $card2, last_auto = $at WHERE console_key = $key;",
+            "INSERT INTO console_answers (console_key, host, bay_started, card1, card2, last_auto) VALUES ($key, '', $started, $card1, $card2, $at);",
+            parameters =>
+            {
+                parameters.AddWithValue("$key", consoleKey);
+                parameters.AddWithValue("$started", (object?)bayStarted ?? DBNull.Value);
+                parameters.AddWithValue("$card1", (object?)card1Sign ?? DBNull.Value);
+                parameters.AddWithValue("$card2", (object?)card2Sign ?? DBNull.Value);
+                parameters.AddWithValue("$at", at.UtcTicks);
+            });
+    }
+
+    /// <summary>Every save's backup recorded, newest first; of two made at the same time, the one recorded later first.</summary>
+    internal IReadOnlyList<SaveBackupRecord> Backups()
+    {
+        using var connection = SqliteFile.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            $"SELECT {BackupColumns}, content_hash IN (SELECT content_hash FROM incomplete_saves) FROM save_backups ORDER BY made DESC, rowid DESC;";
+        using var reader = command.ExecuteReader();
+        var backups = new List<SaveBackupRecord>();
+        while (reader.Read())
+        {
+            backups.Add(new SaveBackupRecord(
+                reader.GetString(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                !reader.IsDBNull(3) && DiscId.TryParse(reader.GetString(3), out var disc) ? disc : null,
+                reader.GetString(4),
+                new DateTime(reader.GetInt64(5), DateTimeKind.Utc),
+                Time(reader.GetInt64(6)),
+                ReadSource(reader, 7),
+                reader.GetInt64(12),
+                reader.GetInt32(13),
+                reader.GetInt64(14),
+                reader.GetInt32(15) != 0,
+                Usable: true)
+            {
+                Incomplete = reader.GetInt64(16) != 0,
+            });
+        }
+
+        return backups;
+    }
+
+    /// <summary>
+    /// Notes that a save of these contents (<see cref="SaveContent.ContentHash"/>) is known to be incomplete: what a copy to a
+    /// memory card left when it was cut short (the owner's call 2 of task 18's fix round 7a). Noted once; never taken back.
+    /// </summary>
+    internal void MarkIncomplete(string contentHash, string folder, DateTimeOffset at)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(contentHash);
+        ArgumentNullException.ThrowIfNull(folder);
+        Execute(
+            "INSERT OR IGNORE INTO incomplete_saves (content_hash, folder, marked) VALUES ($hash, $folder, $at);",
+            parameters =>
+            {
+                parameters.AddWithValue("$hash", contentHash);
+                parameters.AddWithValue("$folder", folder);
+                parameters.AddWithValue("$at", at.UtcTicks);
+            });
+    }
+
+    /// <summary>True when a save of these contents is known to be incomplete (<see cref="MarkIncomplete"/>).</summary>
+    internal bool IsIncomplete(string contentHash)
+    {
+        ArgumentNullException.ThrowIfNull(contentHash);
+        using var connection = SqliteFile.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM incomplete_saves WHERE content_hash = $hash;";
+        command.Parameters.AddWithValue("$hash", contentHash);
+        return command.ExecuteScalar() is long count && count > 0;
+    }
+
+    /// <summary>
+    /// Records a save's backup, in place of a record that names the same file already (one whose file was gone, or a file a
+    /// listing recorded meanwhile as from a card Loadout doesn't know).
+    /// </summary>
+    internal void AddBackup(SaveBackupRecord backup)
+    {
+        ArgumentNullException.ThrowIfNull(backup);
+        Execute(
+            $"""
+            DELETE FROM save_backups WHERE file = $file;
+            INSERT INTO save_backups ({BackupColumns}) VALUES ({BackupValues});
+            """,
+            parameters => BindBackup(parameters, backup));
+    }
+
+    /// <summary>
+    /// Records a file a listing found without a record, unless a record names it already (one another call made meanwhile),
+    /// which stays. True when it was recorded.
+    /// </summary>
+    internal bool AddStrayBackup(SaveBackupRecord backup)
+    {
+        ArgumentNullException.ThrowIfNull(backup);
+        return Execute($"INSERT OR IGNORE INTO save_backups ({BackupColumns}) VALUES ({BackupValues});", parameters => BindBackup(parameters, backup)) == 1;
+    }
+
+    internal void RemoveBackup(string file) => Execute("DELETE FROM save_backups WHERE file = $file;", parameters => parameters.AddWithValue("$file", file));
+
+    /// <summary>
+    /// Points a save's backup, and a card job that names it, at the file's new place, in place of a record there already (a
+    /// file without one, recorded while this one was being looked for).
+    /// </summary>
+    internal void MoveBackup(string from, string to) => Execute(
+        """
+        DELETE FROM save_backups WHERE file = $to AND file <> $from;
+        UPDATE save_backups SET file = $to WHERE file = $from;
+        UPDATE card_jobs SET backup_file = $to WHERE backup_file = $from COLLATE NOCASE;
+        """,
+        parameters =>
+        {
+            parameters.AddWithValue("$from", from);
+            parameters.AddWithValue("$to", to);
+        });
+
+    /// <summary>Every whole card's backup recorded, newest first; of two made at the same time, the one recorded later first.</summary>
+    internal IReadOnlyList<WholeCardRecord> WholeCards()
+    {
+        using var connection = SqliteFile.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT {WholeCardColumns} FROM whole_cards ORDER BY made DESC, rowid DESC;";
+        using var reader = command.ExecuteReader();
+        var cards = new List<WholeCardRecord>();
+        while (reader.Read())
+        {
+            cards.Add(new WholeCardRecord(
+                reader.GetString(0),
+                reader.GetString(1),
+                Time(reader.GetInt64(2)),
+                reader.GetInt32(3),
+                Enum.TryParse<WholeCardReason>(reader.GetString(4), out var reason) && Enum.IsDefined(reason) ? reason : WholeCardReason.Asked,
+                ReadSource(reader, 5),
+                reader.IsDBNull(10) ? null : reader.GetInt64(10)));
+        }
+
+        return cards;
+    }
+
+    /// <summary>Records a whole card's backup and its file's size, in place of a record that names the same file already.</summary>
+    internal void AddWholeCard(WholeCardRecord card, long fileSize)
+    {
+        ArgumentNullException.ThrowIfNull(card);
+        Execute(
+            $"""
+            DELETE FROM whole_cards WHERE file = $file;
+            INSERT INTO whole_cards ({WholeCardColumns}, file_size) VALUES ({WholeCardValues});
+            """,
+            parameters => BindWholeCard(parameters, card, fileSize));
+    }
+
+    /// <summary>Records a whole card a listing found without a record, unless a record names it already, which stays. True when it was recorded.</summary>
+    internal bool AddStrayWholeCard(WholeCardRecord card, long fileSize)
+    {
+        ArgumentNullException.ThrowIfNull(card);
+        return Execute(
+            $"INSERT OR IGNORE INTO whole_cards ({WholeCardColumns}, file_size) VALUES ({WholeCardValues});",
+            parameters => BindWholeCard(parameters, card, fileSize)) == 1;
+    }
+
+    /// <summary>The size a whole card's file had when it was recorded; null for none recorded.</summary>
+    internal long? WholeCardSize(string file)
+    {
+        using var connection = SqliteFile.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT file_size FROM whole_cards WHERE file = $file;";
+        command.Parameters.AddWithValue("$file", file);
+        return command.ExecuteScalar() is long size ? size : null;
+    }
+
+    internal void RemoveWholeCard(string file) => Execute("DELETE FROM whole_cards WHERE file = $file;", parameters => parameters.AddWithValue("$file", file));
+
+    /// <summary>Points a whole card's backup at the file's new place, in place of a record there already.</summary>
+    internal void MoveWholeCard(string from, string to) => Execute(
+        """
+        DELETE FROM whole_cards WHERE file = $to AND file <> $from;
+        UPDATE whole_cards SET file = $to WHERE file = $from;
+        """,
+        parameters =>
+        {
+            parameters.AddWithValue("$from", from);
+            parameters.AddWithValue("$to", to);
+        });
+
+    /// <summary>Records a card job, its <see cref="CardJobRecord.Id"/> left aside, and gives the id it gets.</summary>
+    internal long AddJob(CardJobRecord job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        using var connection = SqliteFile.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            $"""
+            INSERT INTO card_jobs (kind, {SourceColumns}, card_name, folder, title, replacing, old_hash, new_hash, backup_file, files, card_folders, started)
+            VALUES ($kind, {SourceValues}, $card, $folder, $title, $replacing, $old, $new, $backup, $files, $folders, $started);
+            SELECT last_insert_rowid();
+            """;
+        command.Parameters.AddWithValue("$kind", job.Kind.ToString());
+        BindSource(command.Parameters, job.Source);
+        command.Parameters.AddWithValue("$card", job.CardName);
+        command.Parameters.AddWithValue("$folder", job.Folder);
+        command.Parameters.AddWithValue("$title", job.Title);
+        command.Parameters.AddWithValue("$replacing", job.Replacing ? 1 : 0);
+        command.Parameters.AddWithValue("$old", (object?)job.OldHash ?? DBNull.Value);
+        command.Parameters.AddWithValue("$new", (object?)job.NewHash ?? DBNull.Value);
+        command.Parameters.AddWithValue("$backup", (object?)job.BackupFile ?? DBNull.Value);
+        command.Parameters.AddWithValue("$files", JsonSerializer.Serialize(job.Files.Select(file => new JobFile(file.Name, file.Size))));
+        command.Parameters.AddWithValue("$folders", JsonSerializer.Serialize(job.CardFolders));
+        command.Parameters.AddWithValue("$started", job.Started.UtcTicks);
+        return Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Every card job under way, oldest first. A job of a kind this Loadout doesn't know is left out.</summary>
+    internal IReadOnlyList<CardJobRecord> Jobs()
+    {
+        using var connection = SqliteFile.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT {JobColumns} FROM card_jobs ORDER BY id;";
+        using var reader = command.ExecuteReader();
+        var jobs = new List<CardJobRecord>();
+        while (reader.Read())
+        {
+            if (!Enum.TryParse<CardJobKind>(reader.GetString(1), out var kind) || !Enum.IsDefined(kind))
+            {
+                continue;
+            }
+
+            jobs.Add(new CardJobRecord(
+                reader.GetInt64(0),
+                kind,
+                ReadSource(reader, 2),
+                reader.GetString(7),
+                reader.GetString(8),
+                reader.GetString(9),
+                reader.GetInt32(10) != 0,
+                reader.IsDBNull(11) ? null : reader.GetString(11),
+                reader.IsDBNull(12) ? null : reader.GetString(12),
+                reader.IsDBNull(13) ? null : reader.GetString(13),
+                [.. (JsonSerializer.Deserialize<List<JobFile>>(reader.GetString(14)) ?? []).Select(file => (file.Name, file.Size))],
+                JsonSerializer.Deserialize<List<string>>(reader.GetString(15)) ?? [],
+                Time(reader.GetInt64(16))));
+        }
+
+        return jobs;
+    }
+
+    internal void RemoveJob(long id) => Execute("DELETE FROM card_jobs WHERE id = $id;", parameters => parameters.AddWithValue("$id", id));
+
+    private const string SourceValues = "$sourceKind, $sourceKey, $sourceName, $sourceStem, $sourceSentence";
+
+    private const string BackupValues = "$file, $folder, $title, $disc, $hash, $saved, $made, " + SourceValues + ", $bytes, $kb, $size, $first";
+
+    private const string WholeCardValues = "$file, $name, $made, $saves, $reason, " + SourceValues + ", $job, $size";
+
+    private static void BindBackup(SqliteParameterCollection parameters, SaveBackupRecord backup)
+    {
+        parameters.AddWithValue("$file", backup.File);
+        parameters.AddWithValue("$folder", backup.Folder);
+        parameters.AddWithValue("$title", backup.Title);
+        parameters.AddWithValue("$disc", (object?)backup.Disc?.Canonical ?? DBNull.Value);
+        parameters.AddWithValue("$hash", backup.ContentHash);
+        parameters.AddWithValue("$saved", backup.Saved.Ticks);
+        parameters.AddWithValue("$made", backup.Made.UtcTicks);
+        BindSource(parameters, backup.Source);
+        parameters.AddWithValue("$bytes", backup.Bytes);
+        parameters.AddWithValue("$kb", backup.Kb);
+        parameters.AddWithValue("$size", backup.FileSize);
+        parameters.AddWithValue("$first", backup.IsFirst ? 1 : 0);
+    }
+
+    private static void BindWholeCard(SqliteParameterCollection parameters, WholeCardRecord card, long fileSize)
+    {
+        parameters.AddWithValue("$file", card.File);
+        parameters.AddWithValue("$name", card.CardName);
+        parameters.AddWithValue("$made", card.Made.UtcTicks);
+        parameters.AddWithValue("$saves", card.Saves);
+        parameters.AddWithValue("$reason", card.Reason.ToString());
+        BindSource(parameters, card.Source);
+        parameters.AddWithValue("$job", (object?)card.JobId ?? DBNull.Value);
+        parameters.AddWithValue("$size", fileSize);
+    }
+
+    private static void BindSource(SqliteParameterCollection parameters, CardSource source)
+    {
+        parameters.AddWithValue("$sourceKind", source.Kind.ToString());
+        parameters.AddWithValue("$sourceKey", source.Key);
+        parameters.AddWithValue("$sourceName", source.Name);
+        parameters.AddWithValue("$sourceStem", source.FileStem);
+        parameters.AddWithValue("$sourceSentence", source.SentenceName);
+    }
+
+    // A source of a kind this Loadout doesn't know is one it can't tell again.
+    private static CardSource ReadSource(SqliteDataReader reader, int at) => new(
+        Enum.TryParse<CardSourceKind>(reader.GetString(at), out var kind) && Enum.IsDefined(kind) ? kind : CardSourceKind.Unknown,
+        reader.GetString(at + 1),
+        reader.GetString(at + 2),
+        reader.GetString(at + 3),
+        reader.GetString(at + 4));
+
+    private static List<ConsoleAnswer> Answers(SqliteConnection connection, SqliteTransaction? transaction, string consoleKey)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = $"SELECT {AnswerColumns} FROM console_answers WHERE console_key = $key;";
+        command.Parameters.AddWithValue("$key", consoleKey);
+        using var reader = command.ExecuteReader();
+        var answers = new List<ConsoleAnswer>();
+        while (reader.Read())
+        {
+            answers.Add(ReadAnswer(reader));
+        }
+
+        return answers;
+    }
+
+    private static ConsoleAnswer ReadAnswer(SqliteDataReader reader) => new(
+        reader.GetString(0),
+        reader.GetString(1),
+        reader.IsDBNull(2) ? null : Time(reader.GetInt64(2)),
+        reader.IsDBNull(3) ? null : reader.GetInt32(3) != 0,
+        reader.IsDBNull(4) ? null : reader.GetString(4),
+        reader.IsDBNull(5) ? null : reader.GetString(5),
+        reader.IsDBNull(6) ? null : reader.GetString(6),
+        reader.IsDBNull(7) ? null : Time(reader.GetInt64(7)));
+
+    private static void Run(SqliteConnection connection, SqliteTransaction transaction, string sql, string consoleKey, Action<SqliteParameterCollection> bind)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        command.Parameters.AddWithValue("$key", consoleKey);
+        bind(command.Parameters);
+        command.ExecuteNonQuery();
+    }
+
+    private static object Flag(bool? value) => value is { } flag ? flag ? 1 : 0 : DBNull.Value;
+
+    private static DateTimeOffset Time(long utcTicks) => new DateTimeOffset(utcTicks, TimeSpan.Zero).ToLocalTime();
+
+    // Runs one or more statements in one transaction, and gives the rows they changed.
+    private int Execute(string sql, Action<SqliteParameterCollection> bind)
+    {
+        using var connection = SqliteFile.Open(_connectionString);
+        using var transaction = connection.BeginTransaction(deferred: false);
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        bind(command.Parameters);
+        var changed = command.ExecuteNonQuery();
+        transaction.Commit();
+        return changed;
+    }
+
+    // A file a job writes, as its record keeps it.
+    private sealed record JobFile(string Name, long Size);
+}

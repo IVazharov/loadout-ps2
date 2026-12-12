@@ -30,7 +30,14 @@ public sealed record AppSource(
 /// How the Apps page's Put Loadout Bay on the hard disk… ended for PS2 Setup: its status, and whether it went as far as
 /// sending Loadout Bay, so that the PS2 may have changed and PS2 Setup reads it again.
 /// </summary>
-public sealed record PutBayOutcome(PageStatus Status, bool Touched);
+public sealed record PutBayOutcome(PageStatus Status, bool Touched)
+{
+    /// <summary>
+    /// True when the Apps page was busy and did nothing: PS2 Setup then shows its own busy line, which goes once the page's
+    /// work ends, never this status, which would stay (round 3b's Minor 3, J5).
+    /// </summary>
+    public bool AppsBusy { get; init; }
+}
 
 /// <summary>
 /// The Apps page: the apps on the PS2 (in OPL's Apps tab or started by a launcher's menu), read through Loadout Bay, with Loadout Bay's own row first;
@@ -63,6 +70,8 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
     private readonly FollowedAppStore _followed;
     private readonly SetupCopyStore _copies;
     private readonly Action<string, IReadOnlyList<CutShortFind>> _cutShortFound;
+    private readonly Action<string, BayConsoleInfo> _connected;
+    private readonly BayTurn _turn;
     private readonly Dictionary<string, AppReleaseList> _lists = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _checking = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _couldnt = new(StringComparer.OrdinalIgnoreCase);
@@ -70,6 +79,9 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
     private ElfHashCache _elfHashes = new();
     private string _elfHashesHost = string.Empty;
     private CancellationTokenSource? _work;
+
+    // The wait for Loadout Bay's turn, while the page waits, which Cancel stops.
+    private CancellationTokenSource? _turnWait;
     private PageStatus _before = PageStatus.Idle(string.Empty);
     private Snapshot? _read;
     private Mode _mode = Mode.NotConnected;
@@ -81,6 +93,12 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
     private AppRow? _selected;
     private PageStatus _status;
     private string _summary = string.Empty;
+
+    // The busy line BayIsBusy left in the status (its token: the very instance), what it stands for, and what the status said
+    // before it, which comes back once nothing keeps Loadout Bay busy (J5).
+    private PageStatus? _busyLine;
+    private BayBusy _busyShown;
+    private PageStatus? _beforeBusy;
 
     public AppsViewModel(
         Func<string> hostFor,
@@ -101,8 +119,12 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
         Func<Question, QuestionAnswer?> answer,
         FollowedAppStore followed,
         SetupCopyStore copies,
-        Action<string, IReadOnlyList<CutShortFind>> cutShortFound)
+        Action<string, IReadOnlyList<CutShortFind>> cutShortFound,
+        Action<string, BayConsoleInfo> connected,
+        BayTurn turn)
     {
+        _turn = turn ?? throw new ArgumentNullException(nameof(turn));
+        _connected = connected ?? throw new ArgumentNullException(nameof(connected));
         _hostFor = hostFor ?? throw new ArgumentNullException(nameof(hostFor));
         _answer = answer ?? throw new ArgumentNullException(nameof(answer));
         _followed = followed ?? throw new ArgumentNullException(nameof(followed));
@@ -123,7 +145,17 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
         _reading = reading ?? throw new ArgumentNullException(nameof(reading));
         _chooseVersion = chooseVersion ?? throw new ArgumentNullException(nameof(chooseVersion));
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
-        CancelCommand = new RelayCommand(() => _work?.Cancel());
+        CancelCommand = new RelayCommand(() =>
+        {
+            if (_turnWait is { } wait)
+            {
+                wait.Cancel();
+            }
+            else
+            {
+                _work?.Cancel();
+            }
+        });
         AddFromGitHubCommand = new AsyncRelayCommand(AddFromGitHubAsync);
         AddFromFileCommand = new AsyncRelayCommand(AddFromFileAsync);
         AddFromFolderCommand = new AsyncRelayCommand(AddFromFolderAsync);
@@ -155,7 +187,7 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
     /// <summary>Connect, Connect again and F5: reads the apps from Loadout Bay at the address in Settings.</summary>
     public ICommand RefreshCommand { get; }
 
-    /// <summary>Stops a download or a send that is running.</summary>
+    /// <summary>Stops a download or a send that is running, or the page's wait for Loadout Bay.</summary>
     public ICommand CancelCommand { get; }
 
     public ICommand UpdateCommand { get; }
@@ -235,10 +267,25 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
     public bool IsBusy => _work is not null;
 
     /// <summary>
-    /// True while Cancel can stop what runs: not while the apps are read again after a change, nor while Loadout Bay's
-    /// entry is added to the launchers' settings, which isn't stopped halfway.
+    /// True while PS2 Setup's Memory cards tab runs a card job that uses Loadout Bay: the page doesn't start using it then
+    /// (<see cref="BayIsBusy"/>). MainViewModel sets it.
     /// </summary>
-    public bool CanCancel => _work is not null && !_noCancel;
+    public Func<bool> CardJobRuns { get; set; } = () => false;
+
+    /// <summary>
+    /// The put-right at a Connect (C17-2), which the page's read runs on its connection, and where its news goes besides the
+    /// page's status (PS2 Setup's Memory cards tab, whose cards are read again). MainViewModel sets them.
+    /// </summary>
+    public CardPutRights? PutRights { get; set; }
+
+    /// <inheritdoc cref="PutRights"/>
+    public Action<Loadout.Cards.CardNews?> PutRightDone { get; set; } = _ => { };
+
+    /// <summary>
+    /// True while Cancel can stop what runs: not while the apps are read again after a change, nor while Loadout Bay's
+    /// entry is added to the launchers' settings, which isn't stopped halfway; always while the page waits for Loadout Bay.
+    /// </summary>
+    public bool CanCancel => _work is not null && (!_noCancel || _turnWait is not null);
 
     public bool IsIdle => _work is null && !_finding && !_updatingBay;
 
@@ -311,10 +358,14 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
             return;
         }
 
+        // The put-right runs here unless Installed Games' Connect, which this read follows, has just run it (F6).
+        IReadOnlyList<Loadout.Cards.CardFinding> found = [];
+        var putRight = PutRights?.ShouldFind(host) == true;
         using var work = Begin();
         Status = PageStatus.Busy("Reading the PS2's apps", "Loadout Bay at " + host + ".");
         try
         {
+            using var turn = await TakeTurnAsync(work.Token);
             using var bay = await LoadoutBayClient.ConnectAsync(host, cancellationToken: work.Token);
             Snapshot read;
             try
@@ -330,6 +381,18 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
             Show(read);
             Status = ReadStatus(read);
             await CheckCutShortAsync(bay, host);
+
+            // A Connect: the card changes cut short are put right first, on this connection, before anything else writes to
+            // OPL's partition (C17-2); then the PS2 is noted, and its automatic backup asked or run in Loadout Bay's background
+            // turn once this read lets go of it.
+            if (putRight && PutRights is { } putRights)
+            {
+                // It isn't stopped halfway, as it may be putting OPL's card back (F8).
+                SetCanCancel(false);
+                found = await putRights.FindAsync(bay, read.Info);
+            }
+
+            _connected(host, read.Info);
         }
         catch (LoadoutBayException ex) when (ex.Status == BayWire.StatusProtocolMismatch && ex.Theirs is { } theirs)
         {
@@ -351,7 +414,48 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
             _log.Add(Status.LogLine);
         }
 
+        // The questions about saves that may not be whole come once the read is on screen and the turn is released.
+        if (found.Count > 0 && PutRights is { } answers)
+        {
+            await AnswerPutRightAsync(answers, host, found);
+        }
+
         await FetchLatestAsync();
+    }
+
+    // The put-right's findings at this page's Connect (C17-2): its questions asked and answered, each answer in a turn of its
+    // own, the page busy meanwhile with each answer's busy line; then its news in the page's status, and on PS2 Setup.
+    private async Task AnswerPutRightAsync(CardPutRights putRights, string host, IReadOnlyList<Loadout.Cards.CardFinding> found)
+    {
+        Loadout.Cards.CardNews? news = null;
+        try
+        {
+            using (Begin())
+            {
+                SetCanCancel(false);
+                try
+                {
+                    news = await putRights.AnswerAsync(host, found, busy => Status = PageStatus.Of(busy));
+                }
+                finally
+                {
+                    End();
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // An error nothing handled (F9) skips nothing that follows.
+            ErrorLog.Write("Put right", ex);
+            _log.Add("Unexpected error: " + ex.Message + " Details are in " + ErrorLog.FileName + ".");
+        }
+
+        if (news is not null)
+        {
+            Status = PageStatus.Of(news);
+        }
+
+        PutRightDone(news);
     }
 
     // The console, its apps (an ELF whose size and time didn't change isn't read again) and Loadout Bay's entry.
@@ -456,9 +560,15 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
         var read = false;
         try
         {
+            // Only its wait for Loadout Bay can be cancelled.
+            using var turn = await TakeTurnAsync(CancellationToken.None);
             using var bay = await LoadoutBayClient.ConnectAsync(host);
             Show(await ReadAsync(bay, host, CancellationToken.None), select);
             read = true;
+        }
+        catch (OperationCanceledException)
+        {
+            _log.Add("The apps weren't read again after the change: " + BayTurn.Cancelled);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -476,6 +586,22 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
     {
         _noCancel = !can;
         OnPropertyChanged(nameof(CanCancel));
+    }
+
+    // Loadout Bay's turn (BayTurn) for one connection or call of the page, to dispose right after it: at once while nothing
+    // else uses Loadout Bay; else the status says "Waiting for Loadout Bay" and for what, with Cancel, which stops the wait
+    // (an OperationCanceledException, as the action's own Cancel), and what it said before comes back once the wait ends.
+    private async Task<IDisposable> TakeTurnAsync(CancellationToken cancellationToken)
+    {
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var shown = Status;
+        var waiting = new Progress<BayUse?>(holder =>
+        {
+            _turnWait = holder is null ? null : wait;
+            Status = holder is { } other ? PageStatus.WaitingFor(other, BayUse.Apps) : shown;
+            OnPropertyChanged(nameof(CanCancel));
+        });
+        return await _turn.TakeAsync(BayUse.Apps, waiting, wait.Token);
     }
 
     private void Show(Snapshot read, string? select = null)
@@ -918,6 +1044,7 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
         }
 
         // The change is planned again on the connection that makes it.
+        using var turn = await TakeTurnAsync(cancellationToken);
         using var bay = await LoadoutBayClient.ConnectAsync(host, cancellationToken: cancellationToken);
         var now = await ReadAsync(bay, host, cancellationToken);
         var final = Make(now);
@@ -1037,6 +1164,7 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
         {
             // A project's archive built again with no change: its program is the one on the PS2, so it isn't sent, and
             // only the copy's loadout.cfg names the new release, so its row doesn't offer it again.
+            using (await TakeTurnAsync(cancellationToken))
             using (var noted = await LoadoutBayClient.ConnectAsync(host, cancellationToken: cancellationToken))
             {
                 var there = await ReadAsync(noted, host, cancellationToken);
@@ -1114,12 +1242,12 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
         if (bayElf is not null)
         {
             Status = PageStatus.Busy("Putting Loadout Bay on the hard disk…");
-            run.Touched = true;
-            await PutBayAsync(host, bayElf, run.Changes, cancellationToken);
+            await PutBayAsync(host, bayElf, run.Changes, () => run.Touched = true, cancellationToken);
             _log.Add("Loadout Bay " + ProductInfo.Version + " was put on the hard disk, in OPL's Apps tab.");
         }
 
         // The change is planned again on the connection that makes it.
+        using var turn = await TakeTurnAsync(cancellationToken);
         using var bay = await LoadoutBayClient.ConnectAsync(host, cancellationToken: cancellationToken);
         run.Touched = true;
         var current = await ReadAsync(bay, host, cancellationToken);
@@ -1193,6 +1321,7 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
         var name = AppsPage.AppName(app, _read?.Apps ?? [app]);
         run.Headline = name + " wasn't changed";
         run.Select = app.Folder;
+        using var turn = await TakeTurnAsync(cancellationToken);
         using var bay = await LoadoutBayClient.ConnectAsync(host, cancellationToken: cancellationToken);
         var now = await ReadAsync(bay, host, cancellationToken);
         if (now.Apps.FirstOrDefault(other => string.Equals(other.Folder, app.Folder, StringComparison.OrdinalIgnoreCase)) is not { Sha256: { } sha } current
@@ -1237,6 +1366,7 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
         try
         {
             Status = PageStatus.Busy("Putting back the previous " + name + "…");
+            using var turn = await TakeTurnAsync(work.Token);
             using var bay = await LoadoutBayClient.ConnectAsync(host, cancellationToken: work.Token);
             touched = true;
             await AppInstaller.RestoreAsync(bay, app, confirmed: app.StartedBy.Count > 0, work.Token, changes, _elfHashes);
@@ -1286,6 +1416,7 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
         try
         {
             Status = PageStatus.Busy("Removing " + name + "…");
+            using var turn = await TakeTurnAsync(work.Token);
             using var bay = await LoadoutBayClient.ConnectAsync(host, cancellationToken: work.Token);
             touched = true;
             sent = true;
@@ -1340,6 +1471,7 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
         try
         {
             Status = PageStatus.Busy(AppsPage.Adding(missing));
+            using var turn = await TakeTurnAsync(work.Token);
             using var bay = await LoadoutBayClient.ConnectAsync(host, cancellationToken: work.Token);
             touched = true;
             var info = await bay.GetConsoleInfoAsync(work.Token);
@@ -1388,7 +1520,7 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
         ArgumentNullException.ThrowIfNull(busy);
         if (!IsIdle)
         {
-            return new PutBayOutcome(PageStatus.Warn(SetupTexts.AppsBusy.Headline, SetupTexts.AppsBusy.Detail), Touched: false);
+            return new PutBayOutcome(PageStatus.Warn(SetupTexts.AppsBusy.Headline, SetupTexts.AppsBusy.Detail), Touched: false) { AppsBusy = true };
         }
 
         void Relay(object? sender, PropertyChangedEventArgs e)
@@ -1466,8 +1598,7 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
         try
         {
             Status = PageStatus.Busy("Putting Loadout Bay on the hard disk…");
-            touched = true;
-            await PutBayAsync(host, elf, changes, work.Token);
+            await PutBayAsync(host, elf, changes, () => touched = true, work.Token);
             Status = PageStatus.Ok("Loadout Bay " + ProductInfo.Version + " is on the hard disk", "Start it from OPL's Apps tab from now on.");
         }
         catch (Exception ex) when (Reported(ex))
@@ -1509,10 +1640,13 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
         }
     }
 
-    // Puts this Loadout's Loadout Bay into OPL's Apps tab, noting it; a failure after the connection was made may leave
-    // its copy unfinished.
-    private static async Task PutBayAsync(string host, byte[] elf, AppChanges changes, CancellationToken cancellationToken)
+    // Puts this Loadout's Loadout Bay into OPL's Apps tab, in Loadout Bay's turn, noting it; a failure after the connection
+    // was made may leave its copy unfinished. touched hears that the PS2 may change from now on: once the turn is taken, so
+    // a Cancel while it waits for Loadout Bay reads nothing again.
+    private async Task PutBayAsync(string host, byte[] elf, AppChanges changes, Action touched, CancellationToken cancellationToken)
     {
+        using var turn = await TakeTurnAsync(cancellationToken);
+        touched();
         try
         {
             await BayUpgrade.PutOnHardDiskAsync(host, elf, cancellationToken: cancellationToken);
@@ -1529,6 +1663,7 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
     // closes a connection that has waited 30 seconds.
     private async Task<Snapshot> ReadForPlanAsync(string host, CancellationToken cancellationToken)
     {
+        using var turn = await TakeTurnAsync(cancellationToken);
         using var bay = await LoadoutBayClient.ConnectAsync(host, cancellationToken: cancellationToken);
         return await ReadAsync(bay, host, cancellationToken);
     }
@@ -1676,23 +1811,57 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
             Items: question.Items.Count > 0 ? question.Items : null,
             CancelIsDefault: question.Warn);
 
-    // Loadout Bay serves one connection at a time: while a game installs, or Installed Games reads, the page waits.
+    /// <summary>
+    /// What keeps Loadout Bay busy changed (a game's install, Installed Games' read or PS2 Setup's card job began or ended;
+    /// MainViewModel tells it): the busy line <see cref="BayIsBusy"/> left in the status, still shown, gives way to the line of
+    /// what keeps Loadout Bay busy now, or, once nothing does, to what the status said before it, so "Loadout Bay is
+    /// installing a game" never outlasts the install (round 3b's Minor 3, J5; Core's rule, <see cref="SetupBusy.After"/>, as
+    /// PS2 Setup's since H5). Any other status stays.
+    /// </summary>
+    public void BayBusyChanged()
+    {
+        if (_busyLine is null || !ReferenceEquals(_status, _busyLine))
+        {
+            _busyLine = null;
+            return;
+        }
+
+        switch (SetupBusy.After(_busyShown, BusyNow()))
+        {
+            case BusyLine.Replace:
+                BayIsBusy();
+                break;
+            case BusyLine.Clear:
+                _busyLine = null;
+                Status = _beforeBusy ?? (_read is { } read ? ReadStatus(read) : Status);
+                break;
+        }
+    }
+
+    // Loadout Bay serves one connection at a time: while a game installs, Installed Games reads, or PS2 Setup's card job uses
+    // it, the page waits, its status saying so; that line is the page's own token (J5), which BayBusyChanged clears once it
+    // no longer holds.
     private bool BayIsBusy()
     {
-        if (_installing())
+        var busy = BusyNow();
+        if (SetupBusy.AppsWords(busy) is not { } words)
         {
-            Status = PageStatus.Warn("Loadout Bay is installing a game", "Apps can change when it's done.");
-            return true;
+            return false;
         }
 
-        if (_reading())
+        if (_busyLine is null || !ReferenceEquals(_status, _busyLine))
         {
-            Status = PageStatus.Warn("Loadout Bay is busy", "Installed Games is reading from it. Try again when it's done.");
-            return true;
+            _beforeBusy = Status;
         }
 
-        return false;
+        Status = PageStatus.Warn(words.Headline, words.Detail);
+        _busyLine = _status;
+        _busyShown = busy;
+        return true;
     }
+
+    // What keeps Loadout Bay busy for this page now.
+    private BayBusy BusyNow() => SetupBusy.OfApps(_installing(), _reading(), CardJobRuns());
 
     // --- The empty state ---
 

@@ -253,8 +253,9 @@ public static class MenuDetails
             return null;
         }
 
-        return path.StartsWith("mc0:", StringComparison.OrdinalIgnoreCase) && !snapshot.Card1 ? "memory card 1 isn't in the PS2"
-            : path.StartsWith("mc1:", StringComparison.OrdinalIgnoreCase) && !snapshot.Card2 ? "memory card 2 isn't in the PS2"
+        // A card that isn't formatted, or isn't a PS2 card, lists as no card at all; CARD_INFO tells them apart (F31).
+        return path.StartsWith("mc0:", StringComparison.OrdinalIgnoreCase) && !snapshot.Card1 ? "memory card 1 " + snapshot.CardOut(0)
+            : path.StartsWith("mc1:", StringComparison.OrdinalIgnoreCase) && !snapshot.Card2 ? "memory card 2 " + snapshot.CardOut(1)
             : path.StartsWith("mass0:", StringComparison.OrdinalIgnoreCase) && !snapshot.Stick ? "the USB stick isn't in the PS2"
             : "no file";
     }

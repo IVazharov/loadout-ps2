@@ -685,7 +685,7 @@ public sealed class LauncherConfigsTests
         {
             var copies = Path.Combine(root, "Settings");
             var store = new SetupCopyStore(Path.Combine(root, "loadout.sqlite"));
-            using var bay = BayWith("launcher=fmcb|" + FreeHdb + "\n", new() { [FreeHdb] = Fmcb });
+            using var bay = BayWith("launcher=fmcb|" + FreeHdb + "\n", new() { [FreeHdb] = Fmcb }, extra: "console_id=0123456789ABCDEF\n");
             using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
             var info = await client.GetConsoleInfoAsync();
 
@@ -697,6 +697,10 @@ public sealed class LauncherConfigsTests
             Assert.Equal(Fmcb, File.ReadAllText(copy.File, Encoding.Latin1));
             Assert.Equal(Path.Combine(copies, copy.SaveId, "__sysconf", "FMCB", "FREEHDB.CNF"), copy.File);
             Assert.Equal(copy, Assert.Single(SetupCopies.Restorable(store, FreeHdb)));
+
+            // The copy is this PS2's by its console key, so a cut-short Restore on another PS2 never offers it.
+            Assert.NotNull(info.ConsoleKey);
+            Assert.Equal(info.ConsoleKey, copy.ConsoleKey);
 
             // Already there: nothing written, nothing copied.
             Assert.True((await LauncherConfigs.AddAsync(client, info, CancellationToken.None, store, copies)).AlreadyThere);

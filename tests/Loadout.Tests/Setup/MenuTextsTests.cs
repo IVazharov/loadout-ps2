@@ -257,6 +257,11 @@ public sealed class MenuTextsTests
         Assert.Equal(SetupTexts.CopyFailed("The disk is full."), MenuTexts.NotSaved(Stopped(SaveOutcome.CopyFailed, "The disk is full."), card, files));
         Assert.Equal(("FreeMcBoot's menu wasn't saved", "Loadout Bay stopped answering."), MenuTexts.NotSaved(Stopped(SaveOutcome.Failed, " Loadout Bay stopped answering. "), card, files));
 
+        // Cancel while it waited for Loadout Bay: nothing was sent, and the changes stay.
+        Assert.Equal(
+            ("FreeMcBoot's menu wasn't saved", "Cancelled while waiting for Loadout Bay. Nothing changed, and your changes are kept."),
+            MenuTexts.NotSaved(SetupSaver.WaitStopped, card, files));
+
         // The save's own refusal on the PS2 as it is now is not the guard's: it says so as itself; PS2BBL's in the plural.
         Assert.Equal(
             ("FreeMcBoot's menu wasn't saved", "Loadout Bay could no longer be started after this. Nothing changed."),
@@ -327,6 +332,14 @@ public sealed class MenuTextsTests
             ("PS2BBL's buttons may not be restored whole", "The connection was lost while Loadout Bay was restoring them. Connect again checks them."),
             MenuTexts.NotRestored(Stopped(SaveOutcome.ConnectionLost, path: Ps2bblCard), buttons, new Dictionary<string, byte[]?> { [Ps2bblCard] = new byte[10] }));
         Assert.Equal(("FreeMcBoot's menu changed on the PS2", "Loadout read it again. Nothing was restored."), MenuTexts.NotRestored(Stopped(SaveOutcome.ChangedOnPs2), card, files));
+
+        // Cancel while it waited for Loadout Bay, before the versions' read or before the restore: nothing was sent.
+        Assert.Equal(
+            ("FreeMcBoot's menu wasn't restored", "Cancelled while waiting for Loadout Bay. Nothing changed."),
+            MenuTexts.NotRestored(SetupSaver.WaitStopped, card, new Dictionary<string, byte[]?>()));
+        Assert.Equal(
+            ("PS2BBL's buttons weren't restored", "Cancelled while waiting for Loadout Bay. Nothing changed."),
+            MenuTexts.NotRestored(SetupSaver.WaitStopped, buttons, new Dictionary<string, byte[]?>()));
         Assert.Equal(SetupTexts.CopyFailed("The disk is full."), MenuTexts.NotRestored(Stopped(SaveOutcome.CopyFailed, "The disk is full."), card, files));
         Assert.Equal(("FreeMcBoot's menu wasn't restored", "Loadout Bay stopped answering."), MenuTexts.NotRestored(Stopped(SaveOutcome.Failed, "Loadout Bay stopped answering."), card, files));
         var twoFiles = new Dictionary<string, byte[]?> { [StickFmcb] = new byte[1500], [Card1Fmcb] = new byte[1500] };

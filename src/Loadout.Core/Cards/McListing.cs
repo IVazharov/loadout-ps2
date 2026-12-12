@@ -224,10 +224,9 @@ public sealed class McListing
     {
         // As MCMAN counts: up to the cluster that makes as many good ones as a card of this size gives to files and folders,
         // the root's first one among them.
-        var limit = (superblock.Megabytes * 1024 / 1000 * 1000) + 1;
         var good = 0;
         var free = 0;
-        for (var cluster = 0; cluster < fat.Length && good < limit; cluster++)
+        for (var cluster = 0; cluster < superblock.Allocatable; cluster++)
         {
             good += superblock.IsBad(cluster) ? 0 : 1;
             free += (fat[cluster] & McLayout.InUse) == 0 ? 1 : 0;

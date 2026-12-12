@@ -19,7 +19,8 @@ namespace Loadout.App;
 /// PS2 through Loadout Bay at the address in Settings. Games already on the PS2, by the saved
 /// installed-game list, are marked; the install reads the PS2's list again and skips them. With
 /// memory cards chosen, each game installed gets a virtual memory card in OPL's VMC folder; a card
-/// that is already there is kept unless the user chooses, twice, to replace it.
+/// that is already there is kept unless the user chooses, twice, to replace it, and one that holds
+/// saves is then backed up whole to this PC first.
 /// </summary>
 public sealed class InstallViewModel : ObservableObject, IDisposable
 {
@@ -43,6 +44,8 @@ public sealed class InstallViewModel : ObservableObject, IDisposable
     private readonly GameNamer _namer;
     private readonly ArtworkCache _artworkCache;
     private readonly ArtworkDownloader _artworkDownloader;
+    private readonly Loadout.Cards.SaveBackups _saveBackups;
+    private readonly BayTurn _turn;
     private QueuePreviewItem[] _selection = [];
     private CancellationTokenSource? _install;
     private Loadout.Drives.DriveTarget? _targetDrive;
@@ -79,10 +82,14 @@ public sealed class InstallViewModel : ObservableObject, IDisposable
         ArtworkCache artworkCache,
         ArtworkDownloader artworkDownloader,
         InstallTicks ticks,
-        Func<Loadout.Discs.RedumpDat?> redump)
+        Func<Loadout.Discs.RedumpDat?> redump,
+        Loadout.Cards.SaveBackups saveBackups,
+        BayTurn turn)
     {
+        _turn = turn ?? throw new ArgumentNullException(nameof(turn));
         Ticks = ticks ?? throw new ArgumentNullException(nameof(ticks));
         _redump = redump ?? throw new ArgumentNullException(nameof(redump));
+        _saveBackups = saveBackups ?? throw new ArgumentNullException(nameof(saveBackups));
         _artworkCache = artworkCache ?? throw new ArgumentNullException(nameof(artworkCache));
         _artworkDownloader = artworkDownloader ?? throw new ArgumentNullException(nameof(artworkDownloader));
         _titles = titles ?? throw new ArgumentNullException(nameof(titles));
@@ -884,15 +891,31 @@ public sealed class InstallViewModel : ObservableObject, IDisposable
         var progress = TrackProgress(follow);
         try
         {
-            var cards = options.MemoryCards ? await PlanMemoryCardsAsync(host, queue, options.MemoryCardSize, _install.Token) : null;
+            var cards = options.MemoryCards ? await PlanMemoryCardsAsync(host, queue, options.MemoryCardSize, _install.Token) : default;
             var artwork = options.SendArtwork ? _artworkCache : null;
             if (artwork is not null)
             {
                 await DownloadArtworkAsync(queue, _install.Token);
             }
 
-            run = await BayQueueInstaller.RunAsync(
-                host, queue, progress, options.Check, memoryCards: cards, artwork: artwork, finished: new Progress<BayQueueResult>(result => ShowResult(result, reading)), open: open, checkSkip: _checkSkip, cancellationToken: _install.Token);
+            // The install holds Loadout Bay's turn for its whole connection, games, checks and the list read back included.
+            Status = PageStatus.Busy("Connecting to Loadout Bay", host);
+            using (await TakeTurnAsync(_install.Token))
+            {
+                run = await BayQueueInstaller.RunAsync(
+                    host,
+                    queue,
+                    progress,
+                    options.Check,
+                    memoryCards: cards.Request,
+                    artwork: artwork,
+                    finished: new Progress<BayQueueResult>(result => ShowResult(result, reading)),
+                    open: open,
+                    checkSkip: _checkSkip,
+                    backUpReplaced: cards.BackUp,
+                    cancellationToken: _install.Token);
+            }
+
             if (run.Library is not null)
             {
                 await _onLibraryRead(run.Library);
@@ -1154,11 +1177,18 @@ public sealed class InstallViewModel : ObservableObject, IDisposable
     }
 
     // Reads which games already have a card before anything is copied, so the user decides about those
-    // once. Keeping them is the answer unless the user chooses Replace and then confirms it.
-    private async Task<MemoryCardRequest> PlanMemoryCardsAsync(string host, IReadOnlyList<QueuePreviewItem> queue, int size, CancellationToken cancellationToken)
+    // once. Keeping them is the answer unless the user chooses Replace and then confirms it; the cards replaced are then
+    // backed up on this PC first (BackUp), by the PS2's console key, read over a connection of its own.
+    private async Task<(MemoryCardRequest? Request, Func<string, byte[], CancellationToken, Task>? BackUp)> PlanMemoryCardsAsync(
+        string host, IReadOnlyList<QueuePreviewItem> queue, int size, CancellationToken cancellationToken)
     {
         Status = PageStatus.Busy("Reading the memory cards on the PS2", "So that a card already there keeps its saves unless you choose otherwise.");
-        var plans = await BayMemoryCards.PlanAsync(host, queue, cancellationToken: cancellationToken);
+        IReadOnlyList<MemoryCardPlan> plans;
+        using (await TakeTurnAsync(cancellationToken))
+        {
+            plans = await BayMemoryCards.PlanAsync(host, queue, cancellationToken: cancellationToken);
+        }
+
         var there = plans.Where(plan => plan.State == MemoryCardState.CardThere).ToList();
         var replace = there.Count > 0
             && _confirm(KeepCardsQuestion(there, queue))
@@ -1170,7 +1200,50 @@ public sealed class InstallViewModel : ObservableObject, IDisposable
                 : "The install keeps " + Cards(there.Count) + " already on the PS2, with their saves.");
         }
 
-        return new MemoryCardRequest(size, plans, replace);
+        Func<string, byte[], CancellationToken, Task>? backUp = null;
+        if (replace)
+        {
+            string? consoleKey;
+            using (await TakeTurnAsync(cancellationToken))
+            {
+                consoleKey = await BayMemoryCards.ConsoleKeyAsync(host, cancellationToken: cancellationToken);
+            }
+
+            backUp = BackUpReplaced(consoleKey, plans, queue);
+        }
+
+        return (new MemoryCardRequest(size, plans, replace), backUp);
+    }
+
+    // Loadout Bay's turn (BayTurn) for one call of the install, to dispose right after it: at once while nothing else uses
+    // Loadout Bay; else the status says "Waiting for Loadout Bay" and for what, Cancel stopping the install as ever, and
+    // what it said before comes back once the wait ends.
+    private async Task<IDisposable> TakeTurnAsync(CancellationToken cancellationToken)
+    {
+        var shown = Status;
+        var waiting = new Progress<BayUse?>(holder =>
+            Status = holder is { } other ? PageStatus.WaitingFor(other, BayUse.Install) : shown);
+        return await _turn.TakeAsync(BayUse.Install, waiting, cancellationToken);
+    }
+
+    // Backs up a card the install is about to replace, on this PC, when it holds anything; the status says so meanwhile. A
+    // card is named by the first game of the queue that has it, as the queue's results name that game.
+    private Func<string, byte[], CancellationToken, Task> BackUpReplaced(string? consoleKey, IReadOnlyList<MemoryCardPlan> plans, IReadOnlyList<QueuePreviewItem> queue)
+    {
+        IProgress<Loadout.Cards.CardSource> backingUp = new Progress<Loadout.Cards.CardSource>(
+            source => Status = PageStatus.Of(Loadout.Cards.CardTexts.ReplacedCardBusy(source.SentenceName, install: true)));
+        return BayMemoryCards.BackUpReplaced(
+            _saveBackups,
+            card =>
+            {
+                var plan = plans.First(candidate => candidate.Card == card);
+                var item = queue.FirstOrDefault(queued => queued.DiscId == plan.DiscId);
+                var title = item is null ? plan.DiscId
+                    : string.IsNullOrWhiteSpace(item.DetectedTitle) ? Path.GetFileName(item.SourceFile)
+                    : item.DetectedTitle;
+                return BayMemoryCards.SourceOf(consoleKey, card, title);
+            },
+            backingUp.Report);
     }
 
     // Replace is not destructive yet (the next question confirms it), but it leads there, so Keep is the default.
@@ -1193,8 +1266,8 @@ public sealed class InstallViewModel : ObservableObject, IDisposable
         new(there.Count == 1
                 ? "Replace the memory card with an empty one?"
                 : "Replace " + there.Count.ToString(CultureInfo.CurrentCulture) + " memory cards with empty ones?",
-            there.Count == 1 ? "The saves on it are lost." : "The saves on them are lost.",
-            "_Replace and lose the saves",
+            Loadout.Cards.CardTexts.ReplaceWithEmptyBody(there.Count),
+            there.Count == 1 ? "_Replace with an empty card" : "_Replace with empty cards",
             there.Count == 1 ? "_Keep it" : "_Keep them",
             QuestionKind.Warn,
             Destructive: true,

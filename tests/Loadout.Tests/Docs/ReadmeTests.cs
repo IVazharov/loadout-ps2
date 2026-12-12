@@ -82,10 +82,14 @@ public partial class ReadmeTests
     public void EveryLabelTheReadmeNamesIsInTheApp()
     {
         // The Apps page's labels that depend on what is on the PS2, such as "Put on the hard disk…", are in Core's AppsPage;
-        // the plain words OPL's settings tab names the start modes with, such as "USB games", in Core's OplForm.
+        // the plain words OPL's settings tab names the start modes with, such as "USB games", in Core's OplForm; Settings'
+        // rows of the saves backups, such as "Automatic backups", and the Memory cards tab's buttons, links and menu items,
+        // such as "Copy to…", in Core's CardTexts, which the window shows.
         var app = Directory.EnumerateFiles(Path.Combine(Root, "src", "Loadout.App"), "*.*", SearchOption.AllDirectories)
             .Append(Path.Combine(Root, "src", "Loadout.Core", "Apps", "AppsPage.cs"))
             .Append(Path.Combine(Root, "src", "Loadout.Core", "Setup", "OplForm.cs"))
+            .Append(Path.Combine(Root, "src", "Loadout.Core", "Cards", "CardTexts.Backups.cs"))
+            .Append(Path.Combine(Root, "src", "Loadout.Core", "Cards", "CardTexts.Tab.cs"))
             .Where(path => !IsBuildOutput(path) && (path.EndsWith(".xaml", StringComparison.Ordinal) || path.EndsWith(".cs", StringComparison.Ordinal)))
             .SelectMany(path => Quoted().Matches(File.ReadAllText(path)).Select(m => m.Groups[1].Value.Replace("_", string.Empty, StringComparison.Ordinal)))
             .ToHashSet(StringComparer.Ordinal);
@@ -94,6 +98,29 @@ public partial class ReadmeTests
         {
             Assert.True(app.Contains(label) || app.Contains(label + "…"), $"README names **{label}**, but the app has no such label.");
         }
+    }
+
+    [Fact]
+    public void TheReadmeNamesSettingsRowsOfTheSavesBackups()
+    {
+        // Settings' two rows, as the window labels them, and what the automatic backups keep.
+        Assert.Contains("**" + Loadout.Cards.CardTexts.SavesBackupsRow + "**", Readme, StringComparison.Ordinal);
+        Assert.Contains("**" + Loadout.Cards.CardTexts.AutoBackupsRow + "**", Readme, StringComparison.Ordinal);
+        Assert.Contains("the newest 5 backups of each save and its first", Readme, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheReadmeNamesTheMemoryCardsActions()
+    {
+        // "Saves and memory cards" names what the Memory cards tab does, as the tab labels it: Back up the whole card, Copy
+        // to…, its box that moves the saves, Add from a file… and Backups on this PC.
+        static string Plain(string label) => label.Replace("_", string.Empty, StringComparison.Ordinal);
+        var box = Plain(Loadout.Cards.CardTexts.DeleteAfterBox(2, "memory card 1"));
+        Assert.Contains("**" + Plain(Loadout.Cards.CardTexts.BackUpWholeCardItem) + "**", Readme, StringComparison.Ordinal);
+        Assert.Contains("**" + Plain(Loadout.Cards.CardTexts.CopyToButton) + "**", Readme, StringComparison.Ordinal);
+        Assert.Contains("\"" + box[..box.IndexOf(" (", StringComparison.Ordinal)] + "\"", Readme, StringComparison.Ordinal);
+        Assert.Contains("**" + Plain(Loadout.Cards.CardTexts.AddButton) + "**", Readme, StringComparison.Ordinal);
+        Assert.Contains(Loadout.Cards.CardTexts.BackupsOnThisPc, Readme, StringComparison.Ordinal);
     }
 
     [Fact]

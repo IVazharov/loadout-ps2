@@ -149,6 +149,13 @@ internal static class SetupScenes
     public static SetupSnapshot Snapshot(params SetupFile[] files) => Snapshot(PlusOplInfo, files);
 
     /// <summary>
+    /// What CARD_INFO says of the two slots, for a snapshot's <see cref="SetupSnapshot.CardSlots"/> (<c>with</c>) or the
+    /// fake's answer: each slot's kind, and a formatted card's free KB.
+    /// </summary>
+    public static IReadOnlyList<BayCardSlot> Slots(BayCardKind card1, BayCardKind card2, int freeKb1 = 0, int freeKb2 = 0) =>
+        [new BayCardSlot(card1, freeKb1, 0, Swapped: false), new BayCardSlot(card2, freeKb2, 0, Swapped: false)];
+
+    /// <summary>
     /// CONSOLE_INFO's text for a hard disk with <c>+OPL</c>, whether the PS2 starts from it ("1", "0", "unknown"), and
     /// these launchers' files ("fmcb|mc0:/SYS-CONF/FREEMCB.CNF").
     /// </summary>

@@ -28,6 +28,7 @@
     <None Include="Setup\SetupFixtures\*" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Cards\CardFixtures\*;Cards\CardFixtures\SaveFiles\*" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Cards\CardFixtures\Icons\*.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Cards\CardFixtures\FolderCard\**\*" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Images\ZsoFixtures\*.bin;Images\ZsoFixtures\*.zso" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

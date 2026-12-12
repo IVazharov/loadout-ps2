@@ -59,3 +59,20 @@ public sealed record SaveContent(string Folder, ushort Mode, DateTime Created, D
 
 /// <summary>Everything on a card: the saves and other folders in its root, and the files beside them.</summary>
 public sealed record CardContents(IReadOnlyList<SaveContent> Folders, IReadOnlyList<SaveFile> RootFiles);
+
+/// <summary>
+/// One change to a card's saves. <see cref="Title"/> and <see cref="BackupFile"/> are what a job's record keeps of it (the
+/// save's title, and its backup on this PC); changing a card image doesn't use them.
+/// </summary>
+public abstract record CardOp
+{
+    public string Title { get; init; } = string.Empty;
+
+    public string? BackupFile { get; init; }
+}
+
+/// <summary>Deletes a save, a folder in the card's root, with everything in it.</summary>
+public sealed record DeleteSave(string Folder) : CardOp;
+
+/// <summary>Writes a save as a new folder in the card's root. A save is replaced by a <see cref="DeleteSave"/> of its folder first.</summary>
+public sealed record WriteSave(SaveContent Save) : CardOp;

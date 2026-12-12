@@ -37,4 +37,17 @@ public sealed class SaveNamesTests
     [InlineData("FFX Save 01", " ", null)]
     public void LoadoutsTitleIsTheSecondLineOnlyWhenTheFirstDoesntStartWithIt(string title, string? loadoutTitle, string? line)
         => Assert.Equal(line, SaveNames.SecondLine(title, loadoutTitle));
+
+    [Fact]
+    public void ARowsFirstLineIsItsIconSysTitleElseLoadoutsTitleElseItsFolder()
+    {
+        var sys = new IconSys("KINGDOM HEARTS", "II", [], 1f, [], [], default, "list.ico", "list.ico", "list.ico");
+        static string? TitleOf(DiscId disc) => disc.Canonical == "SLUS-21005" ? "Kingdom Hearts II" : null;
+
+        Assert.Equal("KINGDOM HEARTS II", SaveNames.Title(sys, "BASLUS-21005KH2S00", TitleOf));
+        Assert.Equal("Kingdom Hearts II", SaveNames.Title(null, "BASLUS-21005KH2S00", TitleOf));
+        Assert.Equal("Kingdom Hearts II", SaveNames.Title(sys with { Line1 = string.Empty, Line2 = string.Empty }, "BASLUS-21005KH2S00", TitleOf));
+        Assert.Equal("BASLUS-99999SAVE", SaveNames.Title(null, "BASLUS-99999SAVE", TitleOf));
+        Assert.Equal("OPL", SaveNames.Title(null, "OPL", TitleOf));
+    }
 }

@@ -7,6 +7,11 @@
          The "!" is cut out (even-odd fill), so the surface shows through as the Bay's ink does. -->
     <Geometry x:Key="IconWarn">F0 M14,2 L27,26 L1,26 Z M12.5,10 H15.5 V18 H12.5 Z M12.5,20 H15.5 V23 H12.5 Z</Geometry>
     <Geometry x:Key="IconError">F0 M14,0 L28,14 L14,28 L0,14 Z M12.5,7 H15.5 V16 H12.5 Z M12.5,18 H15.5 V21 H12.5 Z</Geometry>
+    <!-- The Memory cards tab's two, on the same grid and cut out the same way (the spec's "Keyboard, accessibility and
+         look"): a PS2 memory card, upright with its corner cut and its label cut out, for a save with no cover (AppLabel);
+         and a lock, its keyhole cut out, for a locked save (AppMuted). -->
+    <Geometry x:Key="IconCard">F0 M5,1 H18 L23,6 V27 H5 Z M8,15 H20 V24 H8 Z</Geometry>
+    <Geometry x:Key="IconLock">F0 M6,12 H22 V26 H6 Z M13,16 H15 V22 H13 Z M8,12 V9 A6,6 0 0 1 20,9 V12 H17 V9 A3,3 0 0 0 11,9 V12 Z</Geometry>
     <!-- The mark, on a 32-unit grid. Its colours are the same in both themes. -->
     <DrawingImage x:Key="MarkDrawing" po:Freeze="True">
         <DrawingImage.Drawing>

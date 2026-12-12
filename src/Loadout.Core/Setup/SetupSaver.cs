@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Loadout.Apps;
 using Loadout.Bay;
+using Loadout.Cards;
 using Loadout.Core;
 using Loadout.Persistence;
 
@@ -36,6 +37,12 @@ public enum SaveOutcome
 
     /// <summary>Any other failure, <see cref="SaveResult.Detail"/> its message.</summary>
     Failed,
+
+    /// <summary>
+    /// Cancel stopped it while it waited for Loadout Bay's turn (<see cref="SetupSaver.SaveInTurnAsync"/>): nothing was
+    /// sent to the PS2, nor kept or noted on this PC.
+    /// </summary>
+    Cancelled,
 }
 
 /// <summary>
@@ -73,6 +80,13 @@ public sealed record SaveResult(SaveOutcome Outcome, string Detail, SetupSnapsho
     /// icon files it wrote (<c>mc0:/OPL/icon.sys</c>), so that a stop before a file is written still says what changed.
     /// </summary>
     public IReadOnlyList<string> Prepared { get; init; } = [];
+
+    /// <summary>
+    /// For <see cref="SaveOutcome.NoRoom"/> before anything was written, the bytes the save needs free on the memory card of
+    /// <see cref="Path"/>, as the check before it counted them (<see cref="SetupSaver.CardNeedKb"/>), which O15 says; null
+    /// otherwise.
+    /// </summary>
+    public long? RoomNeeded { get; init; }
 }
 
 /// <summary>
@@ -124,6 +138,45 @@ public static class SetupSaver
 
     private const string IconSysName = "icon.sys";
 
+    /// <summary>The result of a save or a restore that Cancel stopped while it waited for Loadout Bay's turn.</summary>
+    public static SaveResult WaitStopped { get; } = new(SaveOutcome.Cancelled, string.Empty, null);
+
+    /// <summary>
+    /// <see cref="SaveAsync"/> in PS2 Setup's turn of Loadout Bay (<see cref="BayTurn"/>, <see cref="BayUse.Setup"/>),
+    /// given back as soon as the save ends: <paramref name="waiting"/> hears the wait as
+    /// <see cref="BayTurn.TakeAsync(BayUse, IProgress{BayUse?}, CancellationToken)"/> says, and <paramref name="stopWaiting"/>
+    /// (the page's Cancel) stops only the wait, giving <see cref="WaitStopped"/>: nothing sent to the PS2, nothing kept or
+    /// noted on this PC, nothing logged. Once the turn comes, <paramref name="taken"/> hears it, on the caller's context,
+    /// and the save runs as <see cref="SaveAsync"/> does, with no Cancel: a save isn't stopped halfway.
+    /// </summary>
+    /// <exception cref="ArgumentException">As <see cref="SaveAsync"/>.</exception>
+    public static async Task<SaveResult> SaveInTurnAsync(
+        BayTurn turn,
+        IProgress<BayUse?>? waiting,
+        Action? taken,
+        string host,
+        SetupSnapshot read,
+        SaveRequest request,
+        SetupCopyStore store,
+        string copiesRoot,
+        Func<DateTimeOffset> now,
+        OperationLog log,
+        CancellationToken stopWaiting,
+        int port = BayWire.Port)
+    {
+        ArgumentNullException.ThrowIfNull(turn);
+
+        // The caller's context is kept: taken and the release run there, as the page's own code would.
+        using var held = await turn.TakeOrNullAsync(BayUse.Setup, waiting, stopWaiting).ConfigureAwait(true);
+        if (held is null)
+        {
+            return WaitStopped;
+        }
+
+        taken?.Invoke();
+        return await SaveAsync(host, read, request, store, copiesRoot, now, log, CancellationToken.None, port).ConfigureAwait(true);
+    }
+
     private const string OplIcnName = "opl.icn";
 
     /// <summary>
@@ -141,10 +194,13 @@ public static class SetupSaver
     /// refuses (<see cref="TooManyFiles"/>) when the values the request's files add would pass the files its guard keeps
     /// track of now (<see cref="MenuTargets.GuardOver"/>, the count of Add item…), refuses (<see cref="CantCount"/>) when
     /// it says it couldn't read the launchers' settings, so that can't be counted, or fails when it doesn't answer,
-    /// nothing written in any case; keeps
+    /// nothing written in any case; for a save that puts OPL's icon on a memory card, asks CARD_INFO and stops with
+    /// <see cref="SaveOutcome.NoRoom"/> (<see cref="SaveResult.RoomNeeded"/>) when the card has less room free than all the
+    /// save writes there takes as Loadout Bay writes it (<see cref="CardNeedKb"/>), nothing written; keeps
     /// a copy on this PC of every file it replaces, all in one folder under <paramref name="copiesRoot"/>
     /// (<see cref="SetupCopies.SaveFolder"/>), a root that isn't a full path failing as a copy that can't be written;
-    /// notes each write in <paramref name="store"/> with the size and SHA-256 about to be written; makes each file's folder
+    /// notes each write in <paramref name="store"/> with the size and SHA-256 about to be written (the copies and the notes
+    /// with <paramref name="read"/>'s console key, <see cref="BayConsoleInfo.ConsoleKey"/>); makes each file's folder
     /// that isn't there, then writes OPL's <c>icon.sys</c> and <c>opl.icn</c> into each memory card's <c>OPL</c> folder it
     /// writes into where its listing lacks them (one it made, one another tool made, one cut short between its PATH_MKDIR
     /// and the icon; a save, a restore, the restore after a save cut short alike, as OPL does when it makes the folder),
@@ -294,6 +350,58 @@ public static class SetupSaver
         }
     }
 
+    /// <summary>
+    /// A file a save writes on a memory card, in its folder: its new size, the size of the file it replaces (null for a new
+    /// one), and of that file's older <c>.bak</c>, which the commit deletes first (null for none).
+    /// </summary>
+    internal sealed record CardWrite(string Folder, long Bytes, long? OldBytes, long? OlderBakBytes);
+
+    /// <summary>
+    /// The KB a memory card must have free for <paramref name="writes"/>, in the order they are made, as Loadout Bay writes
+    /// them (bay-protocol.md, "Memory cards have no rename"): the most that any moment of them takes. Each of
+    /// <paramref name="foldersMade"/> takes its entry in its parent (a cluster, as <see cref="OplFiles.NewFolderBytes"/>
+    /// counts it) and its first cluster, which "." and ".." take. Each file goes to its <c>.part</c> first (its clusters,
+    /// and an entry in its folder, which each later <c>.part</c> there takes again, as the commit before it deleted its own);
+    /// its commit then asks room for a copy of the larger of the old file and the new one and a cluster for its entry, an
+    /// older <c>.bak</c>'s room given back, so a file needs about twice its room while it is committed. Replacing a file
+    /// that has no <c>.bak</c> yet, the old file's copy to its <c>.bak</c> takes a new entry before Loadout Bay asks room
+    /// again for the <c>.part</c>'s copy to the name (a copy of the new file and a cluster), so the commit also needs what
+    /// that entry grows the folder by, unless the old file deleted gives it back. After it the file stays, the old one as
+    /// its <c>.bak</c>, with a new entry for the file's name or, replacing one without a <c>.bak</c>, for the
+    /// <c>.bak</c>. A folder's entries grow by <see cref="CardRoom.RootKb"/>'s rule from <paramref name="entries"/>, those
+    /// its listing named (none for a folder made). A cluster is 1 KB.
+    /// </summary>
+    internal static int CardNeedKb(int foldersMade, IReadOnlyDictionary<string, int> entries, IEnumerable<CardWrite> writes)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        ArgumentNullException.ThrowIfNull(writes);
+        static long Kb(long bytes) => (bytes + 1023) / 1024;
+        var count = new Dictionary<string, int>(entries, StringComparer.OrdinalIgnoreCase);
+        var parts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long used = 2L * foldersMade;
+        var need = used;
+        foreach (var write in writes)
+        {
+            var listed = count.GetValueOrDefault(write.Folder);
+            long Grow(int added)
+            {
+                var grown = CardRoom.RootKb(listed, added);
+                listed += added;
+                return grown;
+            }
+
+            used += Kb(write.Bytes) + (parts.Add(write.Folder) ? Grow(1) : 0);
+            var givenBack = write.OldBytes is null ? 0 : Kb(write.OlderBakBytes ?? 0);
+            var bakEntry = write.OldBytes is not null && write.OlderBakBytes is null ? CardRoom.RootKb(listed, 1) : 0;
+            var copy = Math.Max(Kb(Math.Max(write.Bytes, write.OldBytes ?? 0)) + 1, Kb(write.Bytes) + 1 + bakEntry);
+            need = Math.Max(need, used + copy - givenBack);
+            used += Grow(write.OldBytes is null || write.OlderBakBytes is null ? 1 : 0) - givenBack;
+            count[write.Folder] = listed;
+        }
+
+        return checked((int)need);
+    }
+
     // One save as it runs.
     private sealed class Save(
         string host,
@@ -427,11 +535,18 @@ public static class SetupSaver
                 return over;
             }
 
+            // 3b. Room on a memory card that gets OPL's icon, so a card too full for the whole save gets nothing, never
+            // opl.icn without the icon.sys that names it.
+            if (await RoomAsync(bay, cancellationToken).ConfigureAwait(false) is { } full)
+            {
+                return full;
+            }
+
             // 4. A copy on this PC of every file replaced, all in one folder, before anything goes to the PS2. A cancel
             // counts until here, where nothing has been changed yet.
             cancellationToken.ThrowIfCancellationRequested();
             var when = now();
-            var copies = new SaveCopies(store, copiesRoot, when);
+            var copies = new SaveCopies(store, copiesRoot, when, read.Info.ConsoleKey);
             foreach (var (path, _) in files)
             {
                 if (_now[path].Content is { } old && copies.Keep(path, old) is { } failure)
@@ -447,7 +562,7 @@ public static class SetupSaver
                 foreach (var (path, content) in files)
                 {
                     at = path;
-                    store.Note(new PendingWrite(host, path, content.LongLength, Sha256(content), when));
+                    store.Note(new PendingWrite(host, path, content.LongLength, Sha256(content), when) { ConsoleKey = read.Info.ConsoleKey });
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -672,6 +787,72 @@ public static class SetupSaver
             return listing;
         }
 
+        // Step 3b: null when the save puts none of OPL's icon files on a memory card, or when the card has room for all the
+        // save writes on it, as Loadout Bay will write it (CardNeedKb, over step 6's writes in their order: the folders it
+        // makes, the icon files the folders' listings lack, then the files); else the save's end, NoRoom with what it needs,
+        // with nothing written. The room is CARD_INFO's, asked on this connection, so a figure of now. A Loadout Bay without
+        // CARD_INFO, one whose CARD_INFO fails with a status, and a slot that holds no formatted PS2 card leave it to the
+        // writes, as before; a lost connection stops the save as at step 3.
+        private async Task<SaveResult?> RoomAsync(LoadoutBayClient bay, CancellationToken cancellationToken)
+        {
+            var folders = files.Select(file => FolderOf(file.Path)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            IReadOnlyList<BayCardSlot>? slots = null;
+            foreach (var (slot, root) in new[] { (0, "mc0:/"), (1, "mc1:/") })
+            {
+                bool OnCard(string path) => path.StartsWith(root, StringComparison.OrdinalIgnoreCase);
+                var writes = new List<CardWrite>();
+                foreach (var folder in folders.Where(folder => IsCardOplFolder(folder) && OnCard(folder)))
+                {
+                    writes.AddRange(new[] { (Name: OplIcnName, Bytes: OplFiles.OplIcn.LongLength), (Name: IconSysName, Bytes: OplFiles.IconSys.LongLength) }
+                        .Where(icon => !_listings[folder].Has(icon.Name))
+                        .Select(icon => new CardWrite(folder, icon.Bytes, null, null)));
+                }
+
+                if (writes.Count == 0)
+                {
+                    continue;
+                }
+
+                foreach (var (path, content) in files.Where(file => OnCard(file.Path)))
+                {
+                    var listing = _listings[FolderOf(path)];
+                    var old = _now[path].Content;
+                    var olderBak = old is null ? null
+                        : listing.Entries.FirstOrDefault(entry => !entry.IsFolder && string.Equals(entry.Name, NameOf(path) + ".bak", StringComparison.Ordinal))?.Size;
+                    writes.Add(new CardWrite(FolderOf(path), content.LongLength, old?.LongLength, olderBak));
+                }
+
+                var first = files.First(file => OnCard(file.Path)).Path;
+                try
+                {
+                    slots ??= await bay.GetCardInfoAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (LoadoutBayException ex) when (ex.Status != 0 || ex.InnerException is InvalidDataException)
+                {
+                    return null;
+                }
+                catch (LoadoutBayException ex)
+                {
+                    return End(SaveOutcome.Failed, ex.Message, first);
+                }
+
+                if (slots.ElementAtOrDefault(slot) is not { Kind: BayCardKind.Ps2 } card)
+                {
+                    continue;
+                }
+
+                var made = folders.Count(folder => OnCard(folder) && _listings[folder].Missing);
+                var entries = folders.Where(OnCard).ToDictionary(folder => folder, folder => _listings[folder].Entries.Count, StringComparer.OrdinalIgnoreCase);
+                var need = CardNeedKb(made, entries, writes);
+                if (need > card.FreeKb)
+                {
+                    return End(SaveOutcome.NoRoom, "There isn't room for " + first + " on the memory card.", first) with { RoomNeeded = need * 1024L };
+                }
+            }
+
+            return null;
+        }
+
         // Step 3: null when the save writes no start-up menu's file, or when what it writes fits the files Loadout Bay's
         // guard keeps track of; else the save's end, with nothing written. A start-up menu's file is any file but OPL's
         // settings, by its name: not only one the read names, as Loadout Bay names only the launchers' files it finds, and
@@ -712,7 +893,8 @@ public static class SetupSaver
 
         // The PS2 as it is now: the read's CONSOLE_INFO and apps, with the memory cards, the USB stick and every file read
         // again as they are now; a file on a card or the stick that is out isn't there, as the read leaves it. Only the
-        // files' folders were listed again, so it holds no listings (SetupSnapshot.Listings).
+        // files' folders were listed again, so it holds no listings (SetupSnapshot.Listings). It keeps the read's CARD_INFO
+        // too, so a slot still out still says why (a card that isn't formatted); one that is in now is in by its listing.
         private SetupSnapshot Reread()
         {
             var all = new Dictionary<string, SetupFile>(read.Files, StringComparer.OrdinalIgnoreCase);
@@ -730,7 +912,10 @@ public static class SetupSaver
             bool HasOplFolder(string root) =>
                 In(root) && _listings[root].Entries.Any(entry => entry.IsFolder && string.Equals(entry.Name, "OPL", StringComparison.Ordinal));
             return new SetupSnapshot(
-                read.Host, read.BayVersion, read.Info, read.Apps, In("mc0:/"), In("mc1:/"), HasOplFolder("mc0:/"), HasOplFolder("mc1:/"), In("mass0:/"), all);
+                read.Host, read.BayVersion, read.Info, read.Apps, In("mc0:/"), In("mc1:/"), HasOplFolder("mc0:/"), HasOplFolder("mc1:/"), In("mass0:/"), all)
+            {
+                CardSlots = read.CardSlots,
+            };
         }
 
         // After a failure Loadout Bay answered: each note whose file reads back as sent (logged as written) or as it was
@@ -802,10 +987,11 @@ public static class SetupSaver
 /// <summary>
 /// One save's copies on this PC of the files it replaces (<see cref="SetupCopies"/>), all in one folder under its root,
 /// made at the first copy: PS2 Setup's saves and restores, and the Apps page's writes of a launcher's settings
-/// (settled open item 2). A root that isn't a full path, as when Windows can't name the Documents folder, fails like a
-/// copy that can't be written, so nothing goes under the current folder.
+/// (settled open item 2). Each record keeps the PS2's console key (none from a Loadout Bay that gives none). A root that
+/// isn't a full path, as when Windows can't name the Documents folder, fails like a copy that can't be written, so nothing
+/// goes under the current folder.
 /// </summary>
-internal sealed class SaveCopies(SetupCopyStore store, string root, DateTimeOffset when)
+internal sealed class SaveCopies(SetupCopyStore store, string root, DateTimeOffset when, string? consoleKey)
 {
     private string? _folder;
 
@@ -820,7 +1006,7 @@ internal sealed class SaveCopies(SetupCopyStore store, string root, DateTimeOffs
         try
         {
             _folder ??= SetupCopies.SaveFolder(root, when);
-            SetupCopies.Keep(store, _folder, ps2Path, content, when);
+            SetupCopies.Keep(store, _folder, ps2Path, content, when, consoleKey);
             return null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

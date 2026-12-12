@@ -43,7 +43,56 @@ public sealed record Question(
     /// first.": it closes the dialog as Cancel does, then opens what it names; null for none.
     /// </summary>
     public QuestionLink? NoteLink { get; init; }
+
+    /// <summary>
+    /// With a Picker: a box under the items, such as Copy to…'s "Delete them here once copied (a backup stays on this PC)",
+    /// off each time the dialog opens; <c>QuestionDialog.Answer</c> returns whether it was ticked
+    /// (<see cref="QuestionAnswer.Checked"/>). Null for none; without a Picker it isn't shown.
+    /// </summary>
+    public QuestionCheck? Check { get; init; }
+
+    /// <summary>
+    /// With a Picker: what the dialog shows for the option picked and the box's state, in place of the picker's
+    /// <see cref="QuestionPicker.Show"/>, called each time either changes; the option is -1 while the picker has none to
+    /// pick. Null leaves it to the picker's.
+    /// </summary>
+    public Func<int, bool, QuestionView>? ShowFor { get; init; }
+
+    /// <summary>
+    /// With a Picker: a choice above it whose option changes what each of the Picker's shows, as Copy to…'s "Backup" for one
+    /// save of Backups on this PC (the owner's call 1 of task 18's fix round 7a); <c>QuestionDialog.Answer</c> returns its option
+    /// (<see cref="QuestionAnswer.First"/>). Null for none.
+    /// </summary>
+    public QuestionChoice? FirstPicker { get; init; }
+
+    /// <summary>With <see cref="FirstPicker"/>: what the dialog shows for its option, the Picker's and the box's state, in place of <see cref="ShowFor"/>.</summary>
+    public Func<int, int, bool, QuestionView>? ShowWith { get; init; }
+
+    /// <summary>
+    /// A third button, between Confirm and Cancel, as the for-good delete's "Back up the _whole card first" (the owner's call 6):
+    /// <c>QuestionDialog.Answer</c> returns <see cref="QuestionAnswer.Alternate"/> for it, and for Confirm an answer without it;
+    /// null for none.
+    /// </summary>
+    public string? Alternate { get; init; }
+
+    /// <summary>A note under the items of a question without a Picker, a line of text or ItemShow; empty for none.</summary>
+    public string Note { get; init; } = string.Empty;
+
+    /// <summary>True when <see cref="Note"/> is a warning (AppWarn); else it is muted.</summary>
+    public bool NoteIsWarning { get; init; }
 }
+
+/// <summary>
+/// A question's box (<see cref="Question.Check"/>): its label, which may carry an access key ("_Delete them from…"); whether
+/// it can be ticked; and, when it can't, why, a muted line under it (null for none).
+/// </summary>
+public sealed record QuestionCheck(string Label, bool Enabled, string? Reason);
+
+/// <summary>
+/// A choice above a question's Picker (<see cref="Question.FirstPicker"/>): its label, its options, which can be picked (null
+/// for all), and the one picked first.
+/// </summary>
+public sealed record QuestionChoice(string Label, IReadOnlyList<string> Options, IReadOnlyList<bool>? Enabled, int Selected);
 
 /// <summary>
 /// A line of text the dialog asks for, such as a game's name: its box starts with <paramref name="Initial"/>, all of it
@@ -116,6 +165,12 @@ public sealed record QuestionPicker(string Label, IReadOnlyList<string> Options,
     /// for a version of Restore that turns a start mode Off; the others keep its space empty, so the buttons stay put.
     /// </summary>
     public string? RiskLine { get; init; }
+
+    /// <summary>
+    /// True when the closed picker takes the dialog's whole width, as Copy to…'s does, whose options name a card, its place and
+    /// its room or why it can't take saves, so none is cut (the UX review's UX-026); false sizes it to its options.
+    /// </summary>
+    public bool Stretch { get; init; }
 }
 
 /// <summary>A link at the dialog's bottom left for one option, such as "Show this copy in its folder": its words and what it opens; it never closes the dialog.</summary>
@@ -153,14 +208,38 @@ public sealed record QuestionView(IReadOnlyList<string> Items, string Note, bool
     /// apart from the note under the line of text; empty for none.
     /// </summary>
     public string ChoiceNote { get; init; } = string.Empty;
+
+    /// <summary>The dialog's title for this option and box; null keeps the question's.</summary>
+    public string? Title { get; init; }
+
+    /// <summary>
+    /// The dialog's kind for this option and box, its icon and sound, such as Copy to…'s Warn once its box is ticked; null
+    /// keeps the question's.
+    /// </summary>
+    public QuestionKind? Kind { get; init; }
+
+    /// <summary>
+    /// Whether Cancel is the default for this option and box, as for Copy to… once its box is ticked or a save there would be
+    /// replaced; null keeps the question's.
+    /// </summary>
+    public bool? CancelIsDefault { get; init; }
 }
 
 /// <summary>
 /// What a question with a picker was answered with: the option picked, the text typed (empty without a line of text),
-/// and with ChooseItem the item chosen from the list.
+/// with ChooseItem the item chosen from the list, and whether its box was ticked.
 /// </summary>
 public sealed record QuestionAnswer(int Option, string Text)
 {
     /// <summary>The index of the item chosen, for a question with a picker and ChooseItem; else null.</summary>
     public int? Item { get; init; }
+
+    /// <summary>True when the question's box (<see cref="Question.Check"/>) was ticked; false without one.</summary>
+    public bool Checked { get; init; }
+
+    /// <summary>The option of the choice above the Picker (<see cref="Question.FirstPicker"/>); null without one.</summary>
+    public int? First { get; init; }
+
+    /// <summary>True when the question's third button (<see cref="Question.Alternate"/>) was chosen.</summary>
+    public bool Alternate { get; init; }
 }

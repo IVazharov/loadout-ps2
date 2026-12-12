@@ -197,7 +197,9 @@ public static class MenuTexts
     /// L12, O16 for the guard's reason, the save's own refusals on the PS2 as it is now (<see cref="SetupSaver.NoWayLeft"/>
     /// as itself, <see cref="SetupSaver.TooManyFiles"/> as <see cref="GuardFullAtSave"/>, a restore's as
     /// <see cref="GuardFullAtRestore"/>, <see cref="SetupSaver.CantCount"/> as itself), the copy
-    /// on this PC not kept, or another failure with its message. When a file was saved before it
+    /// on this PC not kept, another failure with its message, or a Cancel while it waited for Loadout Bay's turn
+    /// ("Cancelled while waiting for Loadout Bay. Nothing changed, and your changes are kept."; a restore's, "… Nothing
+    /// changed."). When a file was saved before it
     /// stopped (<see cref="SaveResult.Written"/>, "Save writes both"), "Nothing changed." gives way to "Only FREEMCB.CNF on
     /// the USB stick is saved.".
     /// </summary>
@@ -356,6 +358,8 @@ public static class MenuTexts
             SaveOutcome.ChangedOnPs2 => ChangedOnPs2(menu),
             SaveOutcome.CopyFailed => SetupTexts.CopyFailed(result.Detail),
             SaveOutcome.Failed => (not, result.Detail.Trim()),
+            SaveOutcome.Cancelled when restore => (not, Loadout.Bay.BayTurn.Cancelled + " " + NothingChanged),
+            SaveOutcome.Cancelled => (not, Loadout.Bay.BayTurn.Cancelled + " " + OplTexts.KeptOnCancel),
             _ => throw new ArgumentException(menu.Title + (restore ? " was restored." : " was saved."), nameof(result)),
         };
         if (result.Written.Count == 0)

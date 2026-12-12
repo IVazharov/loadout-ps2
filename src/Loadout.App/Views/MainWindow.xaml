@@ -5,6 +5,7 @@
         xmlns:c="clr-namespace:Loadout.App.Controls"
         xmlns:core="clr-namespace:Loadout.Core;assembly=Loadout.Core"
         xmlns:apps="clr-namespace:Loadout.Apps;assembly=Loadout.Core"
+        xmlns:cards="clr-namespace:Loadout.Cards;assembly=Loadout.Core"
         Title="{x:Static core:ProductInfo.Name}"
         ResizeMode="CanResize"
         WindowStartupLocation="CenterScreen"
@@ -200,7 +201,7 @@
                     <Button DockPanel.Dock="Right"
                             Margin="0,0,8,0"
                             Content="Cancel"
-                            ToolTip="Stops the search for Loadout Bay on the network."
+                            ToolTip="Stops the search for Loadout Bay on the network, or the wait while another page uses Loadout Bay."
                             Command="{Binding CancelSearchCommand}"
                             Visibility="{Binding IsSearching, Converter={StaticResource VisibleWhenTrue}}" />
                     <Button Content="_Remove…"
@@ -1868,9 +1869,14 @@
         <DataTemplate DataType="{x:Type local:MenuTabViewModel}">
             <local:StartupMenuPanel />
         </DataTemplate>
-        <!-- PS2 Setup's frame, shared by its tabs: the title and summary; the tabs, and Connect and Cancel; the status; the
-             line that offers to put Loadout Bay on the hard disk, and P12's Restore; then the tab shown, or the empty state.
-             Each tab's own actions stay in the tab. -->
+        <!-- PS2 Setup's tab "Memory cards". -->
+        <DataTemplate DataType="{x:Type local:CardsTabViewModel}">
+            <local:MemoryCardsPanel />
+        </DataTemplate>
+        <!-- PS2 Setup's frame, shared by its tabs: the title and summary; the tabs, always shown, and Connect and Cancel; the
+             status; the line that offers to put Loadout Bay on the hard disk, and P12's Restore; then the tab shown, or, inside
+             OPL's settings and the Start-up menu while no read is shown, the empty state. Each tab's own actions stay in the
+             tab. -->
         <DataTemplate DataType="{x:Type local:SetupViewModel}">
             <DockPanel>
                 <Grid DockPanel.Dock="Top">
@@ -1880,17 +1886,19 @@
                 <!-- Left to right, which Tab follows: the tabs, then Cancel and Connect at the right. -->
                 <DockPanel DockPanel.Dock="Top" Style="{StaticResource CommandBar}">
                     <!-- The tabs, as About's licence switch: the arrows choose too, and Ctrl+Tab. A tab with changes not saved
-                         has an amber dot after its name, in the tab's own text colour on the chosen one, which is amber. -->
+                         has an amber dot after its name, in the tab's own text colour on the chosen one, which is amber; Memory
+                         cards never has changes. The tabs always show, also while not connected, as Memory cards lists this
+                         PC's cards without a PS2. -->
                     <Border DockPanel.Dock="Left"
                             VerticalAlignment="Center"
                             BorderBrush="{DynamicResource AppBorder}"
                             BorderThickness="1"
-                            SnapsToDevicePixels="True"
-                            Visibility="{Binding ShowsTabs, Converter={StaticResource VisibleWhenTrue}}">
+                            SnapsToDevicePixels="True">
                         <Grid KeyboardNavigation.TabNavigation="Once"
                               c:Segments.Arrows="True"
                               AutomationProperties.Name="PS2 Setup's tabs">
                             <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
@@ -1960,13 +1968,18 @@
                                     </Style>
                                 </Ellipse.Style>
                             </Ellipse>
+                            <RadioButton Grid.Column="2"
+                                         GroupName="SetupTab"
+                                         Style="{StaticResource Segment}"
+                                         Content="{x:Static local:SetupViewModel.CardsTabLabel}"
+                                         IsChecked="{Binding ShowsCardsTab}" />
                         </Grid>
                     </Border>
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                        <!-- Only while a read can be stopped: never a save or a restore. -->
+                        <!-- Only while a read can be stopped, never a save or a restore; or, while the page runs nothing, the automatic backup. -->
                         <Button Margin="0,0,8,0"
                                 Content="Cancel"
-                                ToolTip="Stops reading the PS2's setup."
+                                ToolTip="{Binding CancelTip}"
                                 Command="{Binding CancelCommand}"
                                 Visibility="{Binding CanCancel, Converter={StaticResource VisibleWhenTrue}}" />
                         <!-- Amber before the first read, plain after it and while P7's Update Loadout Bay is the thing to do. -->
@@ -2010,13 +2023,15 @@
                         IsEnabled="{Binding IsIdle}"
                         Command="{Binding RestoreCutShortCommand}"
                         Visibility="{Binding ShowsCutShort, Converter={StaticResource VisibleWhenTrue}}" />
+                <!-- The tab shown; OPL's settings and the Start-up menu give way to the empty state's card while no read is
+                     shown (P1, P2, P4, P7), under their tab bar, so it shows inside the tab. -->
                 <Grid Margin="0,12,0,0">
                     <ContentControl Content="{Binding TabContent}"
                                     Focusable="False"
                                     IsTabStop="False"
                                     HorizontalContentAlignment="Stretch"
                                     VerticalContentAlignment="Stretch"
-                                    Visibility="{Binding ShowsTabs, Converter={StaticResource VisibleWhenTrue}}" />
+                                    Visibility="{Binding ShowsEmpty, Converter={StaticResource CollapsedWhenTrue}}" />
                     <c:ChamferBorder Style="{StaticResource EmptyState}" Visibility="{Binding ShowsEmpty, Converter={StaticResource VisibleWhenTrue}}">
                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="440">
                             <TextBlock Style="{StaticResource EmptyHeadline}" Text="{Binding EmptyHeadline}" />
@@ -2307,6 +2322,46 @@
                                 </StackPanel>
                             </Grid>
                             <TextBlock Style="{StaticResource SettingsNote}" Text="Copies that closing Loadout stopped or left waiting are converted again, one at a time." />
+                            <!-- Backups on this PC of the PS2's saves: their folder, and the automatic backups of the PS2 met last. -->
+                            <Grid Style="{StaticResource SettingsRow}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="180" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Style="{StaticResource FieldLabel}" Text="{x:Static cards:CardTexts.SavesBackupsRow}" />
+                                <TextBlock Grid.Column="1"
+                                           Style="{StaticResource Text.Body}"
+                                           Foreground="{DynamicResource AppText}"
+                                           VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis"
+                                           Text="{Binding SavesFolder}"
+                                           ToolTip="{Binding SavesFolder}" />
+                                <Button Grid.Column="2"
+                                        Margin="12,0,0,0"
+                                        VerticalAlignment="Center"
+                                        Content="Change…"
+                                        AutomationProperties.Name="{x:Static cards:CardTexts.ChangeSavesFolderName}"
+                                        IsEnabled="{Binding CanChangeSavesFolder}"
+                                        Command="{Binding ChangeSavesFolderCommand}" />
+                            </Grid>
+                            <TextBlock Style="{StaticResource SettingsNote}" Text="{Binding SavesFolderNote}" />
+                            <Grid Style="{StaticResource SettingsRow}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="180" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Style="{StaticResource FieldLabel}" Text="{x:Static cards:CardTexts.AutoBackupsRow}" />
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <CheckBox Content="{x:Static cards:CardTexts.AutoBackupBox}"
+                                              IsChecked="{Binding AutoBackupForLastPs2}"
+                                              AutomationProperties.HelpText="{Binding AutoBackupNote}" />
+                                    <c:InfoTip Margin="8,0,0,0"
+                                               AutomationProperties.Name="More about automatic backups"
+                                               ToolTip="{x:Static cards:CardTexts.AutoBackupInfo}" />
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock Style="{StaticResource SettingsNote}" Text="{Binding AutoBackupNote}" />
 
                             <ContentControl Content="{Binding Appearance}" ContentTemplate="{StaticResource SettingsHeading}" Focusable="False" />
                             <Grid Style="{StaticResource SettingsRow}">
@@ -2619,6 +2674,16 @@
                             AutomationProperties.HelpText="Opens Install, which shows the installs' progress"
                             Command="{Binding ShowInstallCommand}"
                             Visibility="{Binding Install.HasActivity, Converter={StaticResource VisibleWhenTrue}}" />
+                    <!-- While the automatic backup or a card job runs, on every page: how far; it goes to PS2 Setup's Memory cards. -->
+                    <Button Margin="0,0,0,16"
+                            HorizontalAlignment="Left"
+                            Style="{StaticResource LinkButton}"
+                            Content="{Binding CardActivity}"
+                            ToolTip="Go to PS2 Setup"
+                            AutomationProperties.Name="{Binding CardActivity}"
+                            AutomationProperties.HelpText="Opens PS2 Setup's Memory cards tab"
+                            Command="{Binding ShowCardsCommand}"
+                            Visibility="{Binding HasCardActivity, Converter={StaticResource VisibleWhenTrue}}" />
                     <TextBlock Style="{StaticResource Text.Label}" Foreground="{DynamicResource AppLabel}" Text="PS2" />
                     <Button Margin="0,4,0,0"
                             Click="AddressLink_OnClick"

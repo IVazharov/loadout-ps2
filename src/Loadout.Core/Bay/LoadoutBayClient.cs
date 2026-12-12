@@ -29,6 +29,9 @@ public class LoadoutBayException : Exception
 
     /// <summary>True when Loadout Bay doesn't know a command Loadout sent, as one older than 0.12.0 doesn't know the PATH commands.</summary>
     public bool NeedsNewerBay { get; init; }
+
+    /// <summary>True when a reply didn't come in time, so the PS2 may be off or no longer run Loadout Bay.</summary>
+    public bool TimedOut { get; init; }
 }
 
 /// <summary>
@@ -83,11 +86,24 @@ public sealed class LoadoutBayClient : IDisposable
 
     private readonly NetworkStream _stream;
 
+    // What the connection holds until it closes: Loadout Bay's turn of the call that opened it (BayTurn.ConnectInTurnAsync).
+    private IDisposable? _held;
+
     private LoadoutBayClient(TcpClient client, BayHello hello)
     {
         _client = client;
         _stream = client.GetStream();
         Hello = hello;
+    }
+
+    /// <summary>
+    /// Something the connection holds while it is open, disposed right after it closes (<see cref="Dispose"/>): Loadout Bay's
+    /// turn of the call that opened it (<see cref="BayTurn.ConnectInTurnAsync"/>).
+    /// </summary>
+    public void HoldUntilClosed(IDisposable held)
+    {
+        ArgumentNullException.ThrowIfNull(held);
+        _held = held;
     }
 
     public BayHello Hello { get; }
@@ -513,7 +529,13 @@ public sealed class LoadoutBayClient : IDisposable
     }
 
     /// <summary>A whole file on the console, read in chunks.</summary>
-    public async Task<byte[]> ReadPathAsync(string path, CancellationToken cancellationToken = default)
+    public Task<byte[]> ReadPathAsync(string path, CancellationToken cancellationToken = default) => ReadPathAsync(path, null, cancellationToken);
+
+    /// <summary>
+    /// A whole file on the console, read in chunks of <see cref="BayWire.FileReadChunkBytes"/>; <paramref name="progress"/> gets
+    /// the bytes read so far after each.
+    /// </summary>
+    public async Task<byte[]> ReadPathAsync(string path, IProgress<long>? progress, CancellationToken cancellationToken = default)
     {
         var request = BayWire.WritePathRequest(path, confirmed: false, 8);
         BinaryPrimitives.WriteUInt32LittleEndian(request.AsSpan(BayWire.PathFieldsBytes + 4), BayWire.FileReadChunkBytes);
@@ -524,11 +546,49 @@ public sealed class LoadoutBayClient : IDisposable
             var (status, payload) = await ExchangeAsync(_stream, BayWire.CommandPathRead, request, cancellationToken).ConfigureAwait(false);
             ThrowIfPathFailed(status, payload, path);
             content.Write(payload);
+            progress?.Report(content.Length);
             if (payload.Length < BayWire.FileReadChunkBytes)
             {
                 return content.ToArray();
             }
         }
+    }
+
+    /// <summary>
+    /// <paramref name="length"/> bytes of a file on the console from <paramref name="offset"/>, asked for in chunks of
+    /// <see cref="BayWire.FileReadChunkBytes"/> as <see cref="ReadPathAsync(string, CancellationToken)"/> does: fewer bytes
+    /// back means the file ends there. PATH_READ's offset has 4 bytes, so the range ends before 4 GiB
+    /// (<see cref="ArgumentOutOfRangeException"/> otherwise).
+    /// </summary>
+    public async Task<byte[]> ReadPathRangeAsync(string path, long offset, int length, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(offset + length, uint.MaxValue, nameof(length));
+        var request = BayWire.WritePathRequest(path, confirmed: false, 8);
+        var content = new byte[length];
+        var read = 0;
+        while (read < length)
+        {
+            var asked = Math.Min(BayWire.FileReadChunkBytes, length - read);
+            BinaryPrimitives.WriteUInt32LittleEndian(request.AsSpan(BayWire.PathFieldsBytes), (uint)(offset + read));
+            BinaryPrimitives.WriteUInt32LittleEndian(request.AsSpan(BayWire.PathFieldsBytes + 4), (uint)asked);
+            var (status, payload) = await ExchangeAsync(_stream, BayWire.CommandPathRead, request, cancellationToken).ConfigureAwait(false);
+            ThrowIfPathFailed(status, payload, path);
+            if (payload.Length > asked)
+            {
+                throw new LoadoutBayException("Loadout Bay sent more of " + path + " than was asked for.");
+            }
+
+            payload.CopyTo(content, read);
+            read += payload.Length;
+            if (payload.Length < asked)
+            {
+                break;
+            }
+        }
+
+        return read == length ? content : content[..read];
     }
 
     /// <summary>
@@ -1106,6 +1166,9 @@ public sealed class LoadoutBayClient : IDisposable
     {
         _stream.Dispose();
         _client.Dispose();
+
+        // Closed: what it held goes, once however often it is disposed.
+        Interlocked.Exchange(ref _held, null)?.Dispose();
     }
 
     // Returns false when the image ran out before totalBytes. Adds a CRC-32C for each MiB sent to
@@ -1208,7 +1271,7 @@ public sealed class LoadoutBayClient : IDisposable
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new LoadoutBayException(string.Create(CultureInfo.InvariantCulture, $"Loadout Bay did not answer within {timeout.TotalSeconds:0} seconds."));
+            throw new LoadoutBayException(string.Create(CultureInfo.InvariantCulture, $"Loadout Bay did not answer within {timeout.TotalSeconds:0} seconds.")) { TimedOut = true };
         }
         catch (Exception ex) when (ex is IOException or SocketException or EndOfStreamException)
         {
@@ -1383,6 +1446,7 @@ public sealed class LoadoutBayClient : IDisposable
             BayWire.StatusNoSpace => "There isn't room for " + path + " in its partition on the PS2.",
             BayWire.StatusBrokenPipe => "Part of " + path + " did not arrive, so the file on the PS2 was left as it was.",
             BayWire.StatusInvalid => "Loadout Bay can't do that with " + path + ".",
+            BayWire.StatusIo when card => "The PS2's memory card driver reported an error with memory card " + (path![2] == '1' ? "2." : "1."),
             _ => BayWire.DescribeStatus(status),
         };
         throw new LoadoutBayException(message, status);
@@ -1431,7 +1495,7 @@ public sealed class LoadoutBayClient : IDisposable
 
     // A change Loadout Bay refused with -ESTALE: the card in slot (0 or 1) isn't the one Loadout read.
     private static string Swapped(int slot) =>
-        "Memory card " + (slot + 1).ToString(CultureInfo.InvariantCulture) + " changed since Loadout read it, so Loadout Bay left it as it was.";
+        "Memory card " + (slot + 1).ToString(CultureInfo.InvariantCulture) + " changed since Loadout read it, so Loadout left it as it was.";
 
     // The image could not be read while it was sent: the PC's own failure, told apart from the network's.
     private sealed class ImageReadException(IOException failure) : Exception(failure.Message, failure)

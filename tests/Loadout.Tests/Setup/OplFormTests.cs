@@ -1103,6 +1103,33 @@ public sealed class OplFormTests
     private static SetupSnapshot Nowhere() => Plain() with { Card1 = true, Card2 = true, Stick = true };
 
     [Fact]
+    public void AFormOnACardThatIsntFormattedOrAFolderWithoutOplsIconSaysSo()
+    {
+        // A card in slot 2 that isn't formatted, as CARD_INFO says: memory card 2 isn't offered, and the reason says why.
+        var unformatted = OplForm.From(Nowhere() with { Card2 = false, CardSlots = Slots(BayCardKind.Ps2, BayCardKind.Ps2Unformatted) });
+        Assert.Equal([OplPlace.HardDisk, OplPlace.Card1, OplPlace.Stick], unformatted.Places.Offered.Select(offer => offer.Place));
+        Assert.Equal(["Memory card 2 isn't offered: it isn't formatted."], unformatted.Places.NotOffered);
+
+        // Memory card 1's OPL folder holds conf_opl.cfg but not OPL's icon, which Save puts in first: icon.sys 1 KB, opl.icn
+        // 22 KB, the file's 1 KB, and 1 KB for the two entries the icon adds to the folder.
+        var bare = Plain(FileOf(Card1Settings, "eth_mode=1\r\n")) with
+        {
+            Listings = new Dictionary<string, IReadOnlyList<BayPathEntry>?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["mc0:/OPL"] = [new BayPathEntry("conf_opl.cfg", false, 12, null)],
+            },
+        };
+        var form = OplForm.From(bare);
+        var changed = form.With(form.Now with { Apps = OplStartMode.Auto });
+        Assert.Equal([Card1Settings], changed.Files().Keys);
+        Assert.StartsWith(
+            "OPL's settings need 25 KB on memory card 1. ",
+            OplTexts.NotSaved(new SaveResult(SaveOutcome.NoRoom, string.Empty, null) { Path = Card1Settings }, changed).Detail,
+            StringComparison.Ordinal);
+        Assert.Equal(28 * 1024, OplFiles.NewFolderBytes);
+    }
+
+    [Fact]
     public void AnotherPlaceIsOneChangeThatUndoPutsBack()
     {
         var form = OplForm.From(Nowhere());
@@ -1128,7 +1155,7 @@ public sealed class OplFormTests
             Text(OplConfigText.New([.. OplSettings.All(OplSettings.Defaults with { Hdd = OplStartMode.Auto }, card2.Builds.Numbering)])),
             Text(files[Card2Settings]));
         Assert.StartsWith(
-            "OPL's settings need 28 KB more on memory card 2. ",
+            "OPL's settings need 28 KB on memory card 2. ",
             OplTexts.NotSaved(new SaveResult(SaveOutcome.NoRoom, string.Empty, null) { Path = Card2Settings }, card2).Detail,
             StringComparison.Ordinal);
         Assert.Equal(28 * 1024, OplFiles.NewFolderBytes);

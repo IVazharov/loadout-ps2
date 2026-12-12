@@ -63,14 +63,15 @@ public static class SetupReader
 
     /// <summary>
     /// Reads the PS2's setup through <paramref name="bay"/>, in this order: CONSOLE_INFO; the apps (none without OPL's
-    /// partition); the roots of memory card 1 and 2 and of the USB stick (a card or stick that isn't in is no error); in
-    /// each of <see cref="OplFolders"/> on a device that is in, <c>conf_opl.cfg</c> and <c>conf_network.cfg</c>; each of
-    /// <see cref="IpConfigFiles"/> on a device that is in; and every launcher's settings file CONSOLE_INFO names. Each
-    /// file's folder is listed once, for whether it, its backup and its <c>.part</c> are there, and each settings file
-    /// is judged by the guard (PATH_CLASS), there or not; an <c>IPCONFIG.DAT</c>, which Loadout only reads, isn't. A
-    /// file Loadout Bay fails to read gets its message as <see cref="SetupFile.Error"/> and the read goes on, so one
-    /// tab's file never fails the other tab. A failure on this PC's side (the connection lost, no answer), and the guard
-    /// not answering, fail the read. The folders it listed go with the snapshot (<see cref="SetupSnapshot.Listings"/>).
+    /// partition); CARD_INFO (<see cref="SetupSnapshot.CardSlots"/>, none when it fails with a status); the roots of memory
+    /// card 1 and 2 and of the USB stick (a card or stick that isn't in is no error); in each of <see cref="OplFolders"/>
+    /// on a device that is in, <c>conf_opl.cfg</c> and <c>conf_network.cfg</c>; each of <see cref="IpConfigFiles"/> on a
+    /// device that is in; and every launcher's settings file CONSOLE_INFO names. Each file's folder is listed once, for
+    /// whether it, its backup and its <c>.part</c> are there, and each settings file is judged by the guard (PATH_CLASS),
+    /// there or not; an <c>IPCONFIG.DAT</c>, which Loadout only reads, isn't. A file Loadout Bay fails to read gets its
+    /// message as <see cref="SetupFile.Error"/> and the read goes on, so one tab's file never fails the other tab. A
+    /// failure on this PC's side (the connection lost, no answer), and the guard not answering, fail the read. The folders
+    /// it listed go with the snapshot (<see cref="SetupSnapshot.Listings"/>).
     /// </summary>
     public static async Task<SetupSnapshot> ReadAsync(
         LoadoutBayClient bay,
@@ -88,6 +89,7 @@ public static class SetupReader
             ? await PsApps.ReadAsync(bay, info, hashes, cancellationToken, cache, followed).ConfigureAwait(false)
             : [];
 
+        var slots = await CardSlotsAsync(bay, cancellationToken).ConfigureAwait(false);
         var listings = new Dictionary<string, Listing>(StringComparer.OrdinalIgnoreCase);
         var card1 = await DeviceAsync(bay, Card1Root, listings, cancellationToken).ConfigureAwait(false);
         var card2 = await DeviceAsync(bay, Card2Root, listings, cancellationToken).ConfigureAwait(false);
@@ -123,7 +125,23 @@ public static class SetupReader
         {
             Listings = listings.Where(listing => listing.Value.Error is null)
                 .ToDictionary(listing => listing.Key, listing => listing.Value.Entries, StringComparer.OrdinalIgnoreCase),
+            CardSlots = slots,
         };
+    }
+
+    // CARD_INFO: what is in each memory card slot. A Loadout Bay without it (-ENOSYS), one whose look at a slot failed
+    // (-EIO, which fails both), one that is busy, and a reply Loadout can't read give none, and the read goes on: the
+    // slots' listings still say which cards can be used. Only a lost connection fails the read.
+    private static async Task<IReadOnlyList<BayCardSlot>?> CardSlotsAsync(LoadoutBayClient bay, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await bay.GetCardInfoAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (LoadoutBayException ex) when (ex.Status != 0 || ex.InnerException is InvalidDataException)
+        {
+            return null;
+        }
     }
 
     /// <summary>

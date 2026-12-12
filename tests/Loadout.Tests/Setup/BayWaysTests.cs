@@ -1035,4 +1035,132 @@ public sealed class BayWaysTests : IDisposable
         // Another app's folder with Loadout Bay's file in it isn't Loadout Bay's.
         Assert.False(BayWays.BayIsInOplsApps(Snapshot() with { Apps = [BayApp() with { IsLoadoutBay = false }] }));
     }
+
+    [Fact]
+    public void ErasingACardRefusesWhenItHoldsTheLastWay()
+    {
+        // Free HDBoot's menu on the hard disk starts Loadout Bay from memory card 2's BOOT, the only way.
+        var info = Info("1", "fmcb|" + FreeHdBootCnf) + "bay=mc1:/BOOT/loadout-bay.elf\n";
+        var card2 = Snapshot(info, FileOf(FreeHdBootCnf, Menu("Loadout Bay|mc1:/BOOT/loadout-bay.elf"))) with { Card1 = true, Card2 = true };
+        Assert.True(BayWays.Sure(card2));
+        var erased = BayWays.Erasing(card2, 1);
+        Assert.True(erased.Refused);
+        Assert.Equal(["Free HDBoot's menu"], erased.Gone);
+        var other = BayWays.Erasing(card2, 0);
+        Assert.False(other.Refused);
+        Assert.Empty(other.Gone);
+
+        // The PS2 itself isn't changed.
+        Assert.Equal(["Free HDBoot's menu"], BayWays.Of(card2));
+    }
+
+    [Fact]
+    public void ErasingTheCardOplReadsItsSettingsFromRefusesWhenItsAppsTabIsTheWay()
+    {
+        // Memory card 1's OPL folder hides memory card 2's, and its settings keep OPL's Apps tab on; memory card 2's keep it off.
+        var scene = WithApps(
+            Info("1", "fmcb|" + FreeHdBootCnf),
+            FileOf(FreeHdBootCnf, Menu("Open PS2 Loader|" + OplItem)),
+            FileOf(Card1Settings, "hdd_mode=1\r\napp_mode=1\r\n"),
+            FileOf("mc1:/OPL/conf_opl.cfg", "hdd_mode=1\r\napp_mode=0\r\n"));
+        Assert.True(BayWays.Sure(scene));
+        var erased = BayWays.Erasing(scene, 0);
+        Assert.True(erased.Refused);
+        Assert.Equal([OplsApps], erased.Gone);
+
+        // Memory card 2's settings, which OPL skips, can go.
+        Assert.False(BayWays.Erasing(scene, 1).Refused);
+    }
+
+    [Fact]
+    public void ErasingACardThatTurnsASureWayIntoOneThatMayBeIsRefused()
+    {
+        // Once memory card 1's settings are gone, OPL reads memory card 2's, which Loadout Bay couldn't read: its Apps tab
+        // may be on, but not surely.
+        var scene = WithApps(
+            Info("1", "fmcb|" + FreeHdBootCnf),
+            FileOf(FreeHdBootCnf, Menu("Open PS2 Loader|" + OplItem)),
+            FileOf(Card1Settings, "hdd_mode=1\r\napp_mode=1\r\n"),
+            new SetupFile("mc1:/OPL/conf_opl.cfg", null, false, false, "The memory card in slot 2 reported an error.")) with { Card2 = true, Card2HasOplFolder = true };
+        Assert.True(BayWays.Sure(scene));
+        var erased = BayWays.Erasing(scene, 0);
+        Assert.True(erased.Refused);
+        Assert.Equal([OplsApps], erased.Gone);
+    }
+
+    [Fact]
+    public void ErasingACardRefusesNothingWithoutAWayOrWithASureOneLeft()
+    {
+        // No way at all before.
+        var none = Snapshot(Info("1"), FileOf(Card1Settings, "hdd_mode=1\r\napp_mode=1\r\n"));
+        Assert.Empty(BayWays.Of(none));
+        Assert.False(BayWays.Erasing(none, 0).Refused);
+        Assert.Empty(BayWays.Erasing(none, 0).Gone);
+
+        // A sure way on the hard disk stays: FreeMcBoot's menu on memory card 1 goes, and nothing is refused.
+        var both = WithBayApp(
+            Info("1", "fmcb|" + FreeHdBootCnf, "fmcb|" + Card1Fmcb),
+            FileOf(FreeHdBootCnf, WithBay),
+            FileOf(Card1Fmcb, Menu("Loadout Bay|" + BayItem, HddProof)));
+        Assert.True(BayWays.Sure(both));
+        var erased = BayWays.Erasing(both, 0);
+        Assert.False(erased.Refused);
+        Assert.Equal(["FreeMcBoot's menu"], erased.Gone);
+    }
+
+    [Fact]
+    public void ErasingACardTakesTheCopiesOfFilesOnItThatAnyCardPathNames()
+    {
+        // An item names mc?:, and Loadout Bay runs from memory card 1, which the launcher tries first: erasing memory card 1
+        // takes the copy it starts, erasing memory card 2 doesn't.
+        var info = Info("1", "fmcb|" + FreeHdBootCnf) + "bay=mc0:/APPS/loadout-bay.elf\n";
+        var either = Snapshot(info, FileOf(FreeHdBootCnf, Menu("Loadout Bay|mc?:/APPS/loadout-bay.elf"))) with { Card1 = true, Card2 = true };
+        Assert.True(BayWays.Sure(either));
+        Assert.True(BayWays.Erasing(either, 0).Refused);
+        Assert.False(BayWays.Erasing(either, 1).Refused);
+
+        // A path on the card erased is missing, so the launcher goes on to the item's next path; an mc?: path isn't, as the
+        // launcher then tries memory card 2, which may hold that file: Loadout Bay on the hard disk behind it isn't sure.
+        var behind = "name_OSDSYS_ITEM_2 = Either\r\npath1_OSDSYS_ITEM_2 = mc?:/BOOT/X.ELF\r\npath2_OSDSYS_ITEM_2 = " + BayItem + "\r\n";
+        var two = WithBayApp(info, FileOf(FreeHdBootCnf, Menu("Loadout Bay|mc0:/APPS/loadout-bay.elf") + behind)) with { Card1 = true, Card2 = true };
+        Assert.True(BayWays.Sure(two));
+        Assert.True(BayWays.Erasing(two, 0).Refused);
+        var exact = "name_OSDSYS_ITEM_2 = Either\r\npath1_OSDSYS_ITEM_2 = mc0:/BOOT/X.ELF\r\npath2_OSDSYS_ITEM_2 = " + BayItem + "\r\n";
+        var one = WithBayApp(info, FileOf(FreeHdBootCnf, Menu("Loadout Bay|mc0:/APPS/loadout-bay.elf") + exact)) with { Card1 = true, Card2 = true };
+        Assert.False(BayWays.Erasing(one, 0).Refused);
+    }
+
+    /// <summary>
+    /// Fix round 1, F2: an mc?: path stays unknown where the launcher goes on to an item's next path, but the program a way
+    /// runs through, an OPL there, counts as gone with either card, as either may be the one holding it.
+    /// </summary>
+    [Fact]
+    public void ErasingACardTakesAWayThroughAProgramAnyCardPathNames()
+    {
+        // FreeMcBoot on memory card 1 starts OPL from either card, FreeMcBoot's usual form, and Loadout Bay is in OPL's Apps.
+        var scene = WithBayApp(Info("0", "fmcb|" + Card1Fmcb), FileOf(Card1Fmcb, Menu("OPL|mc?:/APPS/OPNPS2LD.ELF")), FileOf(DiskSettings, "app_mode=1\r\n")) with
+        {
+            Card1 = true,
+            Card2 = true,
+        };
+        Assert.Equal([OplsApps + NotSure], BayWays.Of(scene));
+        foreach (var slot in new[] { 1, 0 })
+        {
+            var erased = BayWays.Erasing(scene, slot);
+            Assert.True(erased.Refused);
+            Assert.Equal([OplsApps + NotSure], erased.Gone);
+        }
+
+        // With OPL on the hard disk too, surely started, its way stays: nothing is refused.
+        var disk = WithApps(
+            Info("0", "fmcb|" + Card1Fmcb),
+            FileOf(Card1Fmcb, Menu("OPL|mc?:/APPS/OPNPS2LD.ELF", "OPL on the hard disk|" + OplItem, HddProof)),
+            FileOf(DiskSettings, "app_mode=1\r\n")) with
+        {
+            Card1 = true,
+            Card2 = true,
+        };
+        Assert.True(BayWays.Sure(disk));
+        Assert.False(BayWays.Erasing(disk, 1).Refused);
+    }
 }

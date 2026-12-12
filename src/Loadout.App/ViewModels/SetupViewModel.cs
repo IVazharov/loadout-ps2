@@ -10,9 +10,9 @@ using Loadout.Setup;
 namespace Loadout.App;
 
 /// <summary>
-/// A tab of PS2 Setup as its frame sees it (OPL's settings, the Start-up menu): the changes it keeps on this PC until
-/// Save, for the amber dot after its name and the questions before they are left, read over or dropped. It raises
-/// PropertyChanged for <see cref="Changes"/> whenever they change.
+/// A tab of PS2 Setup as its frame sees it (OPL's settings, the Start-up menu, Memory cards): the changes it keeps on this
+/// PC until Save, for the amber dot after its name and the questions before they are left, read over or dropped (Memory
+/// cards keeps none). It raises PropertyChanged for <see cref="Changes"/> whenever they change.
 /// </summary>
 public interface ISetupTab : INotifyPropertyChanged
 {
@@ -29,23 +29,42 @@ public interface ISetupTab : INotifyPropertyChanged
     IReadOnlyList<(string Menu, int Changes)> ChangesByMenu => [];
 
     /// <summary>
+    /// True while a read of the page's own keeps this tab's news, which a read otherwise gives way to: the Memory cards
+    /// tab's while a card job runs; false for the others.
+    /// </summary>
+    bool KeepsNews => false;
+
+    /// <summary>
     /// Drops its changes: the user chose Read again (P11) and the new read came. <see cref="SetupViewModel.SnapshotChanged"/>
     /// follows, with that read.
     /// </summary>
     void DropChanges();
+
+    /// <summary>
+    /// Connect, Connect again or F5 with this tab shown, before the page reads the PS2, and also when it reads nothing (no
+    /// address, Loadout Bay busy): the Memory cards tab reads this PC's cards again then; the others need nothing.
+    /// </summary>
+    void Connecting()
+    {
+    }
 }
 
 /// <summary>
 /// The PS2 Setup page's frame (the spec's "The frame", "Reading" and "Edits stay on the PC until Save"): the summary, the
 /// tabs, Connect and Cancel, the status, the line that offers to put Loadout Bay on the hard disk, the Restore of a save
 /// cut short (P12), and the empty states (P1, P2, P7). One read of the PS2 (<see cref="SetupReader.ReadAsync"/>) feeds
-/// both tabs through <see cref="Snapshot"/>; the tabs save and restore through <see cref="SaveAsync"/>, which reads the
-/// PS2 again afterwards. Loadout Bay serves one connection at a time, so the page holds none while it is idle and reads
-/// nothing while a game installs or Installed Games reads (P8, P9). <see cref="SetupTexts"/> holds the words.
+/// the tabs through <see cref="Snapshot"/>; OPL's settings and the Start-up menu save and restore through
+/// <see cref="SaveAsync"/>, which reads the PS2 again afterwards. The three tabs always show, as Memory cards lists this
+/// PC's cards without a PS2; OPL's settings and the Start-up menu show the empty state's card inside the tab until a read
+/// is shown (<see cref="HasRead"/>). Loadout Bay serves one connection at a time, so the page holds none while it is idle
+/// and reads nothing while a game installs or Installed Games reads (P8, P9). <see cref="SetupTexts"/> holds the words.
 /// </summary>
 public sealed class SetupViewModel : ObservableObject, IDisposable
 {
-    private const int TabCount = 2;
+    private const int TabCount = 3;
+
+    // The Memory cards tab's place; OPL's settings is 0, the Start-up menu 1.
+    private const int CardsIndex = 2;
 
     private const string UnsavedHelp = "Has changes that aren't saved yet";
 
@@ -60,9 +79,14 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     private readonly Func<Task> _updateBay;
     private readonly Func<Action<PageStatus>, Task<PutBayOutcome?>> _putBayOnDisk;
     private readonly Action<FoundBay> _useBay;
+    private readonly Action<string, BayConsoleInfo> _connected;
+    private readonly BayTurn _turn;
     private ElfHashCache _elfHashes = new();
     private string _elfHashesHost = string.Empty;
     private CancellationTokenSource? _work;
+
+    // The wait for Loadout Bay's turn, while the page waits with Cancel, which stops it.
+    private CancellationTokenSource? _turnWait;
     private PageStatus _before = PageStatus.Idle(string.Empty);
     private bool _noCancel;
     private Mode _mode = Mode.NotConnected;
@@ -80,6 +104,9 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     // True while a save or a restore writes to the PS2 (SetupSaver.SaveAsync), which closing Loadout would cut short.
     private bool _saving;
 
+    // True while the page's work is the Memory cards tab's card job (BeginCardJob), whose Cancel has its own tooltip.
+    private bool _cardWork;
+
     // The read after the last save or restore failed: the news shown next says the page is from before.
     private bool _stale;
 
@@ -89,11 +116,13 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     // When the read the page shows was made, for "The page shows what Loadout read at 10:12".
     private DateTimeOffset? _readAt;
 
-    // The version of the Loadout Bay too old for PS2 Setup (P7), which Update Loadout Bay replaces.
+    // The version of the Loadout Bay too old for PS2 Setup (P7), or for the Memory cards tab while the other tabs work
+    // (its M3), which Update Loadout Bay replaces.
     private string _theirVersion = string.Empty;
 
-    // Each tab's last news (a save, a restore and how it ended), by the tab's place: the status shows the news of the tab
-    // shown, so one tab never shows the other's; none after a read of the page's own, or once a new edit came after Ok news.
+    // Each tab's last news (a save, a restore and how it ended, a card job), by the tab's place: the status shows the news
+    // of the tab shown, so one tab never shows another's; none after a read of the page's own (but a tab's that keeps its
+    // news, ISetupTab.KeepsNews), or once a new edit came after Ok news.
     private readonly PageStatus?[] _news = new PageStatus?[TabCount];
 
     // The saves cut short found at a Connect, oldest first; the address they were found through; and whether this page's
@@ -106,6 +135,34 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     private int _tab;
     private ISetupTab? _oplTab;
     private ISetupTab? _menuTab;
+    private ISetupTab? _cardsTab;
+
+    // Whose news the status shows now: the page's own (NoOwner), a tab's news (its place), or the automatic backup's
+    // (AutoOwner), from when it is shown until anything else is: a token, as Status is set by value, so its reference can't
+    // tell (C15-8); whose the status a run of the page's own began over was; and whether the backup's run is under way,
+    // which Cancel stops while nothing of the page's own runs.
+    private const int NoOwner = -1;
+    private const int AutoOwner = TabCount;
+    private int _owner = NoOwner;
+    private int _beforeOwner = NoOwner;
+    private bool _autoRuns;
+
+    // The news the automatic backup's last warning went after (M2), and the status that made; null before any.
+    private (PageStatus Kept, PageStatus Shown)? _appended;
+
+    // The page's own busy line (P8, P9, the Apps page's), left in the status by a refusal while Loadout Bay is busy, and what
+    // it stands for: it goes once that ends (Tester H's H5, BayBusyChanged). A page's own warning all the same.
+    private const int BusyOwner = TabCount + 1;
+    private Loadout.Setup.BayBusy _busyShown;
+
+    // The Memory cards tab's news that came by itself (a drive's card put right as it was plugged in): kept as that tab's
+    // news through the page's reads until it was shown while PS2 Setup was the page shown, or newer news of that tab
+    // replaces it, and whether it was shown so yet. Once seen, it is that tab's news as any other's (C15-10).
+    private bool _cardNewsKept;
+    private bool _cardNewsSeen = true;
+
+    // The Memory cards tab, which the page's read also reads the PS2's cards for.
+    private readonly CardsTabViewModel _cards;
 
     /// <summary>
     /// The page, wired as the Apps page is: the PS2's address in Settings; the questions (a yes or no, a picker with its
@@ -114,7 +171,8 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     /// Games reads, or the Apps page uses Loadout Bay; Installed Games' Connect, which offers this Loadout's Loadout Bay;
     /// the Apps page's Put Loadout Bay on the hard disk…, given a way to show its busy lines and giving how it ended (null
     /// when it stopped at its question); the count of the hard disk's games once Installed Games has it; Find Bay's way to
-    /// set the address; and the way to the Apps page.
+    /// set the address; the way to the Apps page; and what follows a Connect's read, given its address and the console's
+    /// setup (the automatic backup); and what the Memory cards tab is made with.
     /// </summary>
     public SetupViewModel(
         Func<string> hostFor,
@@ -133,8 +191,14 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         Func<Action<PageStatus>, Task<PutBayOutcome?>> putBayOnDisk,
         Func<int?> gamesOnHardDisk,
         Action<FoundBay> useBay,
-        Action showApps)
+        Action showApps,
+        Action<string, BayConsoleInfo> connected,
+        BayTurn turn,
+        CardsTabServices cards)
     {
+        ArgumentNullException.ThrowIfNull(cards);
+        _turn = turn ?? throw new ArgumentNullException(nameof(turn));
+        _connected = connected ?? throw new ArgumentNullException(nameof(connected));
         _hostFor = hostFor ?? throw new ArgumentNullException(nameof(hostFor));
         Confirm = confirm ?? throw new ArgumentNullException(nameof(confirm));
         Answer = answer ?? throw new ArgumentNullException(nameof(answer));
@@ -153,7 +217,21 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         _useBay = useBay ?? throw new ArgumentNullException(nameof(useBay));
         ShowApps = showApps ?? throw new ArgumentNullException(nameof(showApps));
         ConnectCommand = new AsyncRelayCommand(ConnectAsync);
-        CancelCommand = new RelayCommand(() => _work?.Cancel());
+        CancelCommand = new RelayCommand(() =>
+        {
+            if (_turnWait is { } wait)
+            {
+                wait.Cancel();
+            }
+            else if (_work is { } work)
+            {
+                work.Cancel();
+            }
+            else if (_autoRuns)
+            {
+                StopAutoBackup();
+            }
+        });
         FindBayCommand = new AsyncRelayCommand(FindBayAsync);
         UpdateBayCommand = new AsyncRelayCommand(UpdateBayAsync, UpdateBayFailed);
         PutBayCommand = new AsyncRelayCommand(PutBayAsync);
@@ -161,6 +239,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         _status = NotConnectedStatus();
         OplTab = new OplTabViewModel(this);
         MenuTab = new MenuTabViewModel(this);
+        CardsTab = _cards = new CardsTabViewModel(this, cards);
     }
 
     /// <summary>Raised after each read the page shows (<see cref="Snapshot"/> is then the new one), and when it shows none any more (P7).</summary>
@@ -176,8 +255,14 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     /// <summary>Connect, Connect again and F5: reads the PS2's setup, asking first while a tab has changes (P11).</summary>
     public ICommand ConnectCommand { get; }
 
-    /// <summary>Stops a read; never a save or a restore, which aren't stopped halfway.</summary>
+    /// <summary>
+    /// Stops a read; never a save or a restore, which aren't stopped halfway. While nothing of the page's own runs, it stops
+    /// the automatic backup's run (<see cref="StopAutoBackup"/>).
+    /// </summary>
     public ICommand CancelCommand { get; }
+
+    /// <summary>Stops the automatic backup's run, which Cancel does while nothing of the page's own runs; MainViewModel sets it.</summary>
+    public Action StopAutoBackup { get; set; } = () => { };
 
     /// <summary>The empty state's Find Bay, as on the Apps page.</summary>
     public ICommand FindBayCommand { get; }
@@ -242,13 +327,18 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     public static IReadOnlySet<int> Headings(IReadOnlyList<PreviewLine> lines) =>
         lines.Select((line, at) => (line.Kind, at)).Where(line => line.Kind == PreviewKind.Heading).Select(line => line.at).ToHashSet();
 
-    /// <summary>The PS2 as the last read the page shows found it, which both tabs show and save over; null before one.</summary>
+    /// <summary>The PS2 as the last read the page shows found it, which OPL's settings and the Start-up menu show and save over; null before one.</summary>
     public SetupSnapshot? Snapshot => _snapshot;
 
     public PageStatus Status
     {
         get => _status;
-        private set => SetField(ref _status, value);
+        private set
+        {
+            // Whatever is shown now is the page's own, but where a tab's news or the automatic backup's says it is theirs.
+            _owner = NoOwner;
+            SetField(ref _status, value);
+        }
     }
 
     /// <summary>The summary beside the title, in upper case: "FREE HDBOOT · OPL 1.2 BETA"; empty while nothing was read.</summary>
@@ -266,13 +356,23 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
     public bool ConnectIsPlain => !ConnectIsPrimary;
 
-    /// <summary>True once the PS2 was read: the tabs show, and the empty state doesn't.</summary>
-    public bool ShowsTabs => _mode == Mode.Connected && _snapshot is not null;
+    /// <summary>
+    /// True while a read of the PS2 is shown (not P1, P2 or P7): OPL's settings and the Start-up menu show it, and their Save
+    /// and Restore go over it.
+    /// </summary>
+    public bool HasRead => _mode == Mode.Connected && _snapshot is not null;
 
-    public bool ShowsEmpty => !ShowsTabs;
+    /// <summary>
+    /// The empty state's card (P1, P2, P4 with no read shown, P7), inside OPL's settings and the Start-up menu while no read
+    /// is shown; never on Memory cards, which lists this PC's cards then, and says itself what the PS2's cards need (M1, M3).
+    /// </summary>
+    public bool ShowsEmpty => !HasRead && _tab != CardsIndex;
 
     /// <summary>True while the Loadout Bay that answers is too old for PS2 Setup (P7): the card offers to update it.</summary>
     public bool NeedsNewerBay => _mode == Mode.NeedsNewerBay;
+
+    /// <summary>True when Settings has the PS2's address, which M1's card on the Memory cards tab says to set otherwise.</summary>
+    internal bool HasAddress => _hostFor().Trim().Length > 0;
 
     public string EmptyHeadline => Card.Headline;
 
@@ -291,6 +391,10 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     /// <summary>The card's Connect and Find Bay (P1, P2), but while Update Loadout Bay and the read after it run.</summary>
     public bool ShowsConnectButtons => !NeedsNewerBay && !ShowsUpdating;
 
+    /// <summary>
+    /// True while the page runs something of its own: a read, a save, a restore, or the Memory cards tab's card job, which an
+    /// update's restart waits for too.
+    /// </summary>
     public bool IsBusy => _work is not null;
 
     /// <summary>
@@ -299,17 +403,36 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     /// </summary>
     public bool IsSaving => _saving;
 
-    /// <summary>True while Cancel can stop what runs: a read, never a save, a restore or the read after them.</summary>
-    public bool CanCancel => _work is not null && !_noCancel;
+    /// <summary>
+    /// True while Cancel can stop what runs: a read, never a save, a restore or the read after them once they run; and
+    /// any of them while it waits for Loadout Bay's turn, which sends nothing. While nothing of the page's own runs, the
+    /// automatic backup's run.
+    /// </summary>
+    public bool CanCancel => _work is not null ? !_noCancel || _turnWait is not null : _autoRuns && IsIdle;
 
-    /// <summary>True while nothing runs on the page: a read, a save, Find Bay, Update Loadout Bay or Put Loadout Bay on the hard disk….</summary>
+    /// <summary>Cancel's tooltip: what it stops, the page's read, the Memory cards tab's card job, or the automatic backup.</summary>
+    public string CancelTip =>
+        _work is null && _autoRuns ? Loadout.Cards.CardTexts.AutoBackupCancelTip
+        : _cardWork ? _cards.JobCancelTip
+        : "Stops reading the PS2's setup.";
+
+    /// <summary>
+    /// True while nothing runs on the page: a read, a save, the Memory cards tab's card job, Find Bay, Update Loadout Bay or
+    /// Put Loadout Bay on the hard disk….
+    /// </summary>
     public bool IsIdle => _work is null && !_finding && !_updatingBay && !_puttingBay;
+
+    /// <summary>True while PS2 Setup is the page shown; MainViewModel sets it as the page changes.</summary>
+    public bool IsPageShown { get; set; }
 
     public bool IsFinding => _finding;
 
     public string FindLabel => _finding ? "Searching…" : "_Find Bay";
 
-    /// <summary>The tab shown: 0 OPL's settings, 1 the Start-up menu; kept for the session.</summary>
+    /// <summary>
+    /// The tab shown: 0 OPL's settings, 1 the Start-up menu, 2 Memory cards; kept for the session, so the page opens on the
+    /// last one, and on OPL's settings the first time.
+    /// </summary>
     public int Tab
     {
         get => _tab;
@@ -320,16 +443,35 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
             {
                 OnPropertyChanged(nameof(ShowsOplTab));
                 OnPropertyChanged(nameof(ShowsMenuTab));
+                OnPropertyChanged(nameof(ShowsCardsTab));
                 OnPropertyChanged(nameof(TabContent));
+                OnPropertyChanged(nameof(ShowsEmpty));
 
-                // Each tab's news is its own: the tab shown says its own, or the page's while it has none.
+                // Memory cards opens: this PC's cards are read.
+                if (_tab == CardsIndex)
+                {
+                    _cards.Opening();
+                }
+
+                // Each tab's news is its own: the tab shown says its own, or the page's while it has none; Memory cards' news
+                // that came by itself as the automatic backup's does.
                 if (_status.Kind != StatusKind.Busy)
                 {
-                    if (_news[_tab] is { } news)
+                    if (_tab == CardsIndex && _cardNewsKept)
+                    {
+                        if (_news[was] is not null && _owner == was)
+                        {
+                            Status = BaseStatus();
+                        }
+
+                        ShowKeptCardNews();
+                    }
+                    else if (_news[_tab] is { } news)
                     {
                         Status = news;
+                        _owner = _tab;
                     }
-                    else if (_news[was] is { } other && ReferenceEquals(_status, other))
+                    else if (_news[was] is not null && _owner == was)
                     {
                         Status = BaseStatus();
                     }
@@ -364,11 +506,27 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>The third tab's segment.</summary>
+    public bool ShowsCardsTab
+    {
+        get => _tab == CardsIndex;
+        set
+        {
+            if (value)
+            {
+                Tab = CardsIndex;
+            }
+        }
+    }
+
     /// <summary>The first tab's name.</summary>
     public static string OplTabLabel => "OPL's settings";
 
     /// <summary>The second tab's name.</summary>
     public static string MenuTabLabel => "Start-up menu";
+
+    /// <summary>The third tab's name.</summary>
+    public static string CardsTabLabel => "Memory cards";
 
     /// <summary>OPL's settings tab (<see cref="OplTabViewModel"/>), made with the page.</summary>
     public ISetupTab? OplTab
@@ -384,8 +542,18 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         private set => SetTab(ref _menuTab, value);
     }
 
+    /// <summary>The Memory cards tab (<see cref="CardsTabViewModel"/>), made with the page.</summary>
+    public ISetupTab? CardsTab
+    {
+        get => _cardsTab;
+        private set => SetTab(ref _cardsTab, value);
+    }
+
+    /// <summary>The Memory cards tab, as the composition root tells it of the drives plugged in and of the installed games.</summary>
+    public CardsTabViewModel MemoryCards => _cards;
+
     /// <summary>What the frame shows under the status: the tab chosen.</summary>
-    public object? TabContent => _tab == 0 ? OplTab : MenuTab;
+    public object? TabContent => ShownTab;
 
     /// <summary>The amber dot after "OPL's settings".</summary>
     public bool OplTabHasChanges => OplChanges > 0;
@@ -398,14 +566,14 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
     public string MenuTabHelp => MenuTabHasChanges ? UnsavedHelp : string.Empty;
 
-    /// <summary>True while either tab has changes not saved yet.</summary>
+    /// <summary>True while OPL's settings or the Start-up menu has changes not saved yet (Memory cards keeps none).</summary>
     public bool HasUnsavedEdits => OplChanges > 0 || (MenuTab?.Changes ?? 0) > 0;
 
     /// <summary>
     /// True while the page offers "Put Loadout Bay on the hard disk…": the PS2 has no way yet to start Loadout Bay, it isn't
     /// in OPL's Apps tab on the hard disk, and the hard disk has OPL's partition.
     /// </summary>
-    public bool OffersPutBay => ShowsTabs && SetupTexts.OffersPutBay(_snapshot!);
+    public bool OffersPutBay => HasRead && SetupTexts.OffersPutBay(_snapshot!);
 
     /// <summary>The muted line beside it: the Apps page's words for where Loadout Bay runs.</summary>
     public string PutBayLine => _snapshot is { } read ? SetupTexts.PutBayLine(PsApps.WhereBayRuns(read.Info)) : string.Empty;
@@ -422,6 +590,14 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     public string CutShortButton => CutShort?.Button ?? string.Empty;
 
     private int OplChanges => OplTab?.Changes ?? 0;
+
+    // The tab chosen.
+    private ISetupTab? ShownTab => _tab switch
+    {
+        0 => OplTab,
+        1 => MenuTab,
+        _ => CardsTab,
+    };
 
     // The menu tab's changes as the questions word them: its count decides whether there are any, its menus only name them.
     private IReadOnlyList<(string Menu, int Changes)> MenuChanges => SetupTexts.MenuChanges(MenuTab?.Changes ?? 0, MenuTab?.ChangesByMenu ?? []);
@@ -454,6 +630,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
         (OplTab as IDisposable)?.Dispose();
         (MenuTab as IDisposable)?.Dispose();
+        (CardsTab as IDisposable)?.Dispose();
     }
 
     /// <summary>
@@ -473,23 +650,31 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         // While Installed Games still reads (covers after Connect), the read waits for its end, when this is called again.
         if (connected && _snapshot is null && _mode != Mode.NeedsNewerBay && IsIdle && !_reading() && !_installing() && !_appsBusy())
         {
+            // The Connect reads this PC's cards too, as Memory cards hears of it (Connecting), so only once.
             ConnectCommand.Execute(null);
+            return;
         }
-        else if (!connected && IsIdle)
+
+        if (!connected && IsIdle)
         {
             // No read comes after Update Loadout Bay without a connection: the card is P2's again.
             SetAfterUpdate(false);
         }
-    }
 
-    /// <summary>Ctrl+Tab and Ctrl+Shift+Tab: the next tab, or the one before, while the page shows them.</summary>
-    public void SwitchTab(bool back)
-    {
-        if (ShowsTabs)
+        // The page opens on Memory cards: this PC's cards are read, and its news that came by itself while it wasn't shown
+        // shows now.
+        if (_tab == CardsIndex)
         {
-            Tab = (_tab + (back ? TabCount - 1 : 1)) % TabCount;
+            _cards.Opening();
+            if (!_cardNewsSeen)
+            {
+                ShowKeptCardNews();
+            }
         }
     }
+
+    /// <summary>Ctrl+Tab and Ctrl+Shift+Tab: the next tab, or the one before, round the three.</summary>
+    public void SwitchTab(bool back) => Tab = (_tab + (back ? TabCount - 1 : 1)) % TabCount;
 
     /// <summary>
     /// Leaving the page while a tab has changes: "Leave PS2 Setup?", with Stay the confirm button and the default; null
@@ -535,32 +720,173 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
+    /// A card job's news link, clicked in the status (the owner's call 4): the Memory cards tab is shown, and follows it.
+    /// </summary>
+    public void FollowCardLink(Loadout.Cards.CardNewsLink link)
+    {
+        ArgumentNullException.ThrowIfNull(link);
+        Tab = CardsIndex;
+        _cards.FollowNewsLink(link);
+    }
+
+    /// <summary>
+    /// The automatic backup's news (the spec's "PS2 Setup's status while it is the latest news"), on whichever tab is shown,
+    /// as Core's rule says (<see cref="Loadout.Cards.AutoBackupSession.InPs2Setup"/>): not while something of the page's own
+    /// runs, nor over a save cut short (P12), whose words its Restore needs, nor over a warning or an error of the page's own,
+    /// such as the OPL tab's dropped changes; its own earlier line under P12 goes back to it. <paramref name="runs"/> says
+    /// whether its run is under way, which Cancel then stops. Null news (a run that ended with nothing to say) takes its line
+    /// away. It isn't logged here: the automatic backup logs what it tells.
+    /// </summary>
+    public void ShowAutoBackup(PageStatus? status, bool runs)
+    {
+        _autoRuns = runs;
+        OnPropertyChanged(nameof(CanCancel));
+        OnPropertyChanged(nameof(CancelTip));
+        var backups = _owner == AutoOwner;
+        if (status is null)
+        {
+            if (backups && IsIdle)
+            {
+                Status = BaseStatus();
+            }
+
+            return;
+        }
+
+        var own = !backups && _status.Kind is StatusKind.Warn or StatusKind.Error;
+
+        // The Memory cards tab's news that came by itself (a put-right's, a change made after all) stays until it is read,
+        // whatever its kind (the UX review's G-96): shown as that tab's, or as the page's status on another tab; with a backup's
+        // warning after it (M2), still that news.
+        var appended = _appended is { } after && _status.Equals(after.Shown) ? after : ((PageStatus Kept, PageStatus Shown)?)null;
+        var cardNews = _owner == CardsIndex || (_news[CardsIndex] is { } kept && (_status.Equals(kept) || appended?.Kept.Equals(kept) == true));
+        var warns = status.Kind is StatusKind.Warn or StatusKind.Error;
+        switch (Loadout.Cards.AutoBackupSession.InPs2Setup(IsIdle, CutShort is not null, own, backups, cardNews, warns))
+        {
+            case Loadout.Cards.AutoBackupInSetup.Show:
+                Status = status;
+                _owner = AutoOwner;
+                break;
+            case Loadout.Cards.AutoBackupInSetup.Base:
+                Status = BaseStatus();
+                break;
+            case Loadout.Cards.AutoBackupInSetup.Append:
+                // The fix 6 review's M2: the backup's warning or error after the news kept, which stays whose it was; a second
+                // one goes after that news in place of the first.
+                var owner = _owner;
+                var under = appended?.Kept ?? _status;
+                var shown = under with
+                {
+                    Kind = status.Kind == StatusKind.Error || under.Kind == StatusKind.Error ? StatusKind.Error : StatusKind.Warn,
+                    Detail = Loadout.Cards.CardTexts.AfterKeptNews(under.Detail, status.Headline),
+                };
+                Status = shown;
+                _owner = owner;
+                _appended = (under, shown);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// The Memory cards tab's news that came by itself, such as a drive's card put right as the drive was plugged in, whatever
+    /// page or tab is shown: logged once, and kept as that tab's news through the page's reads until it was seen on PS2
+    /// Setup, or newer news of that tab replaces it; once seen, a read clears it as any tab's news (C15-10). The status shows
+    /// it while Memory cards is shown, now, when PS2 Setup opens on it or the tab is chosen, and after a read of the page's own
+    /// while it wasn't seen yet, by the rule the automatic backup's news follows
+    /// (<see cref="Loadout.Cards.AutoBackupSession.InPs2Setup"/>): not while the page runs something of its own, nor over a
+    /// save cut short (P12) or a warning or an error of the page's own.
+    /// </summary>
+    public void ShowCardNews(PageStatus status)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+        _log.AddOnce(status.LogLine);
+        _news[CardsIndex] = status;
+        _cardNewsKept = true;
+        _cardNewsSeen = false;
+        ShowKeptCardNews();
+    }
+
+    // Memory cards' kept news in the status while that tab is shown, by the automatic backup's rule: Show over the page's
+    // read, Keep while the page runs something of its own and over P12 or a warning or an error of the page's own, and Base
+    // to put P12 back over its own earlier line. It counts as seen once shown while PS2 Setup is the page shown, and is then
+    // kept no more: the next read clears it, and the automatic backup's lines come back on that tab.
+    private void ShowKeptCardNews()
+    {
+        if (_tab != CardsIndex || !_cardNewsKept || _news[CardsIndex] is not { } news)
+        {
+            return;
+        }
+
+        // The page's own warning or error (its busy line too), not another tab's news or the automatic backup's.
+        var own = (_owner is NoOwner or BusyOwner) && _status.Kind is StatusKind.Warn or StatusKind.Error;
+        switch (Loadout.Cards.AutoBackupSession.InPs2Setup(IsIdle, CutShort is not null, own, _owner == CardsIndex))
+        {
+            case Loadout.Cards.AutoBackupInSetup.Show:
+                Status = news;
+                _owner = CardsIndex;
+                _cardNewsSeen |= IsPageShown;
+                _cardNewsKept = !_cardNewsSeen;
+                break;
+            case Loadout.Cards.AutoBackupInSetup.Base:
+                Status = BaseStatus();
+                break;
+        }
+    }
+
+    /// <summary>
     /// P8 and P9: true, with the status saying why, while a game installs on the PS2, Installed Games reads, or the Apps
     /// page uses Loadout Bay (<see cref="SetupTexts.AppsBusy"/>), as Loadout Bay serves one connection at a time. The tabs
-    /// ask it before Save and Restore.
+    /// ask it before Save and Restore, and the Memory cards tab before a job that needs Loadout Bay. The line goes once what
+    /// it says ends (<see cref="BayBusyChanged"/>).
     /// </summary>
     public bool BayIsBusy()
     {
-        if (_installing())
+        var busy = BusyNow();
+        if (SetupBusy.Words(busy) is not { } words)
         {
-            Status = PageStatus.Warn(SetupTexts.Installing.Headline, SetupTexts.Installing.Detail);
-            return true;
+            return false;
         }
 
-        if (_reading())
-        {
-            Status = PageStatus.Warn(SetupTexts.Busy.Headline, SetupTexts.Busy.Detail);
-            return true;
-        }
-
-        if (_appsBusy())
-        {
-            Status = PageStatus.Warn(SetupTexts.AppsBusy.Headline, SetupTexts.AppsBusy.Detail);
-            return true;
-        }
-
-        return false;
+        Status = PageStatus.Warn(words.Headline, words.Detail);
+        _owner = BusyOwner;
+        _busyShown = busy;
+        return true;
     }
+
+    /// <summary>
+    /// What keeps Loadout Bay busy changed (a game's install, Installed Games' read or the Apps page's work began or ended;
+    /// MainViewModel tells it): a busy line <see cref="BayIsBusy"/> left in the status gives way to the line of what keeps
+    /// Loadout Bay busy now, or, once nothing does, to the page's own status, so "Loadout Bay is installing a game" never
+    /// outlasts the install (Tester H's H5; Core's rule, <see cref="SetupBusy.After"/>). Any other status stays.
+    /// </summary>
+    public void BayBusyChanged()
+    {
+        if (_owner != BusyOwner)
+        {
+            return;
+        }
+
+        var now = BusyNow();
+        switch (SetupBusy.After(_busyShown, now))
+        {
+            case BusyLine.Replace:
+                BayIsBusy();
+                break;
+            case BusyLine.Clear:
+                Status = BaseStatus();
+                ShowKeptCardNews();
+                break;
+        }
+    }
+
+    /// <summary>
+    /// P8's or P9's words while a game installs, Installed Games reads or the Apps page uses Loadout Bay; null while nothing
+    /// does. Copy to… on the Memory cards tab lists the PS2's cards off with them meanwhile (Tester H's H4).
+    /// </summary>
+    internal (string Headline, string Detail)? BayBusyWords() => SetupBusy.Words(BusyNow());
+
+    // What keeps Loadout Bay busy now, as P8 and P9 say it.
+    private BayBusy BusyNow() => SetupBusy.Of(_installing(), _reading(), _appsBusy());
 
     /// <summary>
     /// The page's own news in its status, logged once; after a save whose read afterwards failed, with "The page shows
@@ -574,7 +900,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
     /// <summary>
     /// <paramref name="tab"/>'s news, as <see cref="Show(PageStatus)"/>, kept as that tab's own: the status shows it while
-    /// that tab is shown, and the other tab's news or the page's while the other is; Ok news goes once a new edit comes.
+    /// that tab is shown, and another tab's news or the page's while another is; Ok news goes once a new edit comes.
     /// Without <paramref name="log"/> (a save or a restore that stopped, whose line SetupSaver logged), Logs gets no second
     /// line for it.
     /// </summary>
@@ -592,7 +918,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     /// </summary>
     public void ReadForCutShort()
     {
-        if (_snapshot is not null && ShowsTabs && ReadyToRead() is { } host)
+        if (_snapshot is not null && HasRead && ReadyToRead() is { } host)
         {
             _ = ReadAsync(host, drop: false);
         }
@@ -610,10 +936,13 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Saves or restores <paramref name="request"/>'s files over the PS2 as <see cref="Snapshot"/> read it
-    /// (<see cref="SetupSaver.SaveAsync"/>), with <paramref name="saving"/> as the busy status and no Cancel; then, but
-    /// after <see cref="SaveOutcome.CopyFailed"/>, which sent nothing, reads the PS2 again on a connection of its own
-    /// (<see cref="SnapshotChanged"/> comes before this returns). The tab then shows the outcome through <see cref="Show"/>.
+    /// Saves or restores <paramref name="request"/>'s files over the PS2 as <see cref="Snapshot"/> read it, in PS2 Setup's
+    /// turn of Loadout Bay (<see cref="SetupSaver.SaveInTurnAsync"/>), with <paramref name="saving"/> as the busy status:
+    /// while it waits for the turn, the status says so, with Cancel, which stops it before anything is sent
+    /// (<see cref="SaveOutcome.Cancelled"/>); once the turn comes, no Cancel. Then, but after
+    /// <see cref="SaveOutcome.CopyFailed"/> and <see cref="SaveOutcome.Cancelled"/>, which sent nothing, reads the PS2 again
+    /// on a connection of its own (<see cref="SnapshotChanged"/> comes before this returns). The tab then shows the outcome
+    /// through <see cref="Show"/>.
     /// </summary>
     /// <exception cref="InvalidOperationException">The page has no read, or something else runs on it.</exception>
     public Task<SaveResult> SaveAsync(SaveRequest request, (string Headline, string Detail) saving) => SaveCoreAsync(request, saving, check: false);
@@ -621,12 +950,14 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     /// <summary>
     /// The versions Restore previous settings… and Restore previous menu… offer for <paramref name="paths"/>
     /// (<see cref="SetupRestore.VersionsAsync"/>), with how many saves' copies on this PC they leave out, from the same read
-    /// of the copies, read through Loadout Bay on a connection closed again before the question; <paramref name="readable"/>
-    /// is the files' strict parse. The tabs ask <see cref="BayIsBusy"/> first.
+    /// of the copies, read through Loadout Bay on a connection closed again before the question, in PS2 Setup's turn of
+    /// Loadout Bay (<see cref="SetupRestore.VersionsInTurnAsync"/>); <paramref name="readable"/> is the files' strict parse.
+    /// While it waits for the turn, the status says so, with Cancel: null when Cancel stopped it, nothing read. The tabs ask
+    /// <see cref="BayIsBusy"/> first.
     /// </summary>
     /// <exception cref="InvalidOperationException">The page has no read, or something else runs on it.</exception>
     /// <exception cref="LoadoutBayException">Loadout Bay couldn't be reached, or a backup couldn't be read.</exception>
-    public async Task<RestoreList> VersionsAsync(IReadOnlyList<string> paths, Func<byte[], bool> readable)
+    public async Task<RestoreList?> VersionsAsync(IReadOnlyList<string> paths, Func<byte[], bool> readable)
     {
         ArgumentNullException.ThrowIfNull(paths);
         ArgumentNullException.ThrowIfNull(readable);
@@ -636,8 +967,11 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         Status = PageStatus.Busy(headline, detail);
         try
         {
-            using var bay = await LoadoutBayClient.ConnectAsync(read.Host);
-            return await SetupRestore.VersionsAsync(bay, read, paths, Copies, readable, CancellationToken.None);
+            var (waiting, stop) = Waiting(cancel: true, CancellationToken.None);
+            using (stop)
+            {
+                return await SetupRestore.VersionsInTurnAsync(_turn, waiting, read.Host, read, paths, Copies, readable, stop.Token);
+            }
         }
         finally
         {
@@ -675,6 +1009,8 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(work.Token, cancellationToken);
         try
         {
+            // The dialog's closing stops its wait for Loadout Bay too.
+            using var turn = await TakeTurnAsync(linked.Token, cancel: false);
             using var bay = await LoadoutBayClient.ConnectAsync(read.Host, cancellationToken: linked.Token);
             return (await paths.CheckAsync(bay, rows, linked.Token), PathsTrouble.None);
         }
@@ -690,8 +1026,8 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
     // News in the status, a tab's (index, its place) or the page's (-1): after a change whose read afterwards failed,
     // saying the page shows an earlier read; after one whose read dropped the OPL tab's changes, saying so, as the OPL
-    // tab's own news when the news is the Start-up menu tab's; logged once unless another page logged it already (log
-    // false), when the note of the dropped changes, its own, is logged alone.
+    // tab's own news when the news is another tab's; logged once unless another page logged it already (log false), when
+    // the note of the dropped changes, its own, is logged alone.
     private void Present(PageStatus status, bool log, int index)
     {
         if (status.Kind == StatusKind.Busy)
@@ -702,7 +1038,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
         var dropped = _dropped;
         _dropped = null;
-        if (dropped is not null && index == 1)
+        if (dropped is not null && index > 0)
         {
             _news[0] = PageStatus.Warn(OplTexts.DroppedHeadline, dropped);
             _log.AddOnce(dropped);
@@ -736,16 +1072,47 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         }
 
         _news[index] = status;
-        Status = index == _tab ? status : _status.Kind == StatusKind.Busy ? BaseStatus() : _status;
+        if (index == CardsIndex)
+        {
+            // Newer news of Memory cards replaces what came by itself, which a read then clears as any tab's.
+            _cardNewsKept = false;
+        }
+
+        if (index == _tab)
+        {
+            Status = status;
+            _owner = index;
+        }
+        else if (_status.Kind == StatusKind.Busy)
+        {
+            Status = BaseStatus();
+        }
     }
 
-    // The tab a status belongs to: 0 OPL's settings, 1 the Start-up menu.
-    private int IndexOf(ISetupTab tab) => ReferenceEquals(tab, OplTab) ? 0 : 1;
+    // The tab a status belongs to: 0 OPL's settings, 1 the Start-up menu, 2 Memory cards.
+    private int IndexOf(ISetupTab tab) =>
+        ReferenceEquals(tab, OplTab) ? 0
+        : ReferenceEquals(tab, MenuTab) ? 1
+        : ReferenceEquals(tab, CardsTab) ? CardsIndex
+        : throw new ArgumentException("The tab isn't one of PS2 Setup's.", nameof(tab));
+
+    // A read of the page's own: the tabs' earlier news gives way to what it finds, but a tab's that keeps its news while
+    // it lasts, as a running card job's.
+    private void ClearNews()
+    {
+        foreach (var tab in new[] { OplTab, MenuTab, CardsTab })
+        {
+            if (tab is not null && !tab.KeepsNews && !(ReferenceEquals(tab, CardsTab) && _cardNewsKept))
+            {
+                _news[IndexOf(tab)] = null;
+            }
+        }
+    }
 
     // What the status says with no tab's news: P12's save cut short, the read, or not connected.
     private PageStatus BaseStatus() =>
         CutShort is { } first ? PageStatus.Warn(first.Headline, first.Detail)
-        : _snapshot is { } read && ShowsTabs ? ReadStatus(read)
+        : _snapshot is { } read && HasRead ? ReadStatus(read)
         : NotConnectedStatus();
 
     private static PageStatus ReadStatusOf(SetupSnapshot read, StartupMenuSet menus)
@@ -767,7 +1134,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     // The read a save or a restore goes over; none, or another run on the page, is the caller's mistake.
     private SetupSnapshot ReadToChange()
     {
-        if (_snapshot is not { } read || !ShowsTabs)
+        if (_snapshot is not { } read || !HasRead)
         {
             throw new InvalidOperationException("PS2 Setup has no read of the PS2 to change.");
         }
@@ -779,14 +1146,23 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
     private async Task ConnectAsync()
     {
-        if (ReadyToRead() is not { } host)
+        if (!IsIdle)
         {
             return;
         }
 
-        // P11: Read again drops the tabs' changes, once the new read has come.
-        var drop = HasUnsavedEdits;
+        // P11: Read again drops the tabs' changes, once the new read has come; Stay reads nothing, this PC's cards included.
+        var host = ReadyToRead();
+        var drop = host is not null && HasUnsavedEdits;
         if (drop && !Confirm(AsQuestion(SetupTexts.ReadAgain(OplChanges, MenuChanges))))
+        {
+            return;
+        }
+
+        // The tab shown hears of it: Memory cards reads this PC's cards again, also when the PS2 isn't read after it (no
+        // address, Loadout Bay busy), which ReadyToRead said.
+        ShownTab?.Connecting();
+        if (host is null)
         {
             return;
         }
@@ -816,15 +1192,20 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     // old for PS2 Setup gets P7.
     private async Task ReadAsync(string host, bool drop)
     {
+        // The put-right runs here unless Installed Games' Connect, which this read follows, has just run it (F6).
+        IReadOnlyList<Loadout.Cards.CardFinding> found = [];
+        var putRight = _cards.PutRights.ShouldFind(host);
         using var work = Begin(canCancel: true);
         var (headline, detail) = SetupTexts.Reading(host);
         Status = PageStatus.Busy(headline, detail);
         _dropped = null;
 
-        // A read of the page's own: the tabs' earlier news gives way to what it finds.
-        Array.Clear(_news);
+        // A read of the page's own: the tabs' earlier news gives way to what it finds. Memory card 1 and 2 say "Reading…".
+        ClearNews();
+        _cards.Reading(true);
         try
         {
+            using var turn = await TakeTurnAsync(work.Token);
             using var bay = await LoadoutBayClient.ConnectAsync(host, cancellationToken: work.Token);
             if (SetupReader.TooOld(bay.Hello))
             {
@@ -833,9 +1214,11 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
             }
 
             SetupSnapshot read;
+            Loadout.Cards.Ps2CardsRead? cards;
             try
             {
                 read = await ReadSnapshotAsync(bay, host, work.Token);
+                cards = await ReadCardsAsync(bay, read, work.Token);
             }
             catch (LoadoutBayException ex) when (ex.NeedsNewerBay)
             {
@@ -845,7 +1228,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
             // The OPL tab's changes this read dropped, as it chose another settings file, are said once: as the read's
             // status, or after P12's words.
-            Show(read, drop);
+            Show(read, drop, bay.Hello, cards);
             var dropped = _dropped;
             _dropped = null;
             Status = dropped is null ? ReadStatus(read) : PageStatus.Warn(OplTexts.DroppedHeadline, dropped);
@@ -866,6 +1249,16 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
                     Status = PageStatus.Ok(saved.Headline, dropped is null ? saved.Detail : saved.Detail + " " + dropped);
                 }
             }
+
+            // A Connect: the card changes cut short are put right first, on this connection, before anything else writes to
+            // OPL's partition (C17-2); then the PS2 is noted, and its automatic backup asked or run in Loadout Bay's background
+            // turn once this read lets go of it.
+            if (putRight)
+            {
+                found = await _cards.PutRights.FindAsync(bay, read.Info);
+            }
+
+            _connected(host, read.Info);
         }
         catch (LoadoutBayException ex) when (ex.Status == BayWire.StatusProtocolMismatch && ex.Theirs is { } theirs)
         {
@@ -873,7 +1266,13 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         }
         catch (LoadoutBayException ex)
         {
-            // P4 and P5 say so when the page shown is from an earlier read; P6 too. P4 links to Settings' PS2 address.
+            // P4 and P5 say so when the page shown is from an earlier read; P6 too. P4 links to Settings' PS2 address. With no
+            // read shown, Memory cards' "The PS2" says it couldn't be reached.
+            if (ex.Unreachable && !HasRead)
+            {
+                _cards.ShowPs2(Loadout.Cards.Ps2Shown.Unreachable);
+            }
+
             var shown = _snapshot is not null ? _readAt : null;
             Status = ex.Unreachable
                 ? PageStatus.Error(SetupTexts.CantReach(host, ex.Message, shown).Headline, SetupTexts.CantReach(host, ex.Message, shown).Detail) with { Link = SetupTexts.SettingsLink }
@@ -886,10 +1285,65 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         }
         finally
         {
+            _cards.Reading(false);
             End();
             SetAfterUpdate(false);
             _log.AddOnce(Status.LogLine);
+
+            // Memory cards' news that came by itself and wasn't seen yet comes after the read's own, by its rule.
+            if (!_cardNewsSeen)
+            {
+                ShowKeptCardNews();
+            }
         }
+
+        // The questions about saves that may not be whole come once the read is on screen and the turn is released.
+        if (found.Count > 0)
+        {
+            await AnswerPutRightAsync(host, found);
+        }
+    }
+
+    // The put-right's findings at this page's Connect (C17-2): its questions asked and answered, each answer in a turn of its
+    // own, the page busy meanwhile with each answer's busy line; then its news as the Memory cards tab's, kept until seen on
+    // PS2 Setup, and the PS2's cards read again.
+    private async Task AnswerPutRightAsync(string host, IReadOnlyList<Loadout.Cards.CardFinding> found)
+    {
+        Loadout.Cards.CardNews? news = null;
+        try
+        {
+            using (Begin(canCancel: false))
+            {
+                try
+                {
+                    news = await _cards.PutRights.AnswerAsync(host, found, busy => Status = PageStatus.Of(busy));
+                }
+                finally
+                {
+                    End();
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // An error nothing handled (F9) skips nothing that follows: the cards are read again all the same.
+            ErrorLog.Write("Put right", ex);
+            _log.Add("Unexpected error: " + ex.Message + " Details are in " + ErrorLog.FileName + ".");
+        }
+
+        if (news is not null)
+        {
+            // F11: kept as the Memory cards tab's news until seen there, and shown now whichever tab is shown, but never over
+            // a save of PS2 Setup cut short (P12), whose words its Restore needs.
+            var status = PageStatus.Of(news);
+            ShowCardNews(status);
+            if (_tab != CardsIndex && CutShort is null && IsIdle)
+            {
+                Status = status;
+            }
+        }
+
+        _cards.PutRightDone();
     }
 
     // The PS2's setup through bay; an ELF whose size and time didn't change since the last read of this address isn't
@@ -904,6 +1358,11 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
         return await SetupReader.ReadAsync(bay, host, _hashes, cancellationToken, _elfHashes, Followed());
     }
+
+    // The PS2's memory cards and OPL's cards on its hard disk, on the page's connection, for the Memory cards tab; null for a
+    // Loadout Bay too old for that tab (its M3), as the other tabs still work with it.
+    private static async Task<Loadout.Cards.Ps2CardsRead?> ReadCardsAsync(LoadoutBayClient bay, SetupSnapshot read, CancellationToken cancellationToken) =>
+        Loadout.Cards.Ps2CardReader.TooOld(bay.Hello) ? null : await Loadout.Cards.Ps2CardReader.ReadAsync(bay, read.Info, read, cancellationToken);
 
     // The GitHub projects this PC follows; none when they can't be read.
     private IReadOnlyList<FollowedApp> Followed()
@@ -934,13 +1393,20 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         }
     }
 
-    // Shows a read: with drop, the tabs' changes go first (P11's Read again); the tabs then hear of the read.
-    private void Show(SetupSnapshot read, bool drop)
+    // Shows a read: with drop, the tabs' changes go first (P11's Read again); the tabs then hear of the read, Memory cards
+    // with the PS2's cards read on its connection (null for a Loadout Bay too old for that tab alone). Such a Loadout Bay
+    // (hello, the read's) has its version noted for that tab's Update Loadout Bay, whose words name what it replaces.
+    private void Show(SetupSnapshot read, bool drop, BayHello hello, Loadout.Cards.Ps2CardsRead? cards)
     {
         if (drop)
         {
             OplTab?.DropChanges();
             MenuTab?.DropChanges();
+        }
+
+        if (Loadout.Cards.Ps2CardReader.TooOld(hello))
+        {
+            _theirVersion = read.BayVersion;
         }
 
         _snapshot = read;
@@ -951,6 +1417,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         _stale = false;
         Summary = SetupTexts.Summary(_menus, OplBuilds.Of(read)).ToUpper(CultureInfo.InvariantCulture);
         OnModeChanged();
+        _cards.ShowRead(read, cards);
         SnapshotChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -959,7 +1426,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     {
         _mode = Mode.NeedsNewerBay;
         _theirVersion = version;
-        Array.Clear(_news);
+        ClearNews();
         var hadRead = _snapshot is not null;
         _snapshot = null;
         _menus = null;
@@ -975,8 +1442,14 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
     private void OnModeChanged()
     {
+        // With no read shown, Memory cards' "The PS2" says why: P7's Loadout Bay too old, or not connected.
+        if (!HasRead)
+        {
+            _cards.ShowPs2(NeedsNewerBay ? Loadout.Cards.Ps2Shown.NeedsNewerBay : Loadout.Cards.Ps2Shown.NotConnected);
+        }
+
         OnPropertyChanged(nameof(Snapshot));
-        OnPropertyChanged(nameof(ShowsTabs));
+        OnPropertyChanged(nameof(HasRead));
         OnPropertyChanged(nameof(ShowsEmpty));
         OnPropertyChanged(nameof(NeedsNewerBay));
         OnPropertyChanged(nameof(ShowsUpdateButton));
@@ -1001,18 +1474,24 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         Status = PageStatus.Busy(saving.Headline, saving.Detail);
         try
         {
+            // Cancel stops only the wait for Loadout Bay's turn. Only once the turn comes is it saving (IsSaving), so closing
+            // Loadout while it waits still asks about the changes, as nothing is being saved yet.
             SaveResult result;
-            _saving = true;
-            try
+            var (waiting, stop) = Waiting(cancel: true, CancellationToken.None);
+            using (stop)
             {
-                result = await SetupSaver.SaveAsync(read.Host, read, request, Copies, CopiesRoot, () => DateTimeOffset.Now, _log, CancellationToken.None, BayWire.Port);
-            }
-            finally
-            {
-                _saving = false;
+                try
+                {
+                    result = await SetupSaver.SaveInTurnAsync(
+                        _turn, waiting, () => _saving = true, read.Host, read, request, Copies, CopiesRoot, () => DateTimeOffset.Now, _log, stop.Token, BayWire.Port);
+                }
+                finally
+                {
+                    _saving = false;
+                }
             }
 
-            _stale = result.Outcome != SaveOutcome.CopyFailed && !await ReadAgainAsync(read.Host, saving.Headline, check);
+            _stale = result.Outcome is not (SaveOutcome.CopyFailed or SaveOutcome.Cancelled) && !await ReadAgainAsync(read.Host, saving.Headline, check);
             return result;
         }
         finally
@@ -1032,10 +1511,13 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         _dropped = null;
         try
         {
+            // Only its wait for Loadout Bay can be cancelled.
+            using var turn = await TakeTurnAsync(CancellationToken.None);
             using var bay = await LoadoutBayClient.ConnectAsync(host);
             var read = await ReadSnapshotAsync(bay, host, CancellationToken.None);
+            var cards = await ReadCardsAsync(bay, read, CancellationToken.None);
             var finds = check ? await CheckCutShortAsync(bay, host) : null;
-            Show(read, drop: false);
+            Show(read, drop: false, bay.Hello, cards);
             if (finds is not null)
             {
                 SetCutShort(finds, host, fromRead: true);
@@ -1046,6 +1528,11 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         catch (Exception ex) when (ex is LoadoutBayException or Microsoft.Data.Sqlite.SqliteException or System.IO.IOException)
         {
             _log.Add("PS2 Setup didn't read the PS2 again: " + ex.Message);
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            _log.Add("PS2 Setup didn't read the PS2 again: " + BayTurn.Cancelled);
             return false;
         }
     }
@@ -1062,7 +1549,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (!_cutShortFromRead || !ShowsTabs)
+        if (!_cutShortFromRead || !HasRead)
         {
             if (ReadyToRead() is not { } host)
             {
@@ -1070,7 +1557,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
             }
 
             await ReadAsync(host, drop: false);
-            if (!_cutShortFromRead || CutShort is not { } found || !string.Equals(found.Ps2Path, asked.Ps2Path, StringComparison.OrdinalIgnoreCase) || !ShowsTabs)
+            if (!_cutShortFromRead || CutShort is not { } found || !string.Equals(found.Ps2Path, asked.Ps2Path, StringComparison.OrdinalIgnoreCase) || !HasRead)
             {
                 // The read shows what it found instead.
                 return;
@@ -1085,19 +1572,20 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
         var result = await SaveCoreAsync(new SaveRequest(asked.Restore, NewCardFolder: false, Restore: true) { AfterCutShort = true }, SetupTexts.RestoringCutShort(asked), check: true);
 
-        // Its news is the news of the tab whose file it restored; a stop's line SetupSaver logged.
+        // Its news is the news of the tab whose file it restored; a stop's line SetupSaver logged, but a Cancel's while it
+        // waited for Loadout Bay, which is logged here.
         var tab = IsOplFile(asked.Ps2Path) ? OplTab : MenuTab;
         if (result.Outcome != SaveOutcome.Saved)
         {
             var (headline, detail) = SetupTexts.CutShortNotRestored(asked, result, _snapshot);
-            var stopped = result.Outcome is SaveOutcome.ChangedOnPs2 or SaveOutcome.PlaceGone ? PageStatus.Warn(headline, detail) : PageStatus.Error(headline, detail);
+            var stopped = result.Outcome is SaveOutcome.ChangedOnPs2 or SaveOutcome.PlaceGone or SaveOutcome.Cancelled ? PageStatus.Warn(headline, detail) : PageStatus.Error(headline, detail);
             if (tab is null)
             {
                 Show(stopped);
             }
             else
             {
-                Show(tab, stopped, log: false);
+                Show(tab, stopped, log: result.Outcome == SaveOutcome.Cancelled);
             }
 
             return;
@@ -1170,6 +1658,18 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         {
             // It stopped at its question.
             if (Status.Kind == StatusKind.Busy)
+            {
+                Status = before;
+            }
+
+            return;
+        }
+
+        // The Apps page was busy and did nothing: this page's own busy line, which goes once that work ends (J5), never the
+        // Apps page's status, which would stay; the page no longer busy, what was shown before.
+        if (outcome.AppsBusy)
+        {
+            if (!BayIsBusy() && Status.Kind == StatusKind.Busy)
             {
                 Status = before;
             }
@@ -1366,6 +1866,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
         OnPropertyChanged(nameof(OplTab));
         OnPropertyChanged(nameof(MenuTab));
+        OnPropertyChanged(nameof(CardsTab));
         OnPropertyChanged(nameof(TabContent));
         OnChangesChanged();
     }
@@ -1382,7 +1883,7 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
             if (sender is ISetupTab { Changes: > 0 } tab && _news[IndexOf(tab)] is { Kind: StatusKind.Ok } news)
             {
                 _news[IndexOf(tab)] = null;
-                if (ReferenceEquals(_status, news))
+                if (_owner == IndexOf(tab))
                 {
                     Status = BaseStatus();
                 }
@@ -1401,9 +1902,54 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
     // --- Busy ---
 
+    /// <summary>
+    /// The Memory cards tab's card job begins (its plan's read, its questions and its run, M22): the page runs it as its own
+    /// work, so it isn't idle (the tab's other writes, the other tabs' Save… and Connect are off; an update waits for it,
+    /// <see cref="IsBusy"/>), and Cancel stops it while it can be stopped, with <see cref="Loadout.Cards.CardTexts.CancelTip"/>.
+    /// Null while the page runs something else.
+    /// </summary>
+    internal CancellationTokenSource? BeginCardJob()
+    {
+        if (!IsIdle)
+        {
+            return null;
+        }
+
+        _cardWork = true;
+        return Begin(canCancel: true);
+    }
+
+    /// <summary>Cancel shows only while the card job can be stopped: never at a format or a card image's one write (C17-6).</summary>
+    internal void CardJobCanStop(bool can) => SetCanCancel(can);
+
+    /// <summary>The card job's kind changed: Cancel's tooltip says what stopping it does now (F10).</summary>
+    internal void CardJobKindChanged() => OnPropertyChanged(nameof(CancelTip));
+
+    /// <summary>
+    /// While the card job asks a question: the status shows what it showed before the job, as nothing runs until the answer;
+    /// the job's busy lines take it again once it goes on.
+    /// </summary>
+    internal void CardJobAsks()
+    {
+        if (_cardWork && Status.Kind == StatusKind.Busy)
+        {
+            Status = _before;
+            _owner = _beforeOwner;
+            BayBusyChanged();
+        }
+    }
+
+    /// <summary>The card job ended: its news, shown through <see cref="Show(ISetupTab, PageStatus, bool)"/>, stays; a busy line still shown gives way to what was shown before.</summary>
+    internal void EndCardJob()
+    {
+        _cardWork = false;
+        End();
+    }
+
     private CancellationTokenSource Begin(bool canCancel)
     {
         _before = Status;
+        _beforeOwner = _owner;
         _work = new CancellationTokenSource();
         _noCancel = !canCancel;
         OnIdleChanged();
@@ -1417,12 +1963,60 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(CanCancel));
     }
 
-    // A run that ends still showing its busy line stopped at a question or failed unseen: what was shown before comes back.
+    // Loadout Bay's turn (BayTurn) for one connection or call of the page, to dispose right after it: at once while nothing
+    // else uses Loadout Bay; else as Waiting says, Cancel stopping the wait with an OperationCanceledException.
+    private async Task<IDisposable> TakeTurnAsync(CancellationToken cancellationToken, bool cancel = true)
+    {
+        var (waiting, stop) = Waiting(cancel, cancellationToken);
+        using (stop)
+        {
+            return await _turn.TakeAsync(BayUse.Setup, waiting, stop.Token);
+        }
+    }
+
+    // The page's side of a wait for Loadout Bay's turn: the status says "Waiting for Loadout Bay" and for what, and what it
+    // said before comes back once the wait ends; with cancel, Cancel shows meanwhile and stops the wait through stop,
+    // linked to cancellationToken (the paths dialog's check stops with its dialog instead). The caller disposes stop once
+    // the wait is over.
+    private (IProgress<BayUse?> Waiting, CancellationTokenSource Stop) Waiting(bool cancel, CancellationToken cancellationToken)
+    {
+        var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var shown = Status;
+        var shownOwner = _owner;
+        var waiting = new Progress<BayUse?>(holder =>
+        {
+            _turnWait = holder is null || !cancel ? null : stop;
+            Status = holder is { } other ? PageStatus.WaitingFor(other, BayUse.Setup) : shown;
+
+            // What was shown comes back as it was, still whoever's it was; a busy line only while it is still true (H5).
+            _owner = holder is null ? shownOwner : NoOwner;
+            if (holder is null)
+            {
+                BayBusyChanged();
+            }
+
+            OnPropertyChanged(nameof(CanCancel));
+        });
+        return (waiting, stop);
+    }
+
+    // A run that ends still showing its busy line stopped at a question or failed unseen: what was shown before comes back,
+    // but the automatic backup's line, which gave way to this run and says so again when it goes on, and a line of Loadout
+    // Bay being busy that is no longer true (H5).
     private void End()
     {
         if (Status.Kind == StatusKind.Busy)
         {
-            Status = _before;
+            if (_beforeOwner == AutoOwner)
+            {
+                Status = BaseStatus();
+            }
+            else
+            {
+                Status = _before;
+                _owner = _beforeOwner;
+                BayBusyChanged();
+            }
         }
 
         _work = null;
@@ -1435,5 +2029,6 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsBusy));
         OnPropertyChanged(nameof(IsIdle));
         OnPropertyChanged(nameof(CanCancel));
+        OnPropertyChanged(nameof(CancelTip));
     }
 }

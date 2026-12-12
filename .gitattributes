@@ -17,6 +17,7 @@ ps2/** text eol=lf
 ps2/tests/fixtures/* -text
 tests/Loadout.Tests/Apps/LauncherFixtures/* -text
 tests/Loadout.Tests/Setup/SetupFixtures/* -text
+tests/Loadout.Tests/Cards/CardFixtures/FolderCard/** -text
 VERSION text eol=lf
 
 *.ico binary

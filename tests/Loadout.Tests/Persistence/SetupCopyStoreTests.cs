@@ -1,3 +1,5 @@
+using Microsoft.Data.Sqlite;
+
 namespace Loadout.Persistence;
 
 public sealed class SetupCopyStoreTests : IDisposable
@@ -68,5 +70,77 @@ public sealed class SetupCopyStoreTests : IDisposable
         var earlier = new PendingWrite("192.168.77.3", Network, 150, Hash('d'), Started.AddMinutes(-5));
         store.Note(earlier);
         Assert.Equal([earlier, other], store.Pending("192.168.77.3"));
+    }
+
+    [Fact]
+    public void ACopyAndANoteKeepThePs2sConsoleKey()
+    {
+        var store = new SetupCopyStore(Database);
+        var copy = Copy("2026-11-27 10.00.00", Settings, 27, 10) with { ConsoleKey = Hash('e') };
+        var keyless = Copy("2026-11-26 10.00.00", Settings, 26, 11);
+        var note = new PendingWrite("192.168.77.2", Settings, 120, Hash('a'), Started) { ConsoleKey = Hash('e') };
+        store.Add(copy);
+        store.Add(keyless);
+        store.Note(note);
+
+        var reopened = new SetupCopyStore(Database);
+        Assert.Equal([copy, keyless], reopened.For(Settings));
+        Assert.Equal((Hash('e'), (string?)null), (reopened.For(Settings)[0].ConsoleKey, reopened.For(Settings)[1].ConsoleKey));
+        Assert.Equal([copy], reopened.OfSave("2026-11-27 10.00.00"));
+        Assert.Equal(Hash('e'), Assert.Single(reopened.Pending("192.168.77.2")).ConsoleKey);
+
+        // A copy recorded again, and a note noted again, take the new record's key, none too.
+        store.Add(copy with { ConsoleKey = Hash('f') });
+        store.Note(note with { ConsoleKey = null });
+        Assert.Equal(Hash('f'), reopened.For(Settings)[0].ConsoleKey);
+        Assert.Null(Assert.Single(reopened.Pending("192.168.77.2")).ConsoleKey);
+    }
+
+    [Fact]
+    public void ADatabaseFromBeforeTheConsoleKeyGetsItsColumnsAndItsRowsHaveNone()
+    {
+        // The tables as Loadout made them before this version, with a copy and a note in them.
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database, Pooling = false }.ConnectionString))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                CREATE TABLE setup_copies (
+                    save_id TEXT NOT NULL,
+                    ps2_path TEXT NOT NULL COLLATE NOCASE,
+                    saved INTEGER NOT NULL,
+                    size INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    file TEXT NOT NULL,
+                    PRIMARY KEY (save_id, ps2_path)
+                );
+                CREATE TABLE setup_pending (
+                    host TEXT NOT NULL COLLATE NOCASE,
+                    ps2_path TEXT NOT NULL COLLATE NOCASE,
+                    size INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    started INTEGER NOT NULL,
+                    PRIMARY KEY (host, ps2_path)
+                );
+                INSERT INTO setup_copies VALUES ('2026-11-26 10.00.00', 'mc0:/OPL/conf_opl.cfg', 639000000000000000, 11, 'aaaa', 'C:\copy');
+                INSERT INTO setup_pending VALUES ('192.168.77.2', 'mc0:/OPL/conf_opl.cfg', 120, 'bbbb', 639000000000000000);
+                """;
+            command.ExecuteNonQuery();
+        }
+
+        var store = new SetupCopyStore(Database);
+
+        var old = Assert.Single(store.For(Settings));
+        Assert.Equal(("2026-11-26 10.00.00", 11L, (string?)null), (old.SaveId, old.Size, old.ConsoleKey));
+        Assert.Null(Assert.Single(store.Pending("192.168.77.2")).ConsoleKey);
+
+        // New records keep their key beside the old ones, and the store opens again as it is.
+        var copy = Copy("2026-11-27 10.00.00", Settings, 27, 12) with { ConsoleKey = Hash('e') };
+        store.Add(copy);
+        store.Note(new PendingWrite("192.168.77.3", Settings, 130, Hash('b'), Started) { ConsoleKey = Hash('e') });
+        var reopened = new SetupCopyStore(Database);
+        Assert.Equal([copy, old], reopened.For(Settings));
+        Assert.Equal(Hash('e'), Assert.Single(reopened.Pending("192.168.77.3")).ConsoleKey);
     }
 }

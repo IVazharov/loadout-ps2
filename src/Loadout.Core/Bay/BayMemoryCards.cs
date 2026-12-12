@@ -1,7 +1,9 @@
 using System.Globalization;
+using Loadout.Cards;
 using Loadout.Core;
 using Loadout.Images;
 using Loadout.Library;
+using Loadout.Persistence;
 using Loadout.Vmc;
 
 namespace Loadout.Bay;
@@ -128,7 +130,10 @@ public static class BayMemoryCards
     /// <summary>
     /// Gives one game the card its plan names and returns a sentence saying what was done.
     /// <paramref name="madeThisRun"/> holds the cards made earlier in the same queue, so two discs that
-    /// share a card get one. A new card that OPL would refuse as fragmented is deleted again.
+    /// share a card get one. A new card that OPL would refuse as fragmented is deleted again. With
+    /// <paramref name="backUpReplaced"/>, a card about to be replaced is first read whole and handed to it with its name
+    /// (<see cref="BackUpReplaced"/> backs it up on this PC); when that throws, the card and the game's settings stay as
+    /// they were and <see cref="MemoryCardBackupException"/> says why, while a cancellation is thrown as it is.
     /// </summary>
     public static async Task<string> GiveCardAsync(
         LoadoutBayClient bay,
@@ -137,6 +142,7 @@ public static class BayMemoryCards
         bool replaceExisting,
         ISet<string> madeThisRun,
         DateTimeOffset now,
+        Func<string, byte[], CancellationToken, Task>? backUpReplaced = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(plan);
@@ -159,6 +165,11 @@ public static class BayMemoryCards
         {
             if (plan.State == MemoryCardState.CardThere)
             {
+                if (backUpReplaced is not null)
+                {
+                    await BackUpBeforeDeleteAsync(bay, plan, backUpReplaced, cancellationToken).ConfigureAwait(false);
+                }
+
                 await bay.DeleteFileAsync(BayFolder.Vmc, plan.FileName, cancellationToken).ConfigureAwait(false);
             }
 
@@ -196,7 +207,100 @@ public static class BayMemoryCards
 
         return done;
     }
+
+    /// <summary>
+    /// OPL's card <paramref name="card"/> (its name without <c>.bin</c>) on the PS2's hard disk, the card of the game titled
+    /// <paramref name="title"/>, as the source of its backups: told again by the console's key and the card's name, and named
+    /// "Kingdom Hearts II", "OPL SLUS_210.05_0" and "OPL's card for Kingdom Hearts II". A PS2 that gives no console key gives
+    /// a card Loadout can't tell again (<see cref="CardSourceKind.Unknown"/>, no key), under the same names.
+    /// </summary>
+    public static CardSource SourceOf(string? consoleKey, string card, string title)
+    {
+        ArgumentNullException.ThrowIfNull(card);
+        ArgumentNullException.ThrowIfNull(title);
+        return string.IsNullOrEmpty(consoleKey)
+            ? new CardSource(CardSourceKind.Unknown, string.Empty, title, "OPL " + card, InSentence(title))
+            : new CardSource(CardSourceKind.OplOnHdd, consoleKey + "|" + card, title, "OPL " + card, InSentence(title));
+    }
+
+    /// <summary>
+    /// What Install gives the queue as its <c>backUpReplaced</c>: a card it is about to replace that holds anything, or that
+    /// isn't whole or isn't a card at all, is backed up whole on this PC and read back
+    /// (<see cref="SaveBackups.BackUpWholeCard"/>, <see cref="WholeCardReason.BeforeInstall"/>), named by the source
+    /// <paramref name="sourceOf"/> gives for the card's name; an empty card that passes its check isn't backed up.
+    /// <paramref name="backingUp"/> hears of each card just before its backup is written. It runs on a worker thread, and
+    /// throws <see cref="SaveBackupException"/> when the backup fails.
+    /// </summary>
+    public static Func<string, byte[], CancellationToken, Task> BackUpReplaced(
+        SaveBackups backups, Func<string, CardSource> sourceOf, Action<CardSource>? backingUp = null)
+    {
+        ArgumentNullException.ThrowIfNull(backups);
+        ArgumentNullException.ThrowIfNull(sourceOf);
+        return (card, bytes, cancellationToken) => Task.Run(
+            () =>
+            {
+                if (SavesToKeep(bytes) is not { } saves)
+                {
+                    return;
+                }
+
+                var source = sourceOf(card);
+                backingUp?.Invoke(source);
+                backups.BackUpWholeCard(bytes, source, saves, WholeCardReason.BeforeInstall);
+            },
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// The PS2's console key (<see cref="BayConsoleInfo.ConsoleKey"/>), the hash that tells its cards' backups apart, over a
+    /// connection of its own; null when Loadout Bay doesn't give one.
+    /// </summary>
+    public static async Task<string?> ConsoleKeyAsync(string host, int port = BayWire.Port, CancellationToken cancellationToken = default)
+    {
+        using var bay = await LoadoutBayClient.ConnectAsync(host, port, cancellationToken).ConfigureAwait(false);
+        return (await BayLibrary.ConsoleInfoAsync(bay, cancellationToken).ConfigureAwait(false))?.ConsoleKey;
+    }
+
+    /// <summary>OPL's card of a game in a sentence: "OPL's card for Kingdom Hearts II".</summary>
+    internal static string InSentence(string title) => "OPL's card for " + title;
+
+    // Reads the card whole and hands it over before anything on the PS2 changes. A backup that fails stops the replace there.
+    private static async Task BackUpBeforeDeleteAsync(
+        LoadoutBayClient bay, MemoryCardPlan plan, Func<string, byte[], CancellationToken, Task> backUpReplaced, CancellationToken cancellationToken)
+    {
+        var card = await bay.ReadFileAsync(BayFolder.Vmc, plan.FileName, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await backUpReplaced(plan.Card, card, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new MemoryCardBackupException(ex.Message, ex);
+        }
+    }
+
+    // The saves on a card to back up before it is replaced (the folders in its top folder); null for an empty card that passes
+    // its check, which isn't backed up. A card that doesn't open, or whose top folder doesn't read, is backed up with none.
+    private static int? SavesToKeep(byte[] card)
+    {
+        try
+        {
+            var image = McImage.Open(card);
+            var top = image.List(string.Empty);
+            return image.Check.Ok && top.Count == 0 ? null : top.Count(entry => entry.IsFolder);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException)
+        {
+            return 0;
+        }
+    }
 }
+
+/// <summary>
+/// The backup on this PC of a card Install was about to replace failed (the spec's M18), so the card, its saves and the game's
+/// settings were left as they were. The message is the backup's own reason; the backup's exception is inside.
+/// </summary>
+public sealed class MemoryCardBackupException(string message, Exception innerException) : Exception(message, innerException);
 
 /// <summary>
 /// What giving memory cards to a set of games does at one card size: how many games get a new card,

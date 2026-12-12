@@ -1,0 +1,225 @@
+namespace Loadout.Cards;
+
+/// <summary>
+/// The texts the card job runner (<see cref="CardJobRunner"/>) needs that the spec doesn't give, all wording for the UX
+/// review: a job stopped by a failure, a job that changed nothing, saves left out as a job ran, a move whose deletes at its
+/// source didn't finish, a replaced save a failed or cancelled change left off its card (C13-6), Restore… finding the
+/// card's save the same, Back up the whole card's and Format…'s failures, the deletes of backups on this PC, and a drive
+/// card's backup that couldn't be kept as it is used as it is.
+/// </summary>
+public static partial class CardTexts
+{
+    /// <summary>
+    /// A job stopped by a failure: Error "Copying stopped" / "&lt;message&gt;. 2 of 5 saves were copied: KINGDOM HEARTS II and
+    /// FINAL FANTASY X." ("Nothing was copied." when none was).
+    /// </summary>
+    public static CardNews JobFailed(CardWork work, string message, IReadOnlyList<string> done, int of)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        ArgumentNullException.ThrowIfNull(done);
+        return new(
+            CardNewsKind.Error,
+            Sentence(Doing(work)) + " stopped",
+            Bare(message) + ". " + (done.Count == 0 ? NothingWas(work) : SavesDone(work, done.Count, of) + ": " + Join(done) + "."));
+    }
+
+    /// <summary>A job that changed nothing, with why: Error "Nothing was copied" / &lt;detail&gt;.</summary>
+    public static CardNews NothingDone(CardWork work, string detail) => new(CardNewsKind.Error, "Nothing was " + Done(work), detail);
+
+    /// <summary>Why a job changed nothing when it couldn't read a card: "Loadout couldn't read memory card 1: &lt;message&gt;.".</summary>
+    public static string CardNotRead(string card, string message) => "Loadout couldn't read " + card + ": " + Bare(message) + ".";
+
+    /// <summary>
+    /// The same for a failure: the PS2 not answering in time (<see cref="Bay.LoadoutBayException.TimedOut"/>, itself or the
+    /// one inside, as a lost read wraps it) ends with the next step, "Loadout couldn't read memory card 1: the PS2 didn't
+    /// answer. Check that the PS2 is on and shows Loadout Bay, then choose Connect again." (the UX review's UX-044); any other
+    /// failure by its message.
+    /// </summary>
+    public static string CardNotRead(string card, Exception failure)
+    {
+        ArgumentNullException.ThrowIfNull(failure);
+        return TimedOut(failure) ? "Loadout couldn't read " + card + ": " + Ps2DidntAnswer : CardNotRead(card, failure.Message);
+    }
+
+    /// <summary>True for the PS2 not answering in time, the failure itself or the one inside it.</summary>
+    public static bool TimedOut(Exception failure) =>
+        failure is Bay.LoadoutBayException { TimedOut: true } || failure.InnerException is Bay.LoadoutBayException { TimedOut: true };
+
+    /// <summary>A save a job left out as it ran, with why: "FINAL FANTASY X was left out: it holds a folder Loadout doesn't copy.".</summary>
+    public static string LeftOutNow(string title, string? why) => title + " was left out" + (string.IsNullOrWhiteSpace(why) ? "." : ": " + Bare(why) + ".");
+
+    /// <summary>Why Delete… left out a save it can't back up to this PC first: "Loadout can't back it up to this PC first: &lt;problem&gt;".</summary>
+    public static string CantBackItUp(string? problem) =>
+        "Loadout can't back it up to this PC first" + (string.IsNullOrWhiteSpace(problem) ? string.Empty : ": " + Bare(problem));
+
+    /// <summary>
+    /// A card image's own backup, made before its one write, that failed, so nothing was written: Error "Nothing was copied" /
+    /// "Loadout couldn't back up OPL's card for Kingdom Hearts II to this PC first: &lt;message&gt;. Check the saves backups
+    /// folder in Settings." (M18's detail).
+    /// </summary>
+    public static CardNews CardBackupFailed(CardWork work, string card, string message) =>
+        BackupFailed(BackupFirst.Replace, card, message) with { Headline = "Nothing was " + Done(work) };
+
+    /// <summary>
+    /// A move whose deletes at its source didn't finish once its copies were made and checked: the failure's news, its detail
+    /// first saying where the saves are: "They're on memory card 2 now, but Loadout couldn't delete them all from memory card
+    /// 1. …".
+    /// </summary>
+    public static CardNews MoveCut(int count, string target, string source, CardNews failure)
+    {
+        ArgumentNullException.ThrowIfNull(failure);
+        var one = count == 1;
+        return failure with
+        {
+            Detail = (one ? "It's on " : "They're on ") + target + " now, but Loadout couldn't delete " + (one ? "it" : "them all") + " from " + source + ". " + failure.Detail,
+        };
+    }
+
+    /// <summary>The saves a copy or an add found on the card already, the same, so didn't write: "1 was there already, the same." (Copy to…'s news).</summary>
+    public static string WereThereAlready(int count) => Count(count) + (count == 1 ? " was" : " were") + " there already, the same.";
+
+    /// <summary>
+    /// A copy or an add that found every save on the card already, the same, so wrote nothing: Ok "Nothing to copy to memory
+    /// card 2" ("Nothing to add to …") / "It's on memory card 2 already, the same." ("They're all on …").
+    /// </summary>
+    public static CardNews AllThereAlready(CardWork work, int count, string card) => new(
+        CardNewsKind.Ok,
+        "Nothing to " + (work == CardWork.Add ? "add" : "copy") + " to " + card,
+        (count == 1 ? "It's on " : "They're all on ") + card + " already, the same.");
+
+    /// <summary>
+    /// A move's save the plan found already on the target that stays at its source, with why: "FINAL FANTASY X stays on memory
+    /// card 1: the one on memory card 2 isn't the same now.".
+    /// </summary>
+    public static string StaysOn(string title, string source, string why) => title + " stays on " + source + ": " + Bare(why) + ".";
+
+    /// <summary>Why a move's save already on the target stays at its source: "the one on memory card 2 isn't the same now".</summary>
+    public static string NotSameNow(string target) => "the one on " + target + " isn't the same now";
+
+    /// <summary>
+    /// The same when the one on the target couldn't be read now: "Loadout couldn't check the copy on memory card 2", never
+    /// that it isn't the same (the UX review's UX-045).
+    /// </summary>
+    public static string CopyNotChecked(string target) => "Loadout couldn't check the copy on " + target;
+
+    /// <summary>
+    /// C13-6: a save a failed or cancelled replace left off its card: "KINGDOM HEARTS II isn't on memory card 1 now. The save
+    /// it replaced is backed up on this PC, saved 12 Oct 2026, 19:02; Restore… puts it back." (its second sentence
+    /// <see cref="ReplaceCut"/>'s).
+    /// </summary>
+    public static string ReplacedGone(string title, string card, DateTime replacedSaved) => title + " isn't on " + card + " now. " + ReplacedBackedUp(replacedSaved);
+
+    /// <summary>
+    /// Restore… of a backup that holds what the card's save holds, so nothing was written: Ok "KINGDOM HEARTS II is already as
+    /// saved 20 Nov 2026, 21:30" / "This backup is the same as the save on memory card 1, so Loadout changed nothing.".
+    /// </summary>
+    public static CardNews RestoreSame(string title, DateTime saved, string card) =>
+        new(CardNewsKind.Ok, title + " is already as saved " + When(saved), "This backup is the same as the save on " + card + ", so Loadout changed nothing.");
+
+    /// <summary>Back up the whole card that couldn't read the card: Error "Memory card 1 isn't backed up" / "Loadout couldn't read it: &lt;message&gt;.".</summary>
+    public static CardNews WholeCardNotRead(string card, string message) =>
+        new(CardNewsKind.Error, Sentence(card) + " isn't backed up", "Loadout couldn't read it: " + Bare(message) + ".");
+
+    /// <summary>
+    /// Back up the whole card whose backup couldn't be written: Error "Memory card 1 isn't backed up" / "Loadout couldn't back
+    /// it up to this PC: &lt;message&gt;. Check the saves backups folder in Settings.".
+    /// </summary>
+    public static CardNews WholeCardNotBackedUp(string card, string message) =>
+        new(CardNewsKind.Error, Sentence(card) + " isn't backed up", "Loadout couldn't back it up to this PC: " + Bare(message) + ". Check the saves backups folder in Settings.");
+
+    /// <summary>
+    /// Back up the whole card that couldn't read some saves, kept without them: Warn "2 saves couldn't be backed up" / each
+    /// "FINAL FANTASY X on memory card 1: &lt;why&gt;." (<see cref="SavesNotBackedUp"/>), then where the backup is
+    /// (<see cref="WholeCardBackedUp"/>'s detail).
+    /// </summary>
+    public static CardNews WholeCardBackedUpWithout(string card, string cardName, DateTimeOffset made, IReadOnlyList<(string Title, string Why)> unread, bool othersDone)
+    {
+        ArgumentNullException.ThrowIfNull(unread);
+        var told = SavesNotBackedUp([.. unread.Select(save => (save.Title, card, save.Why))], othersDone);
+        return told with { Detail = told.Detail + " " + WholeCardBackedUp(card, cardName, made).Detail };
+    }
+
+    /// <summary>Format… cancelled before it began: Warn "Memory card 2 wasn't formatted" / "Formatting stopped before it began; nothing changed on it.".</summary>
+    public static CardNews FormatStopped(string card) =>
+        new(CardNewsKind.Warn, Sentence(card) + " wasn't formatted", "Formatting stopped before it began; nothing changed on it.");
+
+    /// <summary>
+    /// Format… that couldn't read the card for its backup, so changed nothing: Error "Memory card 2 wasn't formatted" /
+    /// "Loadout couldn't read it to back it up first: &lt;message&gt;.".
+    /// </summary>
+    public static CardNews FormatNotRead(string card, string message) =>
+        new(CardNewsKind.Error, Sentence(card) + " wasn't formatted", "Loadout couldn't read it to back it up first: " + Bare(message) + ".");
+
+    /// <summary>
+    /// Format… of the memory card in <paramref name="slot"/> taken out while it formatted: Error "Memory card 2 isn't in the
+    /// PS2" / "It was taken out while Loadout was formatting it. …".
+    /// </summary>
+    public static CardNews FormatTakenOut(int slot) => new(
+        CardNewsKind.Error,
+        "Memory card " + Number(slot) + " isn't in the PS2",
+        "It was taken out while Loadout was formatting it. Put it back and choose Connect again; Loadout then checks it.");
+
+    /// <summary>
+    /// Format… cut by a lost connection: Error "Memory card 2 may not be formatted" / "The connection was lost while Loadout was
+    /// formatting memory card 2. Choose Connect again: …" (OPL's card on the PS2: checked and put back if needed, as M17 says).
+    /// </summary>
+    public static CardNews FormatConnectionLost(string card, CardKind kind) => new(
+        CardNewsKind.Error,
+        Sentence(card) + " may not be formatted",
+        "The connection was lost while Loadout was formatting " + card + ". Choose Connect again: "
+            + (kind == CardKind.OplOnHdd ? PutsItBack : "Loadout checks what the card has."));
+
+    /// <summary>Format… that failed: Error "Memory card 2 may not be formatted" / "&lt;message&gt;.", with where its backup is when one was made.</summary>
+    public static CardNews FormatFailed(string card, string message, bool backedUp) =>
+        new(CardNewsKind.Error, Sentence(card) + " may not be formatted", Bare(message) + "." + (backedUp ? " Its backup is under ON THIS PC." : string.Empty));
+
+    /// <summary>
+    /// J3: Format… whose connection was lost while it only looked at the card, before the format was sent (wording for the UX
+    /// review): Error "Memory card 2 wasn't formatted" / "Loadout couldn't read memory card 2: &lt;message&gt;.", with where its
+    /// backup is when one was made.
+    /// </summary>
+    public static CardNews NotFormattedLost(string card, Exception lost, bool backedUp) =>
+        new(CardNewsKind.Error, Sentence(card) + " wasn't formatted", CardNotRead(card, lost) + (backedUp ? " Its backup is under ON THIS PC." : string.Empty));
+
+    /// <summary>
+    /// Delete backups… done: Ok "The backups of 2 saves are deleted" / "Their 7 backups are no longer on this PC." ("… of
+    /// KINGDOM HEARTS II …" / "Its backup is …" for one).
+    /// </summary>
+    public static CardNews BackupsDeleted(IReadOnlyList<string> titles, int backups)
+    {
+        ArgumentNullException.ThrowIfNull(titles);
+        return new(
+            CardNewsKind.Ok,
+            "The backups of " + What(titles) + " are deleted",
+            (titles.Count == 1 ? "Its " : "Their ") + (backups == 1 ? "backup is" : Backups(backups) + " are") + " no longer on this PC.");
+    }
+
+    /// <summary>
+    /// Delete backups… that failed: Error "The backups weren't deleted" (or "Not every backup was deleted" when some may be) /
+    /// "&lt;message&gt;.".
+    /// </summary>
+    public static CardNews BackupsNotDeleted(string message, bool someDeleted) =>
+        new(CardNewsKind.Error, someDeleted ? "Not every backup was deleted" : "The backups weren't deleted", Bare(message) + ".");
+
+    /// <summary>Delete this backup… done: Ok "This backup of memory card 1 is deleted" / ""Memory card 1 · 2026-11-27 14.05.ps2" is no longer on this PC.".</summary>
+    public static CardNews WholeCardDeleted(string card, string fileName) =>
+        new(CardNewsKind.Ok, "This backup of " + card + " is deleted", "\"" + fileName + "\" is no longer on this PC.");
+
+    /// <summary>Delete this backup… that failed: Error "This backup of memory card 1 wasn't deleted" / "&lt;message&gt;.".</summary>
+    public static CardNews WholeCardNotDeleted(string card, string message) =>
+        new(CardNewsKind.Error, "This backup of " + card + " wasn't deleted", Bare(message) + ".");
+
+    /// <summary>
+    /// C13-4: a drive card, or OPL's card on the PS2's hard disk (task 13d), the user chose to use as it is, whose backup from
+    /// before the change that didn't finish couldn't be kept in the saves folder, so it is still only read: Error "… is still
+    /// only read".
+    /// </summary>
+    public static CardNews AbandonNotKept(string card, string message) => new(
+        CardNewsKind.Error,
+        Sentence(card) + " is still only read",
+        "Loadout couldn't keep its backup from before the change on this PC: " + Bare(message) + ". Check the saves backups folder in Settings.");
+
+    // Where the save a replace cut short replaced is: "The save it replaced is backed up on this PC, saved 12 Oct 2026, 19:02;
+    // Restore… puts it back."
+    private static string ReplacedBackedUp(DateTime saved) => "The save it replaced is backed up on this PC, saved " + When(Utc(saved)) + "; Restore… puts it back.";
+}

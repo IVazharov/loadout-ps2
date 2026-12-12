@@ -41,6 +41,19 @@ public sealed record AppSettings(
     /// </summary>
     public bool ResumeConversions { get; init; } = true;
 
+    /// <summary>Where Backups on this PC keeps saves and whole cards: null for the default, <see cref="DefaultSavesFolder"/>.</summary>
+    public string? SavesFolder { get; init; }
+
+    /// <summary>
+    /// <c>Documents\PS2 Saves</c>, in the user's Documents wherever Windows keeps it (moved to another drive or a server),
+    /// even while it can't be reached, so a backup that can't be written there fails rather than going elsewhere.
+    /// </summary>
+    public static string DefaultSavesFolder =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments, Environment.SpecialFolderOption.DoNotVerify), "PS2 Saves");
+
+    /// <summary>The saves folder chosen in Settings, else <see cref="DefaultSavesFolder"/>.</summary>
+    public string SavesFolderOrDefault() => SavesFolder ?? DefaultSavesFolder;
+
     /// <summary>The address is an IPv4 address or empty (none set yet); host names are not kept.</summary>
     public void EnsureValid()
     {
@@ -137,6 +150,9 @@ public sealed class AppSettingsStore
         SqliteFile.AddColumnIfMissing(connection, "app_settings", "backup_dvd_chd", "INTEGER NOT NULL DEFAULT 1");
         SqliteFile.AddColumnIfMissing(connection, "app_settings", "backup_cd_chd", "INTEGER NOT NULL DEFAULT 0");
         SqliteFile.AddColumnIfMissing(connection, "app_settings", "backup_resume", "INTEGER NOT NULL DEFAULT 1");
+
+        // Added with Backups on this PC: null keeps the default folder.
+        SqliteFile.AddColumnIfMissing(connection, "app_settings", "saves_folder", "TEXT NULL");
     }
 
     public AppSettings Load()
@@ -147,7 +163,7 @@ public sealed class AppSettingsStore
             """
             SELECT ps2_host, dark_mode, check_installs, theme, check_updates, backup_folder,
                    install_artwork, install_cards, install_card_size, backup_artwork, backup_cards, backup_card_size, backup_check,
-                   backup_dvd_chd, backup_cd_chd, backup_resume
+                   backup_dvd_chd, backup_cd_chd, backup_resume, saves_folder
             FROM app_settings
             WHERE id = 1;
             """;
@@ -167,6 +183,7 @@ public sealed class AppSettingsStore
             BackupPage = new InstallOptions(reader.GetInt32(9) != 0, reader.GetInt32(10) != 0, reader.GetInt32(11), reader.GetInt32(12) != 0).Valid(),
             BackupFormats = new BackupFormats(reader.GetInt32(13) != 0, reader.GetInt32(14) != 0),
             ResumeConversions = reader.GetInt32(15) != 0,
+            SavesFolder = reader.IsDBNull(16) ? null : reader.GetString(16),
         };
     }
 
@@ -201,17 +218,18 @@ public sealed class AppSettingsStore
                 backup_check = $backupCheck,
                 backup_dvd_chd = $dvdChd,
                 backup_cd_chd = $cdChd,
-                backup_resume = $resume
+                backup_resume = $resume,
+                saves_folder = $saves
             WHERE id = 1;
             """,
             """
             INSERT INTO app_settings (
                 id, ps2_host, chdman_path, cache_directory, dark_mode, check_installs, theme, check_updates, backup_folder,
                 install_artwork, install_cards, install_card_size, backup_artwork, backup_cards, backup_card_size, backup_check,
-                backup_dvd_chd, backup_cd_chd, backup_resume)
+                backup_dvd_chd, backup_cd_chd, backup_resume, saves_folder)
             VALUES (1, $host, '', '', $dark, $check, $theme, $updates, $backups,
                 $installArtwork, $installCards, $installCardSize, $backupArtwork, $backupCards, $backupCardSize, $backupCheck,
-                $dvdChd, $cdChd, $resume);
+                $dvdChd, $cdChd, $resume, $saves);
             """,
             parameters =>
             {
@@ -235,6 +253,7 @@ public sealed class AppSettingsStore
                 parameters.AddWithValue("$dvdChd", settings.BackupFormats.DvdAsChd ? 1 : 0);
                 parameters.AddWithValue("$cdChd", settings.BackupFormats.CdAsChd ? 1 : 0);
                 parameters.AddWithValue("$resume", settings.ResumeConversions ? 1 : 0);
+                parameters.AddWithValue("$saves", string.IsNullOrWhiteSpace(settings.SavesFolder) ? DBNull.Value : (object)settings.SavesFolder.Trim());
             });
     }
 

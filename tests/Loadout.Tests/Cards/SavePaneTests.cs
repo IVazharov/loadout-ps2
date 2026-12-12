@@ -1,0 +1,490 @@
+using Loadout.Core;
+using Loadout.Persistence;
+
+namespace Loadout.Cards;
+
+/// <summary>
+/// The selected card's toolbar and SAVE DETAILS (the spec's "Toolbar and SAVE DETAILS"): the three layouts, plain buttons
+/// off with their reasons and never hidden, the middle's count or the reason a button is off (AppWarn for the whole card),
+/// the locked selection (C16-1), M20's backup-first actions (C16-2), and SAVE DETAILS for one save, a locked row, several,
+/// none, and a save of Backups on this PC.
+/// </summary>
+public sealed class SavePaneTests
+{
+    private const string Kh2 = "BASLUS-21005KH2S00";
+
+    private const string Ffx = "BASLUS-20312FFX001";
+
+    private const string Fmcb = "BAEXEC-SYSTEM";
+
+    private static readonly DateTime Saved = new(2026, 11, 27, 12, 0, 0, DateTimeKind.Utc);
+
+    private static readonly CardSource Slot1 = CardSource.OfSlot("c0ffee", 0);
+
+    private static readonly Func<DiscId, string?> Titles = disc => disc.Canonical == "SLUS-21005" ? "Kingdom Hearts II" : null;
+
+    [Fact]
+    public void AnyCardHasItsFourButtonsAndAddFromAFileOffWithoutASelectionButAdd()
+    {
+        var view = SavePane.Of(Card(Ready()));
+
+        Assert.Equal(SaveToolbarLayout.Card, view.Toolbar.Layout);
+        Assert.Equal(
+            [
+                new CardCommandState(CardCommand.BackUp, "_Back up", CardTexts.BackUpTip, false, null),
+                new CardCommandState(CardCommand.CopyTo, "Co_py to…", CardTexts.CopyToTip, false, null),
+                new CardCommandState(CardCommand.Restore, "_Restore…", CardTexts.RestoreTip, false, null),
+                new CardCommandState(CardCommand.Delete, "_Delete…", CardTexts.DeleteTip, false, null),
+            ],
+            view.Toolbar.Left);
+        Assert.Equal(new CardCommandState(CardCommand.AddFromFile, "_Add from a file…", CardTexts.AddTip, true, null), view.Toolbar.Right);
+        Assert.Equal(((string?)null, false), (view.Toolbar.Middle, view.Toolbar.MiddleIsWarn));
+    }
+
+    [Fact]
+    public void OneSaveSelectedHasEveryButtonOnAndRestoreOnlyWithABackupThatDiffers()
+    {
+        var read = Ready();
+        var row = Rows(read)[1];
+
+        var differs = SavePane.Of(Card(read, [row], [Backup(Kh2, "other", Saved.AddDays(-1))])).Toolbar;
+        Assert.All(differs.Left, button => Assert.True(button.IsEnabled));
+        Assert.Null(differs.Middle);
+
+        // The one backup is the save on the card, by its hash.
+        var hashed = Rows(read with { Saves = [.. read.Saves.Select(save => save with { ContentHash = save.Folder == Kh2 ? "same" : null })] })[1];
+        var same = SavePane.Of(Card(read, [hashed], [Backup(Kh2, "same", Saved, bytes: 1_000)])).Toolbar;
+        Assert.Equal((false, "No backup of this save differs from the one on the card."), Restore(same));
+        Assert.Equal((false, CardTexts.RestoreNoneDiffers), Restore(SavePane.Of(Card(read, [row], [])).Toolbar));
+
+        // G6: a real card's save has no hash, and its saved time and size alone never say the bytes are the same: Restore…
+        // reads the save before it judges.
+        var sameTimeAndSize = SavePane.Of(Card(read, [row], [Backup(Kh2, "same", Saved, bytes: 1_000)]));
+        Assert.Equal((true, (string?)null), Restore(sameTimeAndSize.Toolbar));
+        Assert.True(sameTimeAndSize.Details.ShowsRestore);
+
+        // A backup whose file changed since isn't offered.
+        Assert.False(Restore(SavePane.Of(Card(read, [row], [Backup(Kh2, "changed", Saved.AddDays(-1)) with { Usable = false }])).Toolbar).IsEnabled);
+
+        // While its backups are read.
+        Assert.Equal((false, (string?)null), Restore(SavePane.Of(Card(read, [row], null)).Toolbar));
+    }
+
+    [Fact]
+    public void SeveralSelectedShowTheirCountAndKbAndRestoreWantsOne()
+    {
+        var read = Ready();
+        var view = SavePane.Of(Card(read, [Rows(read)[1], Rows(read)[2]]));
+
+        Assert.Equal(("2 selected · 596 KB", false), (view.Toolbar.Middle, view.Toolbar.MiddleIsWarn));
+        Assert.Equal((false, "Select one save to choose which backup goes back."), Restore(view.Toolbar));
+        Assert.True(view.Toolbar.Left.Single(button => button.Command == CardCommand.Delete).IsEnabled);
+    }
+
+    [Fact]
+    public void ALockedRowSelectedKeepsCopyRestoreAndDeleteOffWithWhyButBackUpOn()
+    {
+        var read = Ready();
+        var view = SavePane.Of(Card(read, [Rows(read)[0], Rows(read)[1]]));
+        const string Why = "Free McBoot must stay on this card as it is. Leave it out of the selection.";
+
+        Assert.Equal((true, (string?)null), State(view.Toolbar, CardCommand.BackUp));
+        Assert.Equal((false, Why), State(view.Toolbar, CardCommand.CopyTo));
+        Assert.Equal((false, Why), State(view.Toolbar, CardCommand.Restore));
+        Assert.Equal((false, Why), State(view.Toolbar, CardCommand.Delete));
+        Assert.Equal((Why, false), (view.Toolbar.Middle, view.Toolbar.MiddleIsWarn));
+    }
+
+    [Fact]
+    public void AFolderAnotherTabOwnsCanBeCopiedButNotDeleted()
+    {
+        var read = Ready();
+        var view = SavePane.Of(Card(read, [Rows(read)[3]]));
+        const string Why = "OPL keeps its settings in this folder. The OPL's settings tab changes them.";
+
+        Assert.True(State(view.Toolbar, CardCommand.CopyTo).IsEnabled);
+        Assert.Equal((false, Why), State(view.Toolbar, CardCommand.Delete));
+        Assert.Equal(Why, view.Toolbar.Middle);
+    }
+
+    [Fact]
+    public void WhileTheSavesFolderCantBeUsedEveryBackupFirstActionIsOff()
+    {
+        var read = Ready();
+        var view = SavePane.Of(Card(read, [Rows(read)[1]], [Backup(Kh2, "other", Saved.AddDays(-1))]) with { SavesFolderProblem = "Access is denied." });
+
+        // Spec :286-290 (the controller's ruling): Add from a file… too, with the one reason, in AppWarn as the whole card's.
+        Assert.Equal((false, CardTexts.NoSavesFolder), State(view.Toolbar, CardCommand.BackUp));
+        Assert.Equal((false, CardTexts.NoSavesFolder), State(view.Toolbar, CardCommand.Restore));
+        Assert.Equal((false, CardTexts.NoSavesFolder), State(view.Toolbar, CardCommand.Delete));
+        Assert.True(State(view.Toolbar, CardCommand.CopyTo).IsEnabled);
+        Assert.Equal((false, CardTexts.NoSavesFolder), (view.Toolbar.Right!.IsEnabled, view.Toolbar.Right.Reason));
+        Assert.Equal((CardTexts.NoSavesFolder, true), (view.Toolbar.Middle, view.Toolbar.MiddleIsWarn));
+
+        // With nothing selected, the reason still shows.
+        Assert.Equal(CardTexts.NoSavesFolder, SavePane.Of(Card(read) with { SavesFolderProblem = "Access is denied." }).Toolbar.Middle);
+    }
+
+    [Fact]
+    public void AWholeCardThatCantBeChangedKeepsDeleteRestoreAndAddOffWithOneReasonInAppWarn()
+    {
+        var read = Ready() with { ReadOnlyReason = CardTexts.Pcsx2Running };
+        var view = SavePane.Of(Card(read, [Rows(read)[1]], [Backup(Kh2, "other", Saved.AddDays(-1))]));
+
+        Assert.Equal((true, (string?)null), State(view.Toolbar, CardCommand.BackUp));
+        Assert.Equal((true, (string?)null), State(view.Toolbar, CardCommand.CopyTo));
+        Assert.Equal((false, CardTexts.Pcsx2Running), State(view.Toolbar, CardCommand.Restore));
+        Assert.Equal((false, CardTexts.Pcsx2Running), State(view.Toolbar, CardCommand.Delete));
+        Assert.Equal((false, CardTexts.Pcsx2Running), (view.Toolbar.Right!.IsEnabled, view.Toolbar.Right.Reason));
+        Assert.Equal((CardTexts.Pcsx2Running, true, true), (view.Toolbar.Middle, view.Toolbar.MiddleIsWarn, view.Toolbar.MiddleIsReason));
+    }
+
+    [Fact]
+    public void APcsx2CardWhileItRunsLeavesItsReasonToTheHeadingAndAReasonIsntACount()
+    {
+        // The UX review's Top 5: M12's line under the heading says it, so the toolbar's middle doesn't again; the buttons keep
+        // it as their tooltips. A count is told apart from a reason, which shows on a line of its own.
+        var read = Ready() with { ReadOnlyReason = CardTexts.Pcsx2Running };
+        var input = Card(read, [Rows(read)[1]]) with { Kind = CardItemKind.Pcsx2, Card = new FakeCard(Slot1 with { Kind = CardSourceKind.Pcsx2 }, CardKind.Pcsx2File) };
+
+        var view = SavePane.Of(input);
+
+        Assert.Equal(((string?)null, false, false), (view.Toolbar.Middle, view.Toolbar.MiddleIsWarn, view.Toolbar.MiddleIsReason));
+        Assert.Equal((false, CardTexts.Pcsx2Running), State(view.Toolbar, CardCommand.Delete));
+        var two = SavePane.Of(input with { Selected = [Rows(read)[1], Rows(read)[2]] });
+        Assert.Equal(("2 selected · 596 KB", false), (two.Toolbar.Middle, two.Toolbar.MiddleIsReason));
+    }
+
+    [Fact]
+    public void ACardBeingReadHasItsToolbarOffAndACardThatIsntReadyHasNone()
+    {
+        var reading = SavePane.Of(new SavePaneInput { Kind = CardItemKind.MemoryCard, Card = new FakeCard(Slot1, CardKind.Ps2Slot) });
+        Assert.Equal(SaveToolbarLayout.Card, reading.Toolbar.Layout);
+        Assert.All(reading.Toolbar.Left.Append(reading.Toolbar.Right!), button => Assert.Equal((false, CardTexts.Reading), (button.IsEnabled, button.Reason)));
+
+        var noCard = new CardRead(CardState.NoCard, null, null, [], null, null, null);
+        Assert.Equal(SaveToolbarLayout.None, SavePane.Of(Card(noCard)).Toolbar.Layout);
+        Assert.Equal(SaveToolbarLayout.None, SavePane.Of(new SavePaneInput { Kind = CardItemKind.ThePs2 }).Toolbar.Layout);
+        Assert.Equal(SaveToolbarLayout.None, SavePane.Of(new SavePaneInput { Kind = CardItemKind.Pcsx2 }).Toolbar.Layout);
+    }
+
+    [Fact]
+    public void OplsCardThatOnlyARecordListsHasItsToolbarOffWithWhyInAppWarn()
+    {
+        var oplCard = new CardSource(CardSourceKind.OplOnHdd, "c0ffee|SLUS_210.05_0", "Kingdom Hearts II", "OPL SLUS_210.05_0", "OPL's card for Kingdom Hearts II");
+        var view = SavePane.Of(new SavePaneInput { Kind = CardItemKind.OplOnHdd, Card = new FakeCard(oplCard, CardKind.OplOnHdd), Missing = true });
+
+        Assert.Equal(SaveToolbarLayout.Card, view.Toolbar.Layout);
+        Assert.All(view.Toolbar.Left.Append(view.Toolbar.Right!), button => Assert.Equal((false, CardTexts.DriveNotPutRight), (button.IsEnabled, button.Reason)));
+        Assert.Equal((CardTexts.DriveNotPutRight, true), (view.Toolbar.Middle, view.Toolbar.MiddleIsWarn));
+    }
+
+    [Fact]
+    public void BackupsOnThisPcHaveRestoreCopyToAndDeleteBackups()
+    {
+        var known = BackupRow(Kh2, "KINGDOM HEARTS II", Slot1);
+        var unknown = BackupRow(Ffx, "FFX Save 01", CardSource.Unknown);
+
+        var none = SavePane.Of(Backups()).Toolbar;
+        Assert.Equal(SaveToolbarLayout.Backups, none.Layout);
+        Assert.Equal(
+            [
+                new CardCommandState(CardCommand.Restore, "_Restore…", CardTexts.RestoreTip, false, null),
+                new CardCommandState(CardCommand.CopyTo, "Co_py to…", CardTexts.CopyToTip, false, null),
+                new CardCommandState(CardCommand.DeleteBackups, "Delete _backups…", CardTexts.DeleteBackupsTip, false, null),
+            ],
+            none.Left);
+        Assert.Null(none.Right);
+
+        // G7: like every other button, it says what it does.
+        Assert.Equal(
+            "Deletes every backup of the selected saves from this PC, for good. The saves on their cards stay as they are.",
+            CardTexts.DeleteBackupsTip);
+
+        var one = SavePane.Of(Backups(known)).Toolbar;
+        Assert.All(one.Left, button => Assert.True(button.IsEnabled));
+
+        var fromUnknown = SavePane.Of(Backups(unknown)).Toolbar;
+        Assert.Equal((false, CardTexts.RestoreSourceUnknown), State(fromUnknown, CardCommand.Restore));
+        Assert.Equal(CardTexts.RestoreSourceUnknown, fromUnknown.Middle);
+
+        var two = SavePane.Of(Backups(known, unknown)).Toolbar;
+        Assert.Equal("2 selected", two.Middle);
+        Assert.Equal((false, CardTexts.RestoreOneSave), State(two, CardCommand.Restore));
+        Assert.True(State(two, CardCommand.DeleteBackups).IsEnabled);
+    }
+
+    [Fact]
+    public void ALockedPartOnBackupsOnThisPcGoesOnNoCard()
+    {
+        var view = SavePane.Of(Backups(BackupRow(Fmcb, "Free McBoot", Slot1), BackupRow(Kh2, "KINGDOM HEARTS II", Slot1))).Toolbar;
+        const string Why = "Free McBoot stays on this PC: Loadout never puts files that start the PS2 on a card. Leave it out of the selection.";
+
+        Assert.Equal((false, Why), State(view, CardCommand.CopyTo));
+        Assert.Equal((false, Why), State(view, CardCommand.Restore));
+        Assert.True(State(view, CardCommand.DeleteBackups).IsEnabled);
+        Assert.Equal(Why, view.Middle);
+    }
+
+    [Fact]
+    public void AWholeCardBackupHasCopyToAloneOffForALockedRow()
+    {
+        var read = Ready() with { ReadOnlyReason = CardTexts.WholeBackup };
+        var whole = new SavePaneInput { Kind = CardItemKind.WholeCard, Card = new FakeCard(Slot1, CardKind.WholeBackup), Read = read, TitleOf = Titles };
+
+        var one = SavePane.Of(whole with { Selected = [Rows(read)[1]] }).Toolbar;
+        Assert.Equal(SaveToolbarLayout.WholeCard, one.Layout);
+        Assert.Equal(new CardCommandState(CardCommand.CopyTo, "Co_py to…", CardTexts.CopyToTip, true, null), Assert.Single(one.Left));
+        Assert.Equal(((string?)null, false), (one.Middle, one.MiddleIsWarn));
+
+        // C16-1: a locked row keeps Copy to… off, as the toolbar's rule says.
+        var locked = SavePane.Of(whole with { Selected = [Rows(read)[0], Rows(read)[1]] }).Toolbar;
+        Assert.Equal((false, "Free McBoot must stay on this card as it is. Leave it out of the selection."), State(locked, CardCommand.CopyTo));
+
+        Assert.Equal("2 selected", SavePane.Of(whole with { Selected = [Rows(read)[1], Rows(read)[2]] }).Toolbar.Middle);
+    }
+
+    [Fact]
+    public void SaveDetailsOfOneSaveShowItsTitleGameSizeFolderAndBackups()
+    {
+        var read = Ready();
+        var row = Rows(read)[1];
+
+        var details = SavePane.Of(Card(read, [row], [Backup(Kh2, "newer", Saved.AddDays(-1)), Backup(Kh2, "older", Saved.AddDays(-3)) with { IsFirst = true }])).Details;
+
+        Assert.Equal((SaveDetailsKind.One, "KINGDOM HEARTS II", "System Data", (string?)null), (details.Kind, details.Title, details.Title2, details.Reason));
+        Assert.Equal(
+            [
+                "Kingdom Hearts II · SLUS-21005",
+                "184 KB · saved " + CardTexts.When(Saved) + " · folder " + Kh2,
+                "2 backups on this PC, the newest saved " + CardTexts.When(Saved.AddDays(-1)),
+            ],
+            details.Lines);
+        Assert.Equal((true, true), (details.ShowsBackups, details.ShowsRestore));
+        Assert.Same(row.Row!.Sys, details.Sys);
+
+        var none = SavePane.Of(Card(read, [row], [])).Details;
+        Assert.Equal("No backup from this card yet: Back up makes one.", none.Lines[^1]);
+        Assert.Equal((false, false), (none.ShowsBackups, none.ShowsRestore));
+
+        // While its backups are read, no line for them yet.
+        Assert.Equal(2, SavePane.Of(Card(read, [row], null)).Details.Lines.Count);
+    }
+
+    [Fact]
+    public void SaveDetailsOfALockedRowGiveItsReasonInFullAndKeepTheBackupsLine()
+    {
+        var read = Ready();
+        var details = SavePane.Of(Card(read, [Rows(read)[0]], [Backup(Fmcb, "fmcb", Saved.AddDays(-1))])).Details;
+
+        Assert.Equal((SaveDetailsKind.Locked, "Free McBoot"), (details.Kind, details.Title));
+        Assert.Equal("FreeMcBoot starts the PS2 from this card, so Loadout never changes, moves or deletes it. It's copied to this PC with the card.", details.Reason);
+        Assert.Equal(["1 backup on this PC, saved " + CardTexts.When(Saved.AddDays(-1))], details.Lines);
+        Assert.Equal((true, false), (details.ShowsBackups, details.ShowsRestore));
+    }
+
+    [Fact]
+    public void SaveDetailsSayBackUpMakesOneOnlyWhereBackUpCanMakeIt()
+    {
+        // A saves folder that can't be used keeps Back up off, so it doesn't say Back up makes one; a save of its own with no
+        // backup does, and a locked row too, as Back up works on it (the review of fix round 7a's I2: the fix 6 review's I1
+        // took it to be off).
+        var read = Ready();
+        Assert.Equal(["No backup from this card yet: Back up makes one."], SavePane.Of(Card(read, [Rows(read)[0]], [])).Details.Lines);
+        Assert.Equal("No backup from this card yet.", SavePane.Of(Card(read, [Rows(read)[1]], []) with { SavesFolderProblem = "No folder." }).Details.Lines[^1]);
+        Assert.Equal("No backup from this card yet: Back up makes one.", SavePane.Of(Card(read, [Rows(read)[1]], [])).Details.Lines[^1]);
+    }
+
+    [Fact]
+    public void SaveDetailsSayABackupKeptApartMayBeIncomplete()
+    {
+        // The review of fix round 7a's I1: a save known to be incomplete is backed up marked so, kept apart, and SAVE DETAILS
+        // says so of the newest backup when it is one.
+        var read = Ready();
+        var row = Rows(read)[1];
+        var part = Backup(Kh2, "part", Saved) with { Incomplete = true };
+        Assert.Equal(
+            "1 backup on this PC, saved " + CardTexts.When(Saved) + ", kept apart as it may be incomplete",
+            SavePane.Of(Card(read, [row], [part])).Details.Lines[^1]);
+        Assert.Equal(
+            "2 backups on this PC, the newest saved " + CardTexts.When(Saved) + ", kept apart as it may be incomplete",
+            SavePane.Of(Card(read, [row], [part, Backup(Kh2, "whole", Saved.AddDays(-1)) with { IsFirst = true }])).Details.Lines[^1]);
+
+        // A whole backup newer than it is told as before.
+        Assert.Equal(
+            "2 backups on this PC, the newest saved " + CardTexts.When(Saved.AddDays(1)),
+            SavePane.Of(Card(read, [row], [part, Backup(Kh2, "whole", Saved.AddDays(1)) with { Made = new DateTimeOffset(Saved.AddDays(1)) }])).Details.Lines[^1]);
+
+        // On Backups on this PC, a save whose only backups are kept apart says so too.
+        var backedUp = SaveList.OfBackups([new BackedUpSave(Kh2, "KINGDOM HEARTS II", Slot1, part with { Title = "KINGDOM HEARTS II" }, 1)])[0];
+        Assert.Equal("1 backup on this PC, saved " + CardTexts.When(Saved) + ", kept apart as it may be incomplete", SavePane.Of(Backups(backedUp)).Details.Lines[^1]);
+    }
+
+    [Fact]
+    public void SaveDetailsOfSeveralAndOfNone()
+    {
+        var read = Ready();
+        var several = SavePane.Of(Card(read, [Rows(read)[1], Rows(read)[2], Rows(read)[3]])).Details;
+        Assert.Equal((SaveDetailsKind.Several, "3 saves · 599 KB"), (several.Kind, several.Title));
+        Assert.Equal(["Back up, Copy to… and Delete… work on all of them."], several.Lines);
+        Assert.Equal((false, false), (several.ShowsBackups, several.ShowsRestore));
+
+        var none = SavePane.Of(Card(read)).Details;
+        Assert.Equal((SaveDetailsKind.None, string.Empty), (none.Kind, none.Title));
+        Assert.Equal(["Select a save to see it here."], none.Lines);
+
+        Assert.Equal([CardTexts.DetailsSeveralWorkBackups], SavePane.Of(Backups(BackupRow(Kh2, "KINGDOM HEARTS II", Slot1), BackupRow(Ffx, "FFX", Slot1))).Details.Lines);
+    }
+
+    [Fact]
+    public void SaveDetailsOfSeveralWithALockedOneSayWhatWorks()
+    {
+        var read = Ready();
+        var card = SavePane.Of(Card(read, [Rows(read)[0], Rows(read)[1]])).Details;
+        Assert.Equal((SaveDetailsKind.Several, "2 saves · 1,704 KB"), (card.Kind, card.Title));
+        Assert.Equal(["Back up works on all of them. Copy to… and Delete… work once the locked ones are left out."], card.Lines);
+
+        var wholeRead = read with { ReadOnlyReason = CardTexts.WholeBackup };
+        var whole = new SavePaneInput { Kind = CardItemKind.WholeCard, Card = new FakeCard(Slot1, CardKind.WholeBackup), Read = wholeRead, TitleOf = Titles };
+        Assert.Equal(
+            ["Copy to… works once the locked ones are left out."],
+            SavePane.Of(whole with { Selected = [Rows(wholeRead)[0], Rows(wholeRead)[1]] }).Details.Lines);
+
+        Assert.Equal(
+            ["Delete backups… works on all of them. Copy to… works once the locked ones are left out."],
+            SavePane.Of(Backups(BackupRow(Fmcb, "Free McBoot", Slot1), BackupRow(Kh2, "KINGDOM HEARTS II", Slot1))).Details.Lines);
+    }
+
+    [Fact]
+    public void SaveDetailsOfABackedUpSaveSayWhichCardItCameFrom()
+    {
+        var details = SavePane.Of(Backups(BackupRow(Kh2, "KINGDOM HEARTS II System Data", Slot1, count: 5))).Details;
+
+        Assert.Equal((SaveDetailsKind.One, "KINGDOM HEARTS II System Data"), (details.Kind, details.Title));
+        Assert.Equal(
+            ["Kingdom Hearts II · SLUS-21005", "From memory card 1 of the PS2", "5 backups on this PC, the newest saved " + CardTexts.When(Saved)],
+            details.Lines);
+        Assert.Equal((true, true), (details.ShowsBackups, details.ShowsRestore));
+
+        var unknown = SavePane.Of(Backups(BackupRow(Kh2, "KINGDOM HEARTS II", CardSource.Unknown))).Details;
+        Assert.Equal("From a card Loadout doesn't know", unknown.Lines[1]);
+        Assert.False(unknown.ShowsRestore);
+    }
+
+    [Fact]
+    public void WhilePs2SetupRunsSomethingEveryButtonIsOffWithWhyAndTheSelectionStays()
+    {
+        // A card job runs (M22), or the page reads or saves: every button is off with why, the selection's count stays.
+        var read = Ready();
+        var rows = new[] { Rows(read)[1], Rows(read)[2] };
+        var card = SavePane.Of(Card(read, rows) with { Busy = CardTexts.WaitForPage }).Toolbar;
+        Assert.All(card.Left, button => Assert.Equal((false, CardTexts.WaitForPage), (button.IsEnabled, button.Reason)));
+        Assert.Equal((false, CardTexts.WaitForPage), (card.Right!.IsEnabled, card.Right.Reason));
+        Assert.Equal("2 selected · 596 KB", card.Middle);
+
+        // With nothing selected, as before: off without a reason, but Add from a file….
+        var none = SavePane.Of(Card(read) with { Busy = CardTexts.WaitForPage }).Toolbar;
+        Assert.All(none.Left, button => Assert.Equal((false, (string?)null), (button.IsEnabled, button.Reason)));
+        Assert.Equal((false, CardTexts.WaitForPage), (none.Right!.IsEnabled, none.Right.Reason));
+
+        // Backups on this PC and a whole-card backup alike.
+        var backups = SavePane.Of(Backups(BackupRow(Kh2, "KINGDOM HEARTS II", Slot1)) with { Busy = CardTexts.WaitForPage }).Toolbar;
+        Assert.All(backups.Left, button => Assert.Equal((false, CardTexts.WaitForPage), (button.IsEnabled, button.Reason)));
+        var whole = SavePane.Of(Card(read, [Rows(read)[1]]) with { Kind = CardItemKind.WholeCard, Busy = CardTexts.WaitForPage }).Toolbar;
+        Assert.Equal((false, CardTexts.WaitForPage), State(whole, CardCommand.CopyTo));
+
+        // Once it is done, as before.
+        Assert.All(SavePane.Of(Card(read, rows)).Toolbar.Left.Where(button => button.Command != CardCommand.Restore), button => Assert.True(button.IsEnabled));
+    }
+
+    private static (bool IsEnabled, string? Reason) Restore(SaveToolbarView toolbar) => State(toolbar, CardCommand.Restore);
+
+    private static (bool IsEnabled, string? Reason) State(SaveToolbarView toolbar, CardCommand command)
+    {
+        var button = toolbar.Left.Single(button => button.Command == command);
+        return (button.IsEnabled, button.Reason);
+    }
+
+    // FreeMcBoot's folder (locked), KINGDOM HEARTS II (184 KB), FINAL FANTASY X (412 KB) and OPL's settings (3 KB), on
+    // memory card 1 with FreeMcBoot.
+    private static CardRead Ready() => new(
+        CardState.Ready,
+        3_412,
+        8_000,
+        [
+            Row(Fmcb, "Free McBoot", string.Empty, 1_520),
+            Row(Kh2, "KINGDOM HEARTS II", "System Data", 184),
+            Row(Ffx, "FINAL FANTASY X", string.Empty, 412),
+            Row("OPL", "Open PS2 Loader", string.Empty, 3),
+        ],
+        new CardFacts(
+            CardKind.Ps2Slot,
+            0,
+            new[] { Fmcb, Kh2, Ffx, "OPL" }.ToDictionary(folder => folder, _ => (IReadOnlyList<string>)["icon.sys"], StringComparer.Ordinal),
+            [],
+            [],
+            [],
+            ["FreeMcBoot"],
+            false),
+        null,
+        null);
+
+    private static SaveRow Row(string folder, string line1, string line2, int kb) => new(
+        folder,
+        IconSys.Parse(IconFixtures.StillSys())! with { Line1 = line1, Line2 = line2 },
+        kb,
+        Saved,
+        [new SaveRowFile("icon.sys", 964, Saved), new SaveRowFile("list.ico", 36, Saved)],
+        null);
+
+    private static IReadOnlyList<SaveListRow> Rows(CardRead read) => SaveList.OfCard(read, CardKind.Ps2Slot, Titles);
+
+    private static SavePaneInput Card(CardRead read, IReadOnlyList<SaveListRow>? selected = null, IReadOnlyList<SaveBackupRecord>? backups = null) => new()
+    {
+        Kind = CardItemKind.MemoryCard,
+        Card = new FakeCard(Slot1, CardKind.Ps2Slot),
+        Read = read,
+        Selected = selected ?? [],
+        Backups = backups,
+        TitleOf = Titles,
+    };
+
+    private static SavePaneInput Backups(params SaveListRow[] selected) => new() { Kind = CardItemKind.Backups, Selected = selected, TitleOf = Titles };
+
+    private static SaveListRow BackupRow(string folder, string title, CardSource source, int count = 1) =>
+        SaveList.OfBackups([new BackedUpSave(folder, title, source, Backup(folder, "newest", Saved) with { Title = title, Source = source }, count)])[0];
+
+    // A backup of the save from memory card 1, saved then; bytes of 1,000 are the two files' of the rows above.
+    private static SaveBackupRecord Backup(string folder, string hash, DateTime saved, long bytes = 900) => new(
+        @"C:\PS2 Saves\" + folder + " " + hash + ".psu",
+        folder,
+        folder,
+        SaveNames.DiscIdOf(folder),
+        hash,
+        saved,
+        new DateTimeOffset(saved),
+        Slot1,
+        bytes,
+        184,
+        190_000,
+        IsFirst: false,
+        Usable: true);
+
+    /// <summary>A card that is only named: the pane never reads or changes it.</summary>
+    private sealed class FakeCard(CardSource source, CardKind kind) : ICard
+    {
+        public CardSource Source { get; } = source;
+
+        public CardKind Kind { get; } = kind;
+
+        public Task<CardRead> ReadAsync(CancellationToken ct) => throw new NotSupportedException();
+
+        public Task ReadSavesAsync(IReadOnlyList<string> folders, Func<SaveRead, Task> eachSave, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<WholeRead> ReadWholeAsPs2Async(IProgress<CardStep>? progress, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task ApplyAsync(IReadOnlyList<CardOp> ops, IProgress<CardStep>? progress, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task FormatAsync(string? backupFile, CancellationToken ct) => throw new NotSupportedException();
+    }
+}

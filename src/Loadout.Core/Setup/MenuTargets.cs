@@ -176,7 +176,8 @@ public static class MenuTargets
     /// and a launcher's settings Loadout Bay read name it as a program (whose folder the snapshot would list as an app
     /// if it were there); null for every other value, which Loadout doesn't read the place of. The rule that Loadout Bay
     /// stays startable (<see cref="BayWays"/>) takes this one alone; STARTS's " · missing" takes
-    /// <see cref="ShownThere"/>, which reads the folders the read listed too.
+    /// <see cref="ShownThere"/>, which reads the folders the read listed too. On a PS2 with a memory card held as erased
+    /// (<see cref="SetupSnapshot.ErasedCard"/>), false for a file on that card (<see cref="OnErasedCard"/>).
     /// </summary>
     public static bool? IsThere(string value, SetupSnapshot snapshot)
     {
@@ -185,6 +186,11 @@ public static class MenuTargets
         if (value.StartsWith(RunKelf, StringComparison.OrdinalIgnoreCase))
         {
             return IsThere(value[RunKelf.Length..], snapshot);
+        }
+
+        if (OnErasedCard(value, snapshot))
+        {
+            return false;
         }
 
         if (!snapshot.HasOplPartition || HardDiskPath(value) is not { } path)
@@ -213,6 +219,38 @@ public static class MenuTargets
         var named = snapshot.Info.LaunchPaths.Concat(snapshot.Info.LaunchBy.Select(pair => pair.TargetPath)).Any(target => Same(target.TrimEnd('/'), path));
         return named && name.EndsWith(".elf", StringComparison.OrdinalIgnoreCase) && BayWire.IsPathName(name) ? false : null;
     }
+
+    /// <summary>
+    /// True when <paramref name="value"/> names a file on the memory card <paramref name="snapshot"/> holds as erased
+    /// (<see cref="SetupSnapshot.ErasedCard"/>), by that card's own device (<c>mc0:</c> or <c>mc1:</c>, in any case, after a
+    /// <c>$RUNKELF:</c>): a launcher finds it missing and tries the item's next path. An <c>mc?:</c> path isn't one: the
+    /// launchers try memory card 1 and then memory card 2, so the other card may still hold its file (and the copy on the
+    /// erased card is gone with Loadout Bay's own path, <see cref="BayWays.Erasing"/>, and with the program a way runs
+    /// through, <see cref="MayBeOnErasedCard"/>).
+    /// </summary>
+    internal static bool OnErasedCard(string value, SetupSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        ArgumentNullException.ThrowIfNull(snapshot);
+        return snapshot.ErasedCard is { } slot && WithoutRunKelf(value).StartsWith(slot == 0 ? "mc0:" : "mc1:", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// True when <paramref name="value"/> may name a file on the memory card <paramref name="snapshot"/> holds as erased: on
+    /// that card's own device (<see cref="OnErasedCard"/>), or an <c>mc?:</c> path, which may find its file on either card.
+    /// A way that runs through such a program (an OPL, a launcher that shows its menu) counts as gone, as the card erased may
+    /// be the one that holds it; <see cref="OnErasedCard"/> alone decides whether a launcher goes on to an item's next path.
+    /// </summary>
+    internal static bool MayBeOnErasedCard(string value, SetupSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        ArgumentNullException.ThrowIfNull(snapshot);
+        return OnErasedCard(value, snapshot)
+            || (snapshot.ErasedCard is not null && WithoutRunKelf(value).StartsWith("mc?:", StringComparison.OrdinalIgnoreCase));
+    }
+
+    // A value without the $RUNKELF: before its path.
+    private static string WithoutRunKelf(string value) => value.StartsWith(RunKelf, StringComparison.OrdinalIgnoreCase) ? value[RunKelf.Length..] : value;
 
     /// <summary>
     /// The files Loadout Bay's guard keeps track of for a value of a launcher's settings (launchers.c's handle_pair and
@@ -314,7 +352,22 @@ public static class MenuTargets
     /// (<c>name_OSDSYS_ITEM_</c>, which no launcher runs) or a driver (<c>LOAD_IRX_E</c>, which the guard keeps apart and
     /// never lets change). Every other value, a plain setting too: <see cref="GuardTargets"/> gives it no file.
     /// </summary>
-    internal static IEnumerable<string> GuardValues(byte[] content)
+    internal static IEnumerable<string> GuardValues(byte[] content) =>
+        GuardPairs(content)
+            .Where(pair => !pair.Key.StartsWith("name_OSDSYS_ITEM_", StringComparison.OrdinalIgnoreCase) && !IsDriver(pair.Key))
+            .Select(pair => pair.Value);
+
+    /// <summary>
+    /// The drivers a launcher's settings file loads, which Loadout Bay's guard never lets change (launchers.c's handle_pair):
+    /// the values of the lines whose key starts with <c>LOAD_IRX_E</c>, in any case, read as <see cref="GuardValues"/> reads
+    /// a line, which leaves them out.
+    /// </summary>
+    internal static IEnumerable<string> GuardDrivers(byte[] content) => GuardPairs(content).Where(pair => IsDriver(pair.Key)).Select(pair => pair.Value);
+
+    // The key = value lines of a launcher's settings file as launchers.c's parse_lines reads them, the text as Latin-1: each
+    // line (ended at an LF or a CR) with an '=', its key and value with the spaces, tabs and CRs around them taken off; none
+    // of a blank line or a comment (its first byte after spaces, tabs and BELs a '#' or a ';').
+    private static IEnumerable<(string Key, string Value)> GuardPairs(byte[] content)
     {
         ArgumentNullException.ThrowIfNull(content);
         var text = System.Text.Encoding.Latin1.GetString(content);
@@ -328,15 +381,11 @@ public static class MenuTargets
                 continue;
             }
 
-            var key = line[..equals].Trim(' ', '\t', '\r');
-            if (key.StartsWith("name_OSDSYS_ITEM_", StringComparison.OrdinalIgnoreCase) || key.StartsWith("LOAD_IRX_E", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            yield return line[(equals + 1)..].Trim(' ', '\t', '\r');
+            yield return (line[..equals].Trim(' ', '\t', '\r'), line[(equals + 1)..].Trim(' ', '\t', '\r'));
         }
     }
+
+    private static bool IsDriver(string key) => key.StartsWith("LOAD_IRX_E", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Whether the file a value names is there, as STARTS's " · missing" shows it, and for nothing else: nothing that

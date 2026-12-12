@@ -6,13 +6,17 @@ namespace Loadout.App;
 
 /// <summary>
 /// Eject for the picked drive (the owner's menu answers of 2026-11-22): a link beside Change… and Prepare for PS2,
-/// and the "Eject X:" links in the Done lines after Loadout wrote to the drive, all off while something writes there.
+/// and the "Eject X:" links in the Done lines after Loadout wrote to the drive, all off while something writes there; and
+/// for any drive plugged in, as PS2 Setup's Memory cards tab ejects a drive's card's own drive (<see cref="EjectAsync(DriveTarget)"/>).
 /// Windows' own Eject does the work (<see cref="WindowsDriveEjector"/>); a refusal names the program Windows says is
 /// using the drive. The line under the picker says how it went: once ejected, until another drive is picked or this one
 /// is plugged in again; a refusal, while the drive stays picked.
 /// </summary>
 public sealed class DriveEjectViewModel : ObservableObject
 {
+    // What Eject does, its tooltip while it may.
+    private const string WhatItDoes = "Makes sure everything is on the drive and ejects it, as Windows' Eject does, so it can be pulled out.";
+
     private readonly TargetPicker _target;
     private readonly IDriveEjector _ejector;
     private readonly Func<DriveTarget, bool> _busy;
@@ -53,15 +57,13 @@ public sealed class DriveEjectViewModel : ObservableObject
     public bool IsOffered => _target.Drive is not null;
 
     /// <summary>True while the picked drive can be ejected now: nothing writes to it and no eject is going on.</summary>
-    public bool CanEject => _running is null && _target.Drive is { } drive && !_busy(drive);
+    public bool CanEject => _target.Drive is { } drive && CanEjectDrive(drive);
 
     /// <summary>True while a drive is being ejected: nothing else may write to it then.</summary>
     public bool IsEjecting => _running is not null;
 
     /// <summary>The link's tooltip, which says why it is off while Loadout writes to the drive.</summary>
-    public string Tip => _target.Drive is { } drive && _busy(drive)
-        ? "Loadout is writing to " + drive.Letter + ". Eject once it has finished."
-        : "Makes sure everything is on the drive and ejects it, as Windows' Eject does, so it can be pulled out.";
+    public string Tip => _target.Drive is { } drive ? TipFor(drive) : WhatItDoes;
 
     /// <summary>The eject going on, or how the last one ended.</summary>
     public string Text => _running ?? (NoteShows ? _note ?? string.Empty : string.Empty);
@@ -73,6 +75,20 @@ public sealed class DriveEjectViewModel : ObservableObject
     private bool NoteShows => _noteKey is not null && (_noteEjected
         ? _target.Drive is null && !_target.Drives.Any(drive => drive.Key == _noteKey)
         : _target.Drive?.Key == _noteKey);
+
+    /// <summary>True while <paramref name="drive"/> can be ejected now: nothing writes to it and no eject is going on.</summary>
+    public bool CanEjectDrive(DriveTarget drive)
+    {
+        ArgumentNullException.ThrowIfNull(drive);
+        return _running is null && !_busy(drive);
+    }
+
+    /// <summary>Eject's tooltip for <paramref name="drive"/>, which says why it is off while Loadout writes to it.</summary>
+    public string TipFor(DriveTarget drive)
+    {
+        ArgumentNullException.ThrowIfNull(drive);
+        return _busy(drive) ? "Loadout is writing to " + drive.Letter + ". Eject once it has finished." : WhatItDoes;
+    }
 
     /// <summary>Tells the bindings to ask again (a page started or stopped writing to the drive).</summary>
     public void Notify()
@@ -88,11 +104,18 @@ public sealed class DriveEjectViewModel : ObservableObject
     }
 
     /// <summary>Ejects the picked drive, from the link under the picker or a Done line.</summary>
-    public async Task EjectAsync()
+    public Task EjectAsync() => _target.Drive is { } drive ? EjectAsync(drive) : Task.CompletedTask;
+
+    /// <summary>
+    /// Ejects <paramref name="drive"/>, the picked one or another plugged in: true with the line under the picker once it is
+    /// ejected, false with why not when Windows kept it; null when it couldn't start (Loadout writes there, or another eject
+    /// is going on).
+    /// </summary>
+    public async Task<(bool Ejected, string Note)?> EjectAsync(DriveTarget drive)
     {
-        if (!CanEject || _target.Drive is not { } drive)
+        if (!CanEjectDrive(drive))
         {
-            return;
+            return null;
         }
 
         var where = drive.Name + " (" + drive.Letter + ")";
@@ -116,22 +139,25 @@ public sealed class DriveEjectViewModel : ObservableObject
 
         _running = null;
         _noteEjected = result.Outcome == DriveEjectOutcome.Ejected;
+        string note;
         switch (result.Outcome)
         {
             case DriveEjectOutcome.Ejected:
-                _note = DriveEjectText.Ejected(where);
+                note = DriveEjectText.Ejected(where);
                 _log.Add(where + " was ejected.");
                 break;
             case DriveEjectOutcome.InUse:
                 var stopper = drive.Kind == DriveKind.Simulated ? null : await Task.Run(() => _whoStopped(started)).ConfigureAwait(true);
-                _note = DriveEjectText.InUse(where, stopper?.Program, stopper?.IsLoadout == true);
-                _log.Add(_note);
+                note = DriveEjectText.InUse(where, stopper?.Program, stopper?.IsLoadout == true);
+                _log.Add(note);
                 break;
             default:
-                _note = DriveEjectText.Failed(where, result.Reason);
-                _log.Add(_note);
+                note = DriveEjectText.Failed(where, result.Reason);
+                _log.Add(note);
                 break;
         }
+
+        _note = note;
 
         if (_noteEjected)
         {
@@ -141,5 +167,6 @@ public sealed class DriveEjectViewModel : ObservableObject
         }
 
         Notify();
+        return (_noteEjected, note);
     }
 }

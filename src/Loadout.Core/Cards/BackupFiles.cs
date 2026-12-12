@@ -1,0 +1,172 @@
+using System.Globalization;
+using System.Text;
+
+namespace Loadout.Cards;
+
+/// <summary>
+/// The files Backups on this PC and the card jobs write on this PC: names made for Windows, files written new and read back,
+/// and the first free name. A file is written under a name ending in <see cref="Partial"/>, which no listing takes for a
+/// backup, and gets its own name only once it reads back as written; one a crash left is deleted at the next listing.
+/// </summary>
+internal static class BackupFiles
+{
+    /// <summary>The end of the name of a file still being written.</summary>
+    internal const string Partial = ".loadout-new";
+
+    private const string NotOnWindows = "\\/:*?\"<>|";
+
+    // The names Windows keeps for devices, in any case, with or without an extension.
+    private static readonly HashSet<string> Reserved = new(
+        ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³"],
+        StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// A name for this PC made from a title or a card's name: without <c>\ / : * ? " &lt; &gt; |</c>, bytes below 0x20, and the
+    /// dots and spaces it ends in, which Windows drops; a name Windows keeps for a device (CON, PRN, AUX, NUL, CONIN$,
+    /// CONOUT$, COM1 to COM9, LPT1 to LPT9, COM¹ to COM³ and LPT¹ to LPT³, in any case, with or without an extension) gets "_"
+    /// after it. One left empty is <paramref name="fallback"/>.
+    /// </summary>
+    internal static string PcName(string name, string fallback)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        var kept = new StringBuilder(name.Length);
+        foreach (var character in name)
+        {
+            if (character >= ' ' && !NotOnWindows.Contains(character, StringComparison.Ordinal))
+            {
+                kept.Append(character);
+            }
+        }
+
+        var text = kept.ToString().TrimEnd('.', ' ');
+        if (text.Length == 0)
+        {
+            return fallback;
+        }
+
+        var dot = text.IndexOf('.', StringComparison.Ordinal);
+        var stem = (dot < 0 ? text : text[..dot]).TrimEnd(' ');
+        return Reserved.Contains(stem) ? text[..stem.Length] + "_" + text[stem.Length..] : text;
+    }
+
+    /// <summary>
+    /// Writes a new file in <paramref name="directory"/> (made if need be) as <see cref="WriteChecked"/> does, under a
+    /// <see cref="Partial"/> name, then gives it the first free name of <paramref name="stem"/> and
+    /// <paramref name="extension"/> (" (2)" and on), and gives that path. Throws <see cref="SaveBackupException"/>, nothing of
+    /// the file left.
+    /// </summary>
+    internal static string WriteNew(string directory, string stem, string extension, byte[] bytes, Action<string>? afterWrite, Func<byte[], bool>? holds)
+    {
+        string? partial = null;
+        try
+        {
+            Directory.CreateDirectory(directory);
+            partial = FreePath(directory, stem + extension, Partial);
+            WriteChecked(partial, bytes, afterWrite, holds);
+            for (var attempt = 1; ; attempt++)
+            {
+                var file = FreePath(directory, stem, extension);
+                try
+                {
+                    File.Move(partial, file, overwrite: false);
+                    return file;
+                }
+                catch (IOException) when (attempt < 10 && Path.Exists(file))
+                {
+                    // Another file took that name meanwhile: the next free one.
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            if (partial is not null)
+            {
+                TryDelete(partial);
+            }
+
+            throw new SaveBackupException(ex.Message, ex);
+        }
+    }
+
+    /// <summary>
+    /// Writes a new file, flushed to the disk, and reads it back: the same bytes, and when <paramref name="holds"/> is given,
+    /// bytes it takes. A file that doesn't read back so, or is written only in part, is deleted; a file already there makes
+    /// this throw and stays. <paramref name="afterWrite"/> is called with the file once it is written, before it is read back.
+    /// Throws <see cref="SaveBackupException"/>.
+    /// </summary>
+    internal static void WriteChecked(string file, byte[] bytes, Action<string>? afterWrite, Func<byte[], bool>? holds = null)
+    {
+        var made = false;
+        try
+        {
+            using (var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                made = true;
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
+
+            afterWrite?.Invoke(file);
+            var back = File.ReadAllBytes(file);
+            if (!back.AsSpan().SequenceEqual(bytes) || (holds is not null && !holds(back)))
+            {
+                throw new SaveBackupException("The copy on this PC didn't read back as Loadout wrote it.");
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SaveBackupException)
+        {
+            if (made)
+            {
+                TryDelete(file);
+            }
+
+            throw ex as SaveBackupException ?? new SaveBackupException(ex.Message, ex);
+        }
+    }
+
+    /// <summary>Deletes a file if it can; false when it can't now. A file that isn't there is no failure.</summary>
+    internal static bool TryDelete(string file)
+    {
+        try
+        {
+            File.Delete(file);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The first name in <paramref name="directory"/> no file or folder has: the stem, then " (2)", " (3)" and on.</summary>
+    internal static string FreePath(string directory, string stem, string extension)
+    {
+        for (var number = 1; ; number++)
+        {
+            var file = Path.Combine(directory, number == 1 ? stem + extension : string.Create(CultureInfo.InvariantCulture, $"{stem} ({number}){extension}"));
+            if (!Path.Exists(file))
+            {
+                return file;
+            }
+        }
+    }
+
+    /// <summary>Deletes the files a crash left half written in a folder and the folders in it.</summary>
+    internal static void Sweep(string folder)
+    {
+        try
+        {
+            var options = new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 1, IgnoreInaccessible = true, MatchCasing = MatchCasing.CaseInsensitive };
+            foreach (var file in Directory.EnumerateFiles(folder, "*" + Partial, options).ToList())
+            {
+                TryDelete(file);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Left for the next listing.
+        }
+    }
+}

@@ -20,6 +20,11 @@
         <Border DockPanel.Dock="Bottom" Height="64" Padding="24,0" Background="{DynamicResource AppBackground}">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <!-- A third button (Question.Alternate), as the for-good delete's "Back up the whole card first": a plain button,
+                         left of Confirm, never the default. -->
+                    <Button x:Name="AlternateButton" Margin="0,0,8,0" Visibility="Collapsed" Click="Alternate_OnClick">
+                        <AccessText x:Name="AlternateLabel" />
+                    </Button>
                     <Button x:Name="ConfirmButton" Click="Confirm_OnClick" />
                     <Button x:Name="CancelButton" Margin="8,0,0,0" IsCancel="True" />
                 </StackPanel>
@@ -58,6 +63,22 @@
                     </Grid.ColumnDefinitions>
                     <TextBlock x:Name="AnswerLabel" VerticalAlignment="Center" />
                     <TextBox x:Name="AnswerBox" Grid.Column="1" Margin="12,0,0,0" TextChanged="AnswerBox_OnTextChanged" />
+                </Grid>
+                <!-- A choice above the Picker whose option changes what the Picker's show (Question.FirstPicker), as Copy to…'s
+                     "Backup" for one save of Backups on this PC: as wide as the dialog, its label lined up with the Picker's. -->
+                <Grid x:Name="FirstRow" Margin="0,16,0,0" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="QuestionLabel" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="FirstLabel" VerticalAlignment="Center" />
+                    <ComboBox x:Name="FirstBox"
+                              Grid.Column="1"
+                              Margin="12,0,0,0"
+                              MinWidth="80"
+                              HorizontalAlignment="Stretch"
+                              VerticalAlignment="Center"
+                              SelectionChanged="FirstBox_OnSelectionChanged" />
                 </Grid>
                 <!-- A question with a Picker: its label and options, which change the items and the note below. Sized to its
                      options; with a line of text too (Add item…), as wide as the box. -->
@@ -136,6 +157,18 @@
                         </ItemsControl>
                     </ScrollViewer>
                 </Border>
+                <!-- A question's box (Question.Check), such as Copy to…'s "Delete them here once copied": off each time the
+                     dialog opens, its access key in its label; ticking it asks for the option's view again. When it can't be
+                     ticked, why is a muted line under it, in line with its label. -->
+                <CheckBox x:Name="TickBox"
+                          Margin="0,16,0,0"
+                          HorizontalAlignment="Left"
+                          Visibility="Collapsed"
+                          Checked="TickBox_OnChanged"
+                          Unchecked="TickBox_OnChanged">
+                    <AccessText x:Name="TickLabel" TextWrapping="Wrap" />
+                </CheckBox>
+                <TextBlock x:Name="TickReason" Margin="26,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource AppMuted}" Visibility="Collapsed" />
                 <TextBlock x:Name="NoteText" Margin="0,12,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
                 <!-- A question with ChooseItem: one of the items, the first selected. -->
                 <ListBox x:Name="ChoiceList"

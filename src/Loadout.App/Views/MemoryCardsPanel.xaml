@@ -1,0 +1,433 @@
+<UserControl x:Class="Loadout.App.MemoryCardsPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Loadout.App"
+             xmlns:c="clr-namespace:Loadout.App.Controls"
+             xmlns:cards="clr-namespace:Loadout.Cards;assembly=Loadout.Core">
+    <!-- PS2 Setup's tab "Memory cards" (CardsTabViewModel): the card list on the left, 248 px wide at first and scrolling on
+         its own, which the splitter at its right drags wider or narrower, its width kept with the window's layout; and the
+         card selected on the right: its heading with its links, then its toolbar, its save list and SAVE DETAILS
+         (SaveListPanel), or its empty state. -->
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="MemoryCardsStyles.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            <!-- A group's chevron, at its heading's right: down while open, pointing right while folded. The heading's own row is
+                 the keyboard's way to it (Left and Right), so the chevron takes no focus. -->
+            <Style x:Key="FoldChevron" TargetType="ToggleButton">
+                <Setter Property="Focusable" Value="False" />
+                <Setter Property="IsTabStop" Value="False" />
+                <Setter Property="Width" Value="20" />
+                <Setter Property="Height" Value="20" />
+                <Setter Property="Foreground" Value="{DynamicResource AppLabel}" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ToggleButton">
+                            <Border Background="Transparent">
+                                <Path x:Name="Chevron"
+                                      Width="8"
+                                      Height="5"
+                                      HorizontalAlignment="Center"
+                                      VerticalAlignment="Center"
+                                      Fill="{TemplateBinding Foreground}"
+                                      Data="M 0,0 L 8,0 L 4,5 Z" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="Chevron" Property="Width" Value="5" />
+                                    <Setter TargetName="Chevron" Property="Height" Value="8" />
+                                    <Setter TargetName="Chevron" Property="Data" Value="M 0,0 L 5,4 L 0,8 Z" />
+                                </Trigger>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter Property="Foreground" Value="{DynamicResource AppText}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <!-- A group's heading row: never selected (the panel keeps the card selected), but Up and Down reach it, and Left and
+                 Right fold and unfold a group of OPL's game cards there. -->
+            <Style x:Key="HeadingRow" TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                <Setter Property="Padding" Value="6,12,6,2" />
+                <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
+                <Setter Property="AutomationProperties.HeadingLevel" Value="Level2" />
+                <Setter Property="ToolTip" Value="{Binding Tip}" />
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding Tip}" Value="{x:Null}">
+                        <Setter Property="ToolTip" Value="{x:Null}" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding IsFolded}" Value="True">
+                        <Setter Property="AutomationProperties.ItemStatus" Value="Folded" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+            <!-- A card's row, with the existing selection style; its tooltip names the games sharing OPL's card. -->
+            <Style x:Key="CardRow" TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                <Setter Property="Padding" Value="12,4,6,4" />
+                <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                <Setter Property="AutomationProperties.HelpText" Value="{Binding Detail}" />
+                <Setter Property="ToolTip" Value="{Binding Tip}" />
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding Tip}" Value="{x:Null}">
+                        <Setter Property="ToolTip" Value="{x:Null}" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+            <local:CardRowStyleSelector x:Key="CardRows" Heading="{StaticResource HeadingRow}" Card="{StaticResource CardRow}" />
+            <!-- A link of the card's heading: LinkButton's look (muted, AppText and underlined on hover, as the target bar's Change…
+                 and Eject), with the access key its label carries, which LinkButton's own text can't show: its content is the
+                 label's AccessText, presented as a button's is. The keyboard on it shows LinkButton's focus ring (FocusRail), which
+                 a click never leaves behind; pressed, it dims; off, it is AppDisabled, with why in its tooltip (the fix 6 review's M5). -->
+            <Style x:Key="HeadingLink" TargetType="Button" BasedOn="{StaticResource LinkButton}">
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Area" Background="Transparent">
+                                <ContentPresenter RecognizesAccessKey="True" TextElement.FontSize="13" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter Property="Foreground" Value="{DynamicResource AppText}" />
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="Area" Property="Opacity" Value="0.7" />
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter Property="Foreground" Value="{DynamicResource AppDisabled}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <!-- The heading link's label, underlined only while the mouse is over its button and it is on. -->
+            <Style x:Key="HeadingLinkText" TargetType="AccessText">
+                <Style.Triggers>
+                    <MultiDataTrigger>
+                        <MultiDataTrigger.Conditions>
+                            <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=Button}}" Value="True" />
+                            <Condition Binding="{Binding IsEnabled, RelativeSource={RelativeSource AncestorType=Button}}" Value="True" />
+                        </MultiDataTrigger.Conditions>
+                        <Setter Property="TextDecorations" Value="Underline" />
+                    </MultiDataTrigger>
+                </Style.Triggers>
+            </Style>
+            <!-- A heading: Text.Label in AppLabel, and the chevron of a group that folds. -->
+            <DataTemplate DataType="{x:Type local:CardGroup}">
+                <DockPanel>
+                    <ToggleButton DockPanel.Dock="Right"
+                                  Style="{StaticResource FoldChevron}"
+                                  IsChecked="{Binding IsFolded}"
+                                  Visibility="{Binding Folds, Converter={StaticResource VisibleWhenTrue}}" />
+                    <TextBlock VerticalAlignment="Center"
+                               Style="{StaticResource Text.Label}"
+                               Foreground="{DynamicResource AppLabel}"
+                               TextTrimming="CharacterEllipsis"
+                               Text="{Binding Heading}" />
+                </DockPanel>
+            </DataTemplate>
+            <!-- A card: its name, then its detail, muted, AppWarn when it warns (a card nearly full); the small Spinner at its right
+                 while it is read. -->
+            <DataTemplate DataType="{x:Type local:CardItem}">
+                <DockPanel>
+                    <Control DockPanel.Dock="Right"
+                             Width="16"
+                             Height="16"
+                             Margin="8,0,0,0"
+                             Style="{StaticResource Spinner}"
+                             Visibility="{Binding IsReading, Converter={StaticResource VisibleWhenTrue}}" />
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Text.Cell}" TextTrimming="CharacterEllipsis" Text="{Binding Name}" />
+                        <TextBlock TextTrimming="CharacterEllipsis" Text="{Binding Detail}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Detail}">
+                                    <Setter Property="Foreground" Value="{DynamicResource AppMuted}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsWarn}" Value="True">
+                                            <Setter Property="Foreground" Value="{DynamicResource AppWarn}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                            <Setter Property="Foreground" Value="{DynamicResource AppSelectionText}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </StackPanel>
+                </DockPanel>
+            </DataTemplate>
+            <!-- A toolbar button: plain, disabled and never hidden; while it is off, why in its tooltip. -->
+            <DataTemplate x:Key="ToolbarButton">
+                <Button Margin="0,0,8,0"
+                        AutomationProperties.Name="{Binding Name}"
+                        ToolTip="{Binding Tooltip}"
+                        ToolTipService.ShowOnDisabled="True"
+                        IsEnabled="{Binding IsEnabled}"
+                        Command="{Binding Run}">
+                    <AccessText Text="{Binding Label}" />
+                </Button>
+            </DataTemplate>
+        </ResourceDictionary>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition x:Name="ListColumn" Width="248" MinWidth="200" MaxWidth="520" />
+            <ColumnDefinition Width="24" />
+            <!-- The card's side keeps room for its toolbar and save list however wide the list is dragged (the fix 6 review's M3). -->
+            <ColumnDefinition Width="*" MinWidth="{x:Static cards:CardListWidth.CardSideMin}" />
+        </Grid.ColumnDefinitions>
+        <!-- The card list: Up and Down move, Left and Right on a heading fold its group, Tab goes on to the card's side, and
+             Shift+F10 or the Menu key opens the card's right-click menu. -->
+        <ListBox x:Name="CardList"
+                 ItemsSource="{Binding Rows}"
+                 SelectedItem="{Binding SelectedRow}"
+                 SelectionMode="Single"
+                 ItemContainerStyleSelector="{StaticResource CardRows}"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                 AutomationProperties.Name="Memory cards"
+                 PreviewKeyDown="CardList_OnPreviewKeyDown"
+                 SelectionChanged="CardList_OnSelectionChanged"
+                 ContextMenuOpening="CardList_OnContextMenuOpening">
+            <ListBox.ContextMenu>
+                <ContextMenu ItemsSource="{Binding CardMenu}" ItemContainerStyle="{StaticResource CardMenuItem}" />
+            </ListBox.ContextMenu>
+        </ListBox>
+        <!-- The splitter: the 24 px gap between the list and the card, a thin divider in its middle; dragged, or with the keyboard
+             on it (Tab from the list) by Left and Right, 16 px a press, it makes the list wider or narrower (200 to 520 px), the
+             width kept with the window's layout (Core's CardListWidth; the fix 6 review's M3). The keyboard on it shows the
+             focus ring around the divider. -->
+        <GridSplitter Grid.Column="1"
+                      Width="24"
+                      HorizontalAlignment="Stretch"
+                      VerticalAlignment="Stretch"
+                      ResizeDirection="Columns"
+                      ResizeBehavior="PreviousAndNext"
+                      Focusable="True"
+                      IsTabStop="True"
+                      KeyboardIncrement="{x:Static cards:CardListWidth.KeyStep}"
+                      Cursor="SizeWE"
+                      AutomationProperties.Name="{x:Static cards:CardTexts.CardListSplitterName}"
+                      ToolTip="{x:Static cards:CardTexts.CardListSplitterTip}"
+                      DragCompleted="ListSplitter_OnDragCompleted"
+                      KeyUp="ListSplitter_OnKeyUp">
+            <!-- The keyboard's ring, 8 px wide around the divider; a drag with the mouse never shows it. -->
+            <GridSplitter.FocusVisualStyle>
+                <Style>
+                    <Setter Property="Control.Template">
+                        <Setter.Value>
+                            <ControlTemplate>
+                                <Rectangle Width="8"
+                                           HorizontalAlignment="Center"
+                                           Stroke="{DynamicResource AppAccent}"
+                                           StrokeThickness="2"
+                                           SnapsToDevicePixels="True"
+                                           IsHitTestVisible="False" />
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </GridSplitter.FocusVisualStyle>
+            <GridSplitter.Template>
+                <ControlTemplate TargetType="GridSplitter">
+                    <Border Background="Transparent">
+                        <Rectangle Width="1" HorizontalAlignment="Center" Fill="{DynamicResource AppDivider}" />
+                    </Border>
+                </ControlTemplate>
+            </GridSplitter.Template>
+        </GridSplitter>
+        <!-- The card selected: its heading, with its muted line and M24's note, and its links at the right; under it its toolbar,
+             its save list and SAVE DETAILS; or, under it or alone when it names the card itself, its empty state. -->
+        <DockPanel Grid.Column="2">
+            <DockPanel DockPanel.Dock="Top" Visibility="{Binding ShowsHeading, Converter={StaticResource VisibleWhenTrue}}">
+                <!-- The links, as the target bar's Change… and Eject, each with its access key: off with their reason as the tooltip. -->
+                <ItemsControl DockPanel.Dock="Right"
+                              VerticalAlignment="Top"
+                              Focusable="False"
+                              ItemsSource="{Binding Links}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Button Margin="12,0,0,0"
+                                    Style="{StaticResource HeadingLink}"
+                                    AutomationProperties.Name="{Binding Name}"
+                                    ToolTip="{Binding Tooltip}"
+                                    ToolTipService.ShowOnDisabled="True"
+                                    IsEnabled="{Binding IsEnabled}"
+                                    Command="{Binding Run}">
+                                <AccessText Style="{StaticResource HeadingLinkText}" Text="{Binding Label}" />
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <StackPanel ToolTip="{Binding HeadingTip}">
+                    <TextBlock Style="{StaticResource Text.Label}"
+                               Foreground="{DynamicResource AppLabel}"
+                               TextTrimming="CharacterEllipsis"
+                               Text="{Binding Heading}" />
+                    <TextBlock Margin="0,2,0,0" TextWrapping="Wrap" Text="{Binding HeadingLine}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Detail}">
+                                <Setter Property="Foreground" Value="{DynamicResource AppMuted}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding HeadingLineIsWarn}" Value="True">
+                                        <Setter Property="Foreground" Value="{DynamicResource AppWarn}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock Margin="0,2,0,0"
+                               Style="{StaticResource Text.Detail}"
+                               Foreground="{DynamicResource AppMuted}"
+                               TextWrapping="Wrap"
+                               Text="{Binding HeadingNote}"
+                               Visibility="{Binding HasHeadingNote, Converter={StaticResource VisibleWhenTrue}}" />
+                </StackPanel>
+            </DockPanel>
+            <!-- The toolbar: plain buttons, disabled and never hidden; Add from a file… at the right on a card; after the buttons,
+                 muted, the selection's count, which goes to a line of its own under them rather than being cut; and under the
+                 toolbar, at its full width, why a button is off, in AppWarn when the whole card can't be changed (the UX
+                 review's Top 5: never cut, and never a reason M12's line under the heading says already). -->
+            <StackPanel DockPanel.Dock="Top" Margin="0,12,0,0" Visibility="{Binding ShowsSaves, Converter={StaticResource VisibleWhenTrue}}">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right"
+                            Margin="12,0,0,0"
+                            VerticalAlignment="Top"
+                            DataContext="{Binding AddItem}"
+                            AutomationProperties.Name="{Binding Name}"
+                            ToolTip="{Binding Tooltip}"
+                            ToolTipService.ShowOnDisabled="True"
+                            IsEnabled="{Binding IsEnabled}"
+                            Command="{Binding Run}"
+                            Visibility="{Binding IsShown, Converter={StaticResource VisibleWhenTrue}}">
+                        <AccessText Text="{Binding Label}" />
+                    </Button>
+                    <WrapPanel>
+                        <ItemsControl Focusable="False" ItemsSource="{Binding ToolbarLeft}" ItemTemplate="{StaticResource ToolbarButton}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Orientation="Horizontal" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                        <TextBlock MinHeight="32"
+                                   Margin="4,0,0,0"
+                                   VerticalAlignment="Center"
+                                   Style="{StaticResource Text.Detail}"
+                                   Foreground="{DynamicResource AppMuted}"
+                                   Text="{Binding ToolbarCount}"
+                                   Visibility="{Binding HasToolbarCount, Converter={StaticResource VisibleWhenTrue}}" />
+                    </WrapPanel>
+                </DockPanel>
+                <TextBlock Margin="0,6,0,0"
+                           TextWrapping="Wrap"
+                           Text="{Binding ToolbarReason}"
+                           Visibility="{Binding HasToolbarReason, Converter={StaticResource VisibleWhenTrue}}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Detail}">
+                            <Setter Property="Foreground" Value="{DynamicResource AppMuted}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding ToolbarMiddleIsWarn}" Value="True">
+                                    <Setter Property="Foreground" Value="{DynamicResource AppWarn}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </StackPanel>
+            <Grid>
+                <!-- The empty state: M1's Connect and Find Bay and M3's Update Loadout Bay are the page's, hidden while Update
+                     Loadout Bay and the read after it run, as on the frame's own card; M7's Format… and M9's Back up the whole card
+                     are the card's menu items, M9's shown here alone (the UX review's UX-012); M20's Settings opens Settings.
+                     Their labels and tooltips are CardTexts'. -->
+                <c:ChamferBorder Visibility="{Binding EmptyState.IsShown, Converter={StaticResource VisibleWhenTrue}}">
+                    <c:ChamferBorder.Style>
+                        <Style TargetType="c:ChamferBorder" BasedOn="{StaticResource EmptyState}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding ShowsHeading}" Value="True">
+                                    <Setter Property="Margin" Value="0,16,0,0" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </c:ChamferBorder.Style>
+                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="440">
+                        <TextBlock Style="{StaticResource EmptyHeadline}"
+                                   Text="{Binding EmptyState.Title}"
+                                   Visibility="{Binding EmptyState.HasTitle, Converter={StaticResource VisibleWhenTrue}}" />
+                        <TextBlock Style="{StaticResource EmptyDetail}" Text="{Binding EmptyState.Detail}" />
+                        <StackPanel HorizontalAlignment="Center"
+                                    Visibility="{Binding Page.ShowsUpdating, Converter={StaticResource CollapsedWhenTrue}}">
+                            <!-- M1: the frame's own card's buttons; the command bar's Connect has the access key. -->
+                            <StackPanel HorizontalAlignment="Center"
+                                        Orientation="Horizontal"
+                                        Visibility="{Binding EmptyState.ShowsConnect, Converter={StaticResource VisibleWhenTrue}}">
+                                <Button Style="{StaticResource PrimaryButton}"
+                                        Content="{x:Static cards:CardTexts.ConnectButton}"
+                                        ToolTip="{x:Static cards:CardTexts.ConnectTip}"
+                                        IsEnabled="{Binding Page.IsIdle}"
+                                        Command="{Binding Page.ConnectCommand}" />
+                                <Button Margin="8,0,0,0"
+                                        AutomationProperties.Name="{x:Static cards:CardTexts.FindBayButton}"
+                                        ToolTip="{x:Static cards:CardTexts.FindBayTip}"
+                                        IsEnabled="{Binding Page.IsIdle}"
+                                        Command="{Binding Page.FindBayCommand}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Control Width="16"
+                                                 Height="16"
+                                                 Margin="0,0,8,0"
+                                                 Style="{StaticResource Spinner}"
+                                                 Visibility="{Binding Page.IsFinding, Converter={StaticResource VisibleWhenTrue}}" />
+                                        <AccessText VerticalAlignment="Center" Text="{Binding Page.FindLabel}" />
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
+                            <!-- M3: the frame's Update Loadout Bay; amber is Connect's alone on this tab, before the first read. -->
+                            <Button HorizontalAlignment="Center"
+                                    AutomationProperties.Name="{x:Static cards:CardTexts.UpdateBayName}"
+                                    ToolTip="{x:Static cards:CardTexts.UpdateBayTip}"
+                                    IsEnabled="{Binding Page.IsIdle}"
+                                    Command="{Binding Page.UpdateBayCommand}"
+                                    Visibility="{Binding EmptyState.ShowsUpdate, Converter={StaticResource VisibleWhenTrue}}">
+                                <AccessText Text="{x:Static cards:CardTexts.UpdateBayButton}" />
+                            </Button>
+                        </StackPanel>
+                        <!-- M7 and M9: the card's own menu item, on or off as it is, with its access key. -->
+                        <Button HorizontalAlignment="Center"
+                                AutomationProperties.Name="{Binding EmptyState.Action.Name}"
+                                ToolTip="{Binding EmptyState.Action.Tooltip}"
+                                ToolTipService.ShowOnDisabled="True"
+                                IsEnabled="{Binding EmptyState.Action.IsEnabled, FallbackValue=False}"
+                                Command="{Binding EmptyState.Action.Run}"
+                                Visibility="{Binding EmptyState.HasAction, Converter={StaticResource VisibleWhenTrue}}">
+                            <AccessText Text="{Binding EmptyState.ActionLabel}" />
+                        </Button>
+                        <!-- PCSX2's card read as PCSX2 was saving to it: Read it again, the page's F5 (the UX review's UX-006). -->
+                        <Button HorizontalAlignment="Center"
+                                AutomationProperties.Name="{x:Static cards:CardTexts.ReadAgainName}"
+                                ToolTip="{x:Static cards:CardTexts.ReadAgainTip}"
+                                IsEnabled="{Binding Page.IsIdle}"
+                                Command="{Binding Page.ConnectCommand}"
+                                Visibility="{Binding EmptyState.ShowsReadAgain, Converter={StaticResource VisibleWhenTrue}}">
+                            <AccessText Text="{x:Static cards:CardTexts.ReadAgainButton}" />
+                        </Button>
+                        <!-- M20: Settings, where the saves backups folder is chosen. -->
+                        <Button HorizontalAlignment="Center"
+                                AutomationProperties.Name="{x:Static cards:CardTexts.SettingsName}"
+                                Command="{Binding ShowSettingsCommand}"
+                                Visibility="{Binding EmptyState.ShowsSettings, Converter={StaticResource VisibleWhenTrue}}">
+                            <AccessText Text="{x:Static cards:CardTexts.SettingsButton}" />
+                        </Button>
+                    </StackPanel>
+                </c:ChamferBorder>
+                <!-- The save list and SAVE DETAILS. -->
+                <local:SaveListPanel Margin="0,12,0,0" Visibility="{Binding ShowsSaves, Converter={StaticResource VisibleWhenTrue}}" />
+            </Grid>
+        </DockPanel>
+    </Grid>
+</UserControl>

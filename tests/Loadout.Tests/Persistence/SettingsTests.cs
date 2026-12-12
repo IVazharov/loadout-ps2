@@ -52,6 +52,28 @@ public sealed class SettingsTests : IDisposable
     }
 
     [Fact]
+    public void TheSavesFolderIsDocumentsPs2SavesUntilChosenAndKeptOnceChosen()
+    {
+        var store = new AppSettingsStore(Database);
+        var defaults = store.Load();
+        Assert.Null(defaults.SavesFolder);
+        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments, Environment.SpecialFolderOption.DoNotVerify);
+        Assert.Equal(Path.Combine(documents, "PS2 Saves"), defaults.SavesFolderOrDefault());
+
+        store.Save(AppSettings.Defaults with { SavesFolder = @"D:\Backups\PS2 Saves " });
+
+        var chosen = new AppSettingsStore(Database).Load();
+        Assert.Equal(@"D:\Backups\PS2 Saves", chosen.SavesFolder);
+        Assert.Equal(@"D:\Backups\PS2 Saves", chosen.SavesFolderOrDefault());
+
+        // Back to the default: none kept.
+        store.Save(chosen with { SavesFolder = null });
+        Assert.Null(new AppSettingsStore(Database).Load().SavesFolder);
+        store.Save(chosen with { SavesFolder = "  " });
+        Assert.Null(new AppSettingsStore(Database).Load().SavesFolder);
+    }
+
+    [Fact]
     public void TheInstallCheckIsOnByDefaultAndKeptOnceChosen()
     {
         var store = new AppSettingsStore(Database);
@@ -141,6 +163,7 @@ public sealed class SettingsTests : IDisposable
         Assert.True(loaded.BackupPage.SendArtwork);
         Assert.False(loaded.InstallPage.MemoryCards);
         Assert.True(loaded.ResumeConversions);
+        Assert.Null(loaded.SavesFolder);
     }
 
     [Fact]

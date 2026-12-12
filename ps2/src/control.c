@@ -1033,6 +1033,14 @@ void control_serve_ready(fd_set *readable, status_report report)
         return;
     }
 
+    // Each reply goes out whole at once. With Nagle's algorithm, lwIP held back a reply's last, short frame until the PC
+    // had acknowledged everything before it, and Windows delays acknowledging an odd last frame: about 47 ms (up to
+    // 200 ms) on every such reply, such as each 16 KiB one. The PC sends one request at a time, so there is nothing to
+    // gather. It needs the SMAP driver's refill (third_party/ps2sdk-smap): with ps2sdk's own, a third full frame sent at
+    // once waited for lwIP's retransmission in PCSX2.
+    int no_delay = 1;
+    lwip_setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay));
+
     // s_addr is in network byte order, so its bytes are already in display order.
     const unsigned char *address = (const unsigned char *)&peer.sin_addr.s_addr;
     char from[32];

@@ -24,6 +24,9 @@ public static class OplTexts
 
     private const string NothingChanged = "Nothing changed.";
 
+    // A save that Cancel stopped while it waited for Loadout Bay: nothing was sent, and the tab keeps its changes.
+    internal const string KeptOnCancel = "Nothing changed, and your changes are kept.";
+
     private const string PutBack = "Nothing changed. Put it back and choose Save again.";
 
     /// <summary>The link that ends O2's note while two places or more are offered for a new settings file (P5).</summary>
@@ -386,7 +389,9 @@ public static class OplTexts
     /// The status when a save of <paramref name="form"/>'s files stopped (<paramref name="result"/>): O13 by the place of
     /// the file it is about, O14, O15 with the room the files not saved need there (<see cref="Room"/>), O16
     /// for the guard's reason, the save's own refusal on the PS2 as it is now (<see cref="SetupSaver.NoWayLeft"/>) as
-    /// itself, O17, the copy on this PC not kept, or another failure with its message. When a file was saved before it
+    /// itself, O17, the copy on this PC not kept, another failure with its message, or a Cancel while it waited for
+    /// Loadout Bay's turn ("Cancelled while waiting for Loadout Bay. Nothing changed, and your changes are kept."; a
+    /// restore's, "… Nothing changed."). When a file was saved before it
     /// stopped (<see cref="SaveResult.Written"/>), "Nothing changed." gives way to "Only conf_opl.cfg on memory card 1 is
     /// saved."; when only a folder or OPL's icon was made (<see cref="SaveResult.Prepared"/>), it says that ("Only OPL's
     /// icon is added on memory card 1."). O15's room counts the files not saved there and what OPL's icon and its folder
@@ -404,7 +409,7 @@ public static class OplTexts
         ArgumentNullException.ThrowIfNull(form);
         var files = form.Files();
         var dropped = after is null ? null : Dropped(form, after);
-        var (headline, detail) = Stopped(result, restore: false, dropped is not null, place => Room(result, files, form.Snapshot, place));
+        var (headline, detail) = Stopped(result, restore: false, dropped is not null, place => Room(result, files, form.Snapshot, place), form.Snapshot);
         if (result.Outcome == SaveOutcome.ChangedOnPs2 && dropped is null)
         {
             var there = after is null ? null : ChangedThere(form, after);
@@ -496,16 +501,20 @@ public static class OplTexts
     {
         ArgumentNullException.ThrowIfNull(result);
         ArgumentNullException.ThrowIfNull(files);
-        var (headline, detail) = Stopped(result, restore: true, dropped: false, place => Room(result, files, snapshot, place));
+        var (headline, detail) = Stopped(result, restore: true, dropped: false, place => Room(result, files, snapshot, place), snapshot);
         return (headline, Then(detail, dropped));
     }
 
     /// <summary>
     /// A stop's detail once something was made or written before its files (<see cref="SaveResult.Prepared"/>) and none
-    /// of them was: "Nothing changed." gives way to "Only OPL's icon is added on memory card 1.", "Only an OPL folder is
-    /// made on memory card 1." or "Only an OPL folder with OPL's icon is made on memory card 1."; as it was otherwise.
+    /// of them was: "Nothing changed." gives way to "Only OPL's icon is added on memory card 1.", "Only part of OPL's icon
+    /// is added on memory card 1." (one of its two files, as when the card filled after the check before the save), "Only
+    /// the rest of OPL's icon is added on memory card 1." (one file, the other one there already as
+    /// <paramref name="snapshot"/> lists the folder, so the icon is whole now), "Only an OPL folder is made on memory card
+    /// 1." or "Only an OPL folder with OPL's icon is made on memory card 1."; as it was otherwise. Without
+    /// <paramref name="snapshot"/>, one file is part of the icon.
     /// </summary>
-    internal static string WithPrepared(SaveResult result, string detail)
+    internal static string WithPrepared(SaveResult result, string detail, SetupSnapshot? snapshot = null)
     {
         ArgumentNullException.ThrowIfNull(result);
         ArgumentNullException.ThrowIfNull(detail);
@@ -516,20 +525,37 @@ public static class OplTexts
 
         var place = LauncherConfigs.Place(result.Prepared[0]);
         var folder = result.Prepared.FirstOrDefault(path => !IsIcon(path));
-        var made = folder is null ? "Only OPL's icon is added " + place + "."
+        var icons = result.Prepared.Where(IsIcon).ToList();
+        var made = folder is null
+            ? (icons.Count == 2 ? "Only OPL's icon is added " : OtherIconThere(snapshot, icons[0]) ? "Only the rest of OPL's icon is added " : "Only part of OPL's icon is added ") + place + "."
             : (SetupSaver.NameOf(folder).Equals("OPL", StringComparison.OrdinalIgnoreCase) ? "Only an OPL folder" : "Only a folder")
-                + (result.Prepared.Count(IsIcon) == 2 ? " with OPL's icon" : string.Empty) + " is made " + place + ".";
+                + (icons.Count == 2 ? " with OPL's icon" : string.Empty) + " is made " + place + ".";
         return detail.Replace(NothingChanged, made, StringComparison.Ordinal);
+    }
+
+    // True when the folder of icon, one of OPL's two icon files written, held the other one as snapshot listed it.
+    private static bool OtherIconThere(SetupSnapshot? snapshot, string icon)
+    {
+        var other = SetupSaver.NameOf(icon).Equals("icon.sys", StringComparison.OrdinalIgnoreCase) ? "opl.icn" : "icon.sys";
+        return snapshot is not null
+            && snapshot.Listings.TryGetValue(SetupSaver.FolderOf(icon), out var listed)
+            && listed?.Any(entry => !entry.IsFolder && string.Equals(entry.Name, other, StringComparison.Ordinal)) == true;
     }
 
     // A detail and, after it, the words of changes a read dropped; as it was without.
     private static string Then(string detail, string? dropped) =>
         dropped is null ? detail : detail.Length == 0 ? dropped : detail + " " + dropped;
 
-    // The room a stop still needs on place: the files not written there, and for each memory card's OPL folder none of
-    // them went into yet, what OPL's icon and the folder still take (OplFiles.IconRoom), as snapshot read them.
+    // The room a stop still needs on place: what the check before the save counted, when it refused the save there
+    // (SaveResult.RoomNeeded); else the files not written there, and for each memory card's OPL folder none of them went
+    // into yet, what OPL's icon and the folder still take (OplFiles.IconRoom), as snapshot read them.
     private static long Room(SaveResult result, IReadOnlyDictionary<string, byte[]?> files, SetupSnapshot? snapshot, OplPlace place)
     {
+        if (result.RoomNeeded is { } counted && result.Path is { } at && OplFiles.PlaceOf(at) == place)
+        {
+            return counted;
+        }
+
         bool Written(string path) => result.Written.Contains(path, StringComparer.OrdinalIgnoreCase);
         var pending = files.Where(file => file.Value is not null && OplFiles.PlaceOf(file.Key) == place && !Written(file.Key)).ToList();
         var room = pending.Sum(file => OplFiles.Clusters(file.Value!.Length));
@@ -558,7 +584,8 @@ public static class OplTexts
 
     /// <summary>
     /// O15, Error: no room for the save on <paramref name="place"/>, which needs <paramref name="bytes"/> there
-    /// (<see cref="Room"/>, through <see cref="NotSaved"/> and <see cref="NotRestored"/>), in whole KB: "OPL's settings need 23 KB more on memory card 1. Free some room —
+    /// (<see cref="Room"/>, through <see cref="NotSaved"/> and <see cref="NotRestored"/>), in whole KB, all they need, never as
+    /// if it were the shortfall (the UX review's UX-029): "OPL's settings need 23 KB on memory card 1. Free some room —
     /// delete a save you don't need in the PS2's memory card browser — then choose Save again. Nothing changed."; on the
     /// USB stick or the hard disk "Free some room there, then …"; for a restore, <paramref name="again"/> names its button.
     /// </summary>
@@ -570,7 +597,7 @@ public static class OplTexts
         var free = place is OplPlace.Card1 or OplPlace.Card2
             ? "Free some room — delete a save you don't need in the PS2's memory card browser — then choose " + again + " again."
             : "Free some room there, then choose " + again + " again.";
-        return ("There isn't room " + where, "OPL's settings need " + kilobytes.ToString(CultureInfo.InvariantCulture) + " KB more " + where + ". " + free + " " + NothingChanged);
+        return ("There isn't room " + where, "OPL's settings need " + kilobytes.ToString(CultureInfo.InvariantCulture) + " KB " + where + ". " + free + " " + NothingChanged);
     }
 
     /// <summary>O16, Error: Loadout Bay's guard refused the write, for <paramref name="reason"/>, which keeps its own last period.</summary>
@@ -601,7 +628,7 @@ public static class OplTexts
 
     // Why a save or a restore stopped, by its outcome; roomOn gives the room the files not written need on a place. With
     // dropped, the changes are gone, so neither O13 nor O14 asks to save them again.
-    private static (string Headline, string Detail) Stopped(SaveResult result, bool restore, bool dropped, Func<OplPlace, long> roomOn)
+    private static (string Headline, string Detail) Stopped(SaveResult result, bool restore, bool dropped, Func<OplPlace, long> roomOn, SetupSnapshot? snapshot)
     {
         var not = restore ? "OPL's settings weren't restored" : "OPL's settings weren't saved";
         var place = result.Path is { } path ? OplFiles.PlaceOf(path) : OplPlace.HardDisk;
@@ -621,12 +648,14 @@ public static class OplTexts
             SaveOutcome.ChangedOnPs2 => ChangedOnPs2,
             SaveOutcome.CopyFailed => SetupTexts.CopyFailed(result.Detail),
             SaveOutcome.Failed => (not, result.Detail.Trim()),
+            SaveOutcome.Cancelled when restore => (not, Loadout.Bay.BayTurn.Cancelled + " " + NothingChanged),
+            SaveOutcome.Cancelled => (not, Loadout.Bay.BayTurn.Cancelled + " " + KeptOnCancel),
             _ => throw new ArgumentException("The settings were " + (restore ? "restored." : "saved."), nameof(result)),
         };
         if (result.Written.Count == 0)
         {
             // A folder or OPL's icon made before the stop: not "Nothing changed." but what is.
-            return status with { Detail = WithPrepared(result, status.Detail) };
+            return status with { Detail = WithPrepared(result, status.Detail, snapshot) };
         }
 
         // A file written before the stop: not "Nothing changed." but which one is.

@@ -38,7 +38,10 @@ public static class SetupTexts
         "The page shows what Loadout read at " + readAt.ToLocalTime().ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture) + "; Connect again reads it fresh.";
 
     /// <summary>P8, Warn: Loadout Bay installs a game.</summary>
-    public static (string Headline, string Detail) Installing { get; } = ("Loadout Bay is installing a game", "The PS2's setup can change when it's done.");
+    public static (string Headline, string Detail) Installing { get; } = ("Loadout Bay is installing a game", "The PS2's setup and its memory cards can change once it's done.");
+
+    /// <summary>A Cancel while a Restore… waited to read the versions, before any was chosen (the UX review's UX-073).</summary>
+    public static (string Headline, string Detail) NothingRestored { get; } = ("Nothing was restored", Loadout.Bay.BayTurn.Cancelled);
 
     /// <summary>P9, Warn: Installed Games reads from Loadout Bay.</summary>
     public static (string Headline, string Detail) Busy { get; } = ("Loadout Bay is busy", "Installed Games is reading from it. Try again when it's done.");
@@ -233,9 +236,12 @@ public static class SetupTexts
     /// <see cref="SaveOutcome.ChangedOnPs2"/>, a Warn): the card or the stick out, no room, the guard's refusal, the files
     /// the guard keeps track of passed (<see cref="SetupSaver.TooManyFiles"/>, with what to do,
     /// <see cref="MenuTexts.GuardFullAtRestore"/>) or not told (<see cref="SetupSaver.CantCount"/>), the connection lost,
-    /// the file changed on the PS2, the copy on this PC not kept, or another failure with its message.
-    /// The room counts OPL's icon the restore puts in first, as <paramref name="snapshot"/> lists the card's OPL folder,
-    /// when given; once part of it is made, "Nothing changed." says what is (<see cref="SaveResult.Prepared"/>).
+    /// the file changed on the PS2, the copy on this PC not kept, another failure with its message, or a Cancel while it
+    /// waited for Loadout Bay's turn ("Cancelled while waiting for Loadout Bay. Nothing changed.", which the page shows as a
+    /// Warn).
+    /// The room is what the check before the restore counted when it refused it (<see cref="SaveResult.RoomNeeded"/>), else
+    /// it counts OPL's icon the restore puts in first, as <paramref name="snapshot"/> lists the card's OPL folder, when
+    /// given; once part of it is made, "Nothing changed." says what is (<see cref="SaveResult.Prepared"/>).
     /// </summary>
     /// <exception cref="ArgumentException">The outcome is <see cref="SaveOutcome.Saved"/>.</exception>
     public static (string Headline, string Detail) CutShortNotRestored(CutShortFind find, SaveResult result, SetupSnapshot? snapshot = null)
@@ -251,17 +257,20 @@ public static class SetupTexts
                 var place = OplFiles.PlaceOf(path);
                 return (OplTexts.CardOut(place).Headline, OplTexts.WithPrepared(
                     result,
-                    (place == OplPlace.HardDisk ? "Nothing changed. Connect again, then choose " : "Nothing changed. Put it back, then choose ") + find.Button + " again."));
+                    (place == OplPlace.HardDisk ? "Nothing changed. Connect again, then choose " : "Nothing changed. Put it back, then choose ") + find.Button + " again.",
+                    snapshot));
             case SaveOutcome.NoRoom:
                 var bytes = find.Restore.TryGetValue(path, out var content) && content is not null ? content.LongLength : 0;
-                var room = Math.Max(1024, OplFiles.Clusters(bytes)) + (snapshot is null ? 0 : OplFiles.IconRoom(snapshot, path, result.Prepared));
+                var room = result.RoomNeeded
+                    ?? Math.Max(1024, OplFiles.Clusters(bytes)) + (snapshot is null ? 0 : OplFiles.IconRoom(snapshot, path, result.Prepared));
                 var kilobytes = ((room + 1023) / 1024).ToString(System.Globalization.CultureInfo.InvariantCulture);
                 var free = OplFiles.PlaceOf(path) is OplPlace.Card1 or OplPlace.Card2
                     ? "Free some room — delete a save you don't need in the PS2's memory card browser — then choose "
                     : "Free some room there, then choose ";
                 return ("There isn't room " + LauncherConfigs.Place(path), OplTexts.WithPrepared(
                     result,
-                    Noun(find) + (plural ? " need " : " needs ") + kilobytes + " KB more " + LauncherConfigs.Place(path) + ". " + free + find.Button + " again. Nothing changed."));
+                    Noun(find) + (plural ? " need " : " needs ") + kilobytes + " KB " + LauncherConfigs.Place(path) + ". " + free + find.Button + " again. Nothing changed.",
+                    snapshot));
             case SaveOutcome.Refused when string.Equals(result.Detail, SetupSaver.TooManyFiles, StringComparison.Ordinal):
                 return (find.What + (plural ? " weren't restored" : " wasn't restored"), MenuTexts.GuardFullAtRestore(find.Button));
             case SaveOutcome.Refused when string.Equals(result.Detail, SetupSaver.CantCount, StringComparison.Ordinal):
@@ -276,6 +285,8 @@ public static class SetupTexts
                 return CopyFailed(result.Detail);
             case SaveOutcome.Failed:
                 return (find.What + (plural ? " weren't restored" : " wasn't restored"), result.Detail.Trim());
+            case SaveOutcome.Cancelled:
+                return (find.What + (plural ? " weren't restored" : " wasn't restored"), Loadout.Bay.BayTurn.Cancelled + " Nothing changed.");
             default:
                 throw new ArgumentException("The file was restored.", nameof(result));
         }

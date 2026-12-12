@@ -139,6 +139,12 @@ public static class AppsPage
     /// <summary>Why Loadout Bay can't go into OPL's Apps tab on a PS2 without OPL's partition: its row's button's tooltip.</summary>
     public const string NoHardDiskForBay = "Loadout Bay doesn't see a hard disk with OPL's partition.";
 
+    /// <summary>The page's Warn while a game installs on the PS2, so it waits (P8's form; moved here with round 3b's Minor 3, J5).</summary>
+    public static (string Headline, string Detail) BayInstalling { get; } = ("Loadout Bay is installing a game", "Apps can change when it's done.");
+
+    /// <summary>The page's Warn while Installed Games reads from Loadout Bay, so it waits (P9's form; J5).</summary>
+    public static (string Headline, string Detail) BayReading { get; } = ("Loadout Bay is busy", "Installed Games is reading from it. Try again when it's done.");
+
     private const string BayStays = "Loadout needs it to reach the PS2, so it stays. Loadout keeps it up to date when you connect.";
 
     private const string ReachIt = "so you can reach it even when OPL doesn't start.";

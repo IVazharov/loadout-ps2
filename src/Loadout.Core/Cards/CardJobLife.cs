@@ -1,0 +1,83 @@
+namespace Loadout.Cards;
+
+/// <summary>What a Memory cards tab's job is, for the news it ends with when something stops it: its kind of work, how many saves it was for, its Cancel, and its card.</summary>
+public sealed record CardJobFrame(CardWork Work, int Of, CancellationToken Stop)
+{
+    /// <summary>The card the job is about, which names a card failure that isn't a plan's read's; null for none.</summary>
+    public CardTarget? Card { get; init; }
+}
+
+/// <summary>
+/// A plan's read of a card failed (Copy to…'s or Add from a file…'s, <see cref="CardActions"/>): which card it was reading,
+/// and why (<see cref="Exception.InnerException"/>: the card changed, was taken out, or Loadout Bay's failure).
+/// </summary>
+public sealed class CardReadFailedException(CardTarget card, Exception innerException) : Exception(innerException.Message, innerException)
+{
+    /// <summary>The card the plan was reading.</summary>
+    public CardTarget Card { get; } = card;
+}
+
+/// <summary>
+/// A Memory cards tab's job, from its start to its one end (task 17's fix round 1, F1 and F2): whatever its plan, its question
+/// or its run throws, the job ends once, with the news it ends with, so PS2 Setup is never left busy and closing Loadout
+/// always finishes.
+/// </summary>
+public static class CardJobLife
+{
+    /// <summary>
+    /// Runs <paramref name="body"/> (the plan, its question and the run, giving the news, or null for a question answered
+    /// with Cancel or a message), then <paramref name="end"/> once, with that news or the news of what stopped it
+    /// (<see cref="StoppedBy"/>); an error nothing handled goes to <paramref name="unexpected"/> first, for the log.
+    /// </summary>
+    public static async Task<CardNews?> RunAsync(Func<Task<CardNews?>> body, CardJobFrame frame, Action<Exception> unexpected, Action<CardNews?> end)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        ArgumentNullException.ThrowIfNull(frame);
+        ArgumentNullException.ThrowIfNull(unexpected);
+        ArgumentNullException.ThrowIfNull(end);
+        CardNews? news;
+        try
+        {
+            news = await body().ConfigureAwait(true);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            var stopped = StoppedBy(ex, frame);
+            if (stopped.Unexpected)
+            {
+                unexpected(ex);
+            }
+
+            news = stopped.News;
+        }
+
+        end(news);
+        return news;
+    }
+
+    /// <summary>
+    /// The news a job ends with when <paramref name="ex"/> stops it outside the runner, and whether it is an error nothing
+    /// handled, for the log: the job's own Cancel, none; a plan's read of a card (<see cref="CardReadFailedException"/>, or
+    /// the frame's card) that found it changed, M13 (<see cref="CardTexts.CardChanged"/>), taken out, M14
+    /// (<see cref="CardTexts.TakenOut"/>) or its drive taken out, M19 (<see cref="CardTexts.DriveTakenOut"/>), nothing done;
+    /// any other card failure (<see cref="CardFailure.Is"/>) the job's, nothing done (<see cref="CardTexts.JobFailed"/>);
+    /// anything else (a cancel not of the job's own, a list of backups that can't be read, a save file's reader that breaks)
+    /// <see cref="CardTexts.JobStopped"/>, for the log.
+    /// </summary>
+    public static (CardNews? News, bool Unexpected) StoppedBy(Exception ex, CardJobFrame frame)
+    {
+        ArgumentNullException.ThrowIfNull(ex);
+        ArgumentNullException.ThrowIfNull(frame);
+        var (failure, card) = ex is CardReadFailedException read ? (read.InnerException ?? read, read.Card) : (ex, frame.Card);
+        var name = card?.Card.Source.SentenceName;
+        return failure switch
+        {
+            OperationCanceledException when frame.Stop.IsCancellationRequested => (null, false),
+            CardChangedException when name is not null => (CardTexts.CardChanged(name), false),
+            CardTakenOutException when card?.Card.Source.Slot is { } slot => (CardTexts.TakenOut(slot, frame.Work, [], frame.Of, null), false),
+            CardTakenOutException when card?.Card.Kind == CardKind.OplOnDrive => (CardTexts.DriveTakenOut(card.Drive ?? name!, frame.Work, 0, frame.Of), false),
+            _ when failure is not OperationCanceledException && CardFailure.Is(failure) => (CardTexts.JobFailed(frame.Work, failure.Message, [], frame.Of), false),
+            _ => (CardTexts.JobStopped, true),
+        };
+    }
+}

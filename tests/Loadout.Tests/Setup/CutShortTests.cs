@@ -30,12 +30,17 @@ public sealed class CutShortTests : IDisposable
 
     private static string Sha256(byte[] content) => Convert.ToHexStringLower(SHA256.HashData(content));
 
-    // The note a save leaves before it writes, as SetupSaver notes it.
-    private static void Noted(SetupCopyStore store, string path, byte[] sent, string host = Host, int minutes = 0) =>
-        store.Note(new PendingWrite(host, path, sent.LongLength, Sha256(sent), Morning.AddMinutes(minutes)));
+    // The fake's PS2, by its console ID's hash (FakeLoadoutBay's console_id=0123456789ABCDEF), and another PS2.
+    private const string ThisPs2 = "2125b2c332b1113aae9bfc5e9f7e3b4c91d828cb942c2df1eeb02502eccae9e9";
 
-    private void KeepCopy(SetupCopyStore store, string path, byte[] content, DateTimeOffset when) =>
-        SetupCopies.Keep(store, SetupCopies.SaveFolder(Copies, when), path, content, when);
+    private static readonly string OtherPs2 = new('f', 64);
+
+    // The note a save leaves before it writes, as SetupSaver notes it; one from before this version has no console key.
+    private static void Noted(SetupCopyStore store, string path, byte[] sent, string host = Host, int minutes = 0, string? key = null) =>
+        store.Note(new PendingWrite(host, path, sent.LongLength, Sha256(sent), Morning.AddMinutes(minutes)) { ConsoleKey = key });
+
+    private void KeepCopy(SetupCopyStore store, string path, byte[] content, DateTimeOffset when, string? key = null) =>
+        SetupCopies.Keep(store, SetupCopies.SaveFolder(Copies, when), path, content, when, key);
 
     private static async Task<IReadOnlyList<CutShortFind>> CheckAsync(FakeLoadoutBay bay, SetupCopyStore store, string host = Host)
     {
@@ -261,6 +266,91 @@ public sealed class CutShortTests : IDisposable
         var find = Assert.Single(await CheckAsync(bay, store));
 
         Assert.Equal(newest, find.Restore[CardSettings]);
+    }
+
+    [Fact]
+    public async Task ACopyFromAnotherPs2IsNeverRestored()
+    {
+        // The newest copy on this PC is another PS2's, of the same file; the one before it was kept before Loadout kept the
+        // console key, so it counts as this PS2's.
+        var other = Latin1("app_mode=1\r\nhdd_mode=1\r\n");
+        using var bay = Card().WithFile(CardSettings + ".part", Sent[..20]);
+        var store = Store();
+        KeepCopy(store, CardSettings, Before, Morning.AddDays(-2));
+        KeepCopy(store, CardSettings, other, Morning.AddDays(-1), OtherPs2);
+        Noted(store, CardSettings, Sent, key: ThisPs2);
+
+        Assert.Equal(Before, Assert.Single(await CheckAsync(bay, store)).Restore[CardSettings]);
+
+        // A note from before this version, through a PS2 that gives its console ID: the same.
+        var older = new SetupCopyStore(Path.Combine(_root, "data", "older.sqlite"));
+        KeepCopy(older, CardSettings, Before, Morning.AddDays(-2));
+        KeepCopy(older, CardSettings, other, Morning.AddDays(-1), OtherPs2);
+        Noted(older, CardSettings, Sent);
+        Assert.Equal(Before, Assert.Single(await CheckAsync(bay, older)).Restore[CardSettings]);
+
+        // With only another PS2's copy there is nothing of this PS2's to restore: no find, and the note goes.
+        var onlyOther = new SetupCopyStore(Path.Combine(_root, "data", "other.sqlite"));
+        KeepCopy(onlyOther, CardSettings, other, Morning.AddDays(-1), OtherPs2);
+        Noted(onlyOther, CardSettings, Sent, key: ThisPs2);
+        Assert.Empty(await CheckAsync(bay, onlyOther));
+        Assert.Empty(onlyOther.Pending(Host));
+    }
+
+    [Fact]
+    public async Task ACopyOfThisPs2IsRestoredAndAnyCopyForAPs2WithoutAConsoleKey()
+    {
+        var mine = Latin1("app_mode=1\r\nhdd_mode=1\r\n");
+        using var bay = Card().WithFile(CardSettings + ".part", Sent[..20]);
+        var store = Store();
+        KeepCopy(store, CardSettings, Before, Morning.AddDays(-2), OtherPs2);
+        KeepCopy(store, CardSettings, mine, Morning.AddDays(-1), ThisPs2);
+        Noted(store, CardSettings, Sent, key: ThisPs2);
+
+        Assert.Equal(mine, Assert.Single(await CheckAsync(bay, store)).Restore[CardSettings]);
+
+        // A Loadout Bay that gives no console ID can't tell its PS2 from another: the newest copy, whoever's, as before.
+        using var keyless = Card().WithFile(CardSettings + ".part", Sent[..20]);
+        keyless.ConsoleInfo = PlusOplInfo;
+        var unknown = new SetupCopyStore(Path.Combine(_root, "data", "unknown.sqlite"));
+        KeepCopy(unknown, CardSettings, mine, Morning.AddDays(-2), ThisPs2);
+        KeepCopy(unknown, CardSettings, Before, Morning.AddDays(-1), OtherPs2);
+        Noted(unknown, CardSettings, Sent);
+        Assert.Equal(Before, Assert.Single(await CheckAsync(keyless, unknown)).Restore[CardSettings]);
+    }
+
+    [Fact]
+    public async Task ANoteWithItsPs2sKeyRestoresThatPs2sCopyThroughALoadoutBayThatGivesNone()
+    {
+        // The note says which PS2 the save was for; the Loadout Bay now at the address gives no console ID. The newest copy
+        // is another PS2's: the note's PS2's copy comes back.
+        var mine = Latin1("app_mode=1\r\nhdd_mode=1\r\n");
+        using var keyless = Card().WithFile(CardSettings + ".part", Sent[..20]);
+        keyless.ConsoleInfo = PlusOplInfo;
+        var store = Store();
+        KeepCopy(store, CardSettings, mine, Morning.AddDays(-2), ThisPs2);
+        KeepCopy(store, CardSettings, Before, Morning.AddDays(-1), OtherPs2);
+        Noted(store, CardSettings, Sent, key: ThisPs2);
+
+        Assert.Equal(mine, Assert.Single(await CheckAsync(keyless, store)).Restore[CardSettings]);
+    }
+
+    [Fact]
+    public async Task ANoteOfAnotherPs2AtThisAddressIsLeftAlone()
+    {
+        // Another PS2 has this address now: its note waits for that PS2, and nothing of this one is read for it.
+        using var bay = Card().WithFile(CardSettings + ".bak", Before);
+        var store = Store();
+        Noted(store, CardSettings, Sent, key: OtherPs2);
+
+        Assert.Empty(await CheckAsync(bay, store));
+        Assert.Single(store.Pending(Host));
+        Assert.Empty(bay.PathRequests);
+
+        // A PS2 whose Loadout Bay gives no console ID may be that one: the note is looked at, as before.
+        using var keyless = Card().WithFile(CardSettings + ".bak", Before);
+        keyless.ConsoleInfo = PlusOplInfo;
+        Assert.Equal(Before, Assert.Single(await CheckAsync(keyless, store)).Restore[CardSettings]);
     }
 
     [Fact]

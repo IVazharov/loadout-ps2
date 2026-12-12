@@ -60,6 +60,25 @@ public sealed class MenuDetailsTests
     }
 
     [Fact]
+    public void ReadOrderSaysACardThatIsntFormattedIsntFormatted()
+    {
+        // A card in slot 2 that isn't formatted (F31): CARD_INFO tells it from an empty slot, as its listing can't.
+        var details = Details(OwnersDisk() with { CardSlots = Slots(BayCardKind.None, BayCardKind.Ps2Unformatted) });
+
+        Assert.Equal(
+            "1  USB stick, mass:/FREEHDB.CNF · the USB stick isn't in the PS2\n2  hard disk, hdd0:__sysconf:pfs:/FMCB/FREEHDB.CNF · this menu\n"
+            + "3  memory card 1, mc0:/SYS-CONF/FREEHDB.CNF · memory card 1 isn't in the PS2\n4  memory card 2, mc1:/SYS-CONF/FREEHDB.CNF · memory card 2 isn't formatted",
+            Block(details, MenuDetails.ReadOrderHeading).Text);
+
+        // A PlayStation card in slot 1 and another kind in slot 2 are in, but aren't PS2 memory cards.
+        var others = Details(OwnersDisk() with { CardSlots = Slots(BayCardKind.PlayStation, BayCardKind.Other) });
+        Assert.EndsWith(
+            "3  memory card 1, mc0:/SYS-CONF/FREEHDB.CNF · memory card 1 isn't a PS2 memory card\n4  memory card 2, mc1:/SYS-CONF/FREEHDB.CNF · memory card 2 isn't a PS2 memory card",
+            Block(others, MenuDetails.ReadOrderHeading).Text,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ABlocksAccessibleNameIsItsWordsNeverTheRecords()
     {
         var item = Details(OwnersDisk())[0];

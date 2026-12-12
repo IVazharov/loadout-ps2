@@ -126,6 +126,56 @@ public sealed class SetupReaderTests : IDisposable
     }
 
     [Fact]
+    public async Task TheReadKeepsWhatCardInfoSaysOfEachSlot()
+    {
+        // Memory card 1 in, a card in slot 2 that isn't formatted, which its listing alone can't tell from no card.
+        var card = Latin1("usb_mode=2\r\n");
+        using var bay = new FakeLoadoutBay().WithHardDisk().WithCard(1, oplFolder: true).WithFile(CardSettings, card);
+        bay.CardSlots = Slots(BayCardKind.Ps2, BayCardKind.Ps2Unformatted, freeKb1: 7_974);
+
+        var snapshot = await ReadAsync(bay);
+
+        Assert.Equal(bay.CardSlots, snapshot.CardSlots);
+        Assert.Equal((true, false), (snapshot.Card1, snapshot.Card2));
+        Assert.Contains(BayWire.CommandCardInfo, bay.Commands);
+    }
+
+    [Theory]
+    [InlineData(BayWire.StatusIo)]
+    [InlineData(BayWire.StatusBusy)]
+    [InlineData(BayWire.StatusNotImplemented)]
+    public async Task CardInfoThatFailsWithAStatusStillGivesASnapshotWithoutTheSlots(int status)
+    {
+        // -EIO when one slot's look failed (it fails both), -EBUSY, and -ENOSYS from a Loadout Bay before CARD_INFO.
+        var card = Latin1("usb_mode=2\r\n");
+        using var bay = new FakeLoadoutBay().WithHardDisk().WithCard(1, oplFolder: true).WithFile(CardSettings, card);
+        bay.CardSlots = Slots(BayCardKind.Ps2, BayCardKind.Ps2Unformatted);
+        bay.CardInfoStatus = status;
+
+        var snapshot = await ReadAsync(bay);
+
+        Assert.Null(snapshot.CardSlots);
+        Assert.Equal((true, true, false), (snapshot.Card1, snapshot.Card1HasOplFolder, snapshot.Card2));
+        Assert.Equal(card, snapshot.File(CardSettings).Content);
+
+        // A Loadout Bay that doesn't know the command at all.
+        using var older = new FakeLoadoutBay().WithHardDisk().WithCard(1, oplFolder: true).WithFile(CardSettings, card);
+        older.KnowsCards = false;
+        var read = await ReadAsync(older);
+        Assert.Null(read.CardSlots);
+        Assert.Equal(card, read.File(CardSettings).Content);
+    }
+
+    [Fact]
+    public async Task ALostConnectionAtCardInfoFailsTheRead()
+    {
+        using var bay = new FakeLoadoutBay().WithHardDisk().WithCard(1, oplFolder: true);
+        bay.HangUpOn = (BayWire.CommandCardInfo, 1);
+
+        await Assert.ThrowsAsync<LoadoutBayException>(() => ReadAsync(bay));
+    }
+
+    [Fact]
     public async Task NoHardDiskIsNotAnError()
     {
         var card = Latin1("usb_mode=2\r\n");

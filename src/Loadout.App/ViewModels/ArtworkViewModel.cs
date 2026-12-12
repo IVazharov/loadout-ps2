@@ -24,6 +24,7 @@ public sealed class ArtworkViewModel : ObservableObject, IDisposable
     private readonly Func<Loadout.Drives.DriveTarget?> _drive;
     private readonly Func<IReadOnlyList<Loadout.Drives.DriveGame>> _driveGames;
     private readonly OperationLog _log;
+    private readonly BayTurn _turn;
     private readonly AsyncRelayCommand _download;
     private readonly AsyncRelayCommand _send;
     private CancellationTokenSource? _work;
@@ -38,9 +39,11 @@ public sealed class ArtworkViewModel : ObservableObject, IDisposable
         Func<string> hostFor,
         Func<IReadOnlyList<InstalledGameRow>> installed,
         OperationLog log,
+        BayTurn turn,
         Func<Loadout.Drives.DriveTarget?>? drive = null,
         Func<IReadOnlyList<Loadout.Drives.DriveGame>>? driveGames = null)
     {
+        _turn = turn ?? throw new ArgumentNullException(nameof(turn));
         _cache = cache ?? throw new ArgumentNullException(nameof(cache));
         _downloader = downloader ?? throw new ArgumentNullException(nameof(downloader));
         _hostFor = hostFor ?? throw new ArgumentNullException(nameof(hostFor));
@@ -285,9 +288,20 @@ public sealed class ArtworkViewModel : ObservableObject, IDisposable
                     : string.Create(CultureInfo.CurrentCulture, $"File {step.FilesDone + 1} of {step.FilesTotal}: {step.CurrentFile} · {Mb(step.BytesDone)} of {Mb(step.BytesTotal)} MB"),
                 percent);
         });
+        var sending = false;
         try
         {
-            var result = await BayArtwork.SendAsync(host, games, _cache, ReplaceExisting, progress, cancellationToken: work.Token);
+            // Loadout Bay's turn for the send's connection: while another page uses it, the status says so, with Cancel.
+            var shown = Status;
+            var waiting = new Progress<BayUse?>(holder =>
+                Status = holder is { } other ? PageStatus.WaitingFor(other, BayUse.Artwork) : shown);
+            ArtworkSendResult result;
+            using (await _turn.TakeAsync(BayUse.Artwork, waiting, work.Token))
+            {
+                sending = true;
+                result = await BayArtwork.SendAsync(host, games, _cache, ReplaceExisting, progress, cancellationToken: work.Token);
+            }
+
             foreach (var failure in result.Failed)
             {
                 _log.Add(failure.File.RemoteName + " was not sent. " + failure.Reason);
@@ -297,7 +311,9 @@ public sealed class ArtworkViewModel : ObservableObject, IDisposable
         }
         catch (OperationCanceledException)
         {
-            Status = PageStatus.Warn("Sending cancelled", "The file being sent was left as it was on the PS2.");
+            Status = sending
+                ? PageStatus.Warn("Sending cancelled", "The file being sent was left as it was on the PS2.")
+                : PageStatus.Warn("Sending cancelled", BayTurn.Cancelled + " Nothing was sent.");
         }
         catch (LoadoutBayException ex)
         {

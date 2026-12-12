@@ -64,6 +64,32 @@ public sealed class McImage
     }
 
     /// <summary>
+    /// A card's file with each page's ECC, as PCSX2 keeps a card. One without (8, 16, 32 or 64 MB, as OPL keeps one) gets
+    /// <see cref="McEcc"/>'s spare bytes after every page, an erased one's too; nothing of it is checked, so a damaged card is
+    /// kept as it is. One that has them comes back as it is, in a new array. Throws <see cref="McFormatException"/> for a
+    /// file of another size.
+    /// </summary>
+    public static byte[] WithEcc(byte[] image)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        if (McSuperblock.SizeOf(image.Length).Ecc)
+        {
+            return (byte[])image.Clone();
+        }
+
+        const int Stride = McLayout.PageBytes + McLayout.SpareBytes;
+        var card = new byte[image.Length / McLayout.PageBytes * Stride];
+        for (var page = 0; page < image.Length / McLayout.PageBytes; page++)
+        {
+            var data = image.AsSpan(page * McLayout.PageBytes, McLayout.PageBytes);
+            data.CopyTo(card.AsSpan(page * Stride));
+            McEcc.Compute(data, card.AsSpan((page * Stride) + McLayout.PageBytes, McLayout.SpareBytes));
+        }
+
+        return card;
+    }
+
+    /// <summary>
     /// The files and folders of a folder in the card's order, "." and ".." left out: <c>""</c> is the root, and
     /// <c>folder/folder</c> a folder in another. Throws <see cref="DirectoryNotFoundException"/> for one that isn't there.
     /// </summary>
@@ -94,8 +120,9 @@ public sealed class McImage
         return new CardContents(folders, files);
     }
 
-    // Throws before anything is read of a folder that doesn't read whole or that says it holds more than a card can.
-    private static void CheckSize(McFolder folder)
+    // Throws before anything is read of a folder that doesn't read whole or that says it holds more than a card can; a card
+    // listed without its saves (Ps2CardReader) tells by it, from the listing alone, whether a save would read whole.
+    internal static void CheckSize(McFolder folder)
     {
         var bytes = 0L;
         var entries = 0L;
@@ -193,6 +220,9 @@ internal static class McLayout
     internal const int EntryBytes = 512;
     internal const int EntriesPerCluster = ClusterBytes / EntryBytes;
 
+    /// <summary>The most bytes of a name: its field holds 32, with a 0 after them.</summary>
+    internal const int MostNameBytes = 31;
+
     // Entry modes, as Sony's memory card manager (MCMAN) sets them.
     internal const ushort Readable = 0x0001;
     internal const ushort Writable = 0x0002;
@@ -245,6 +275,25 @@ internal static class McLayout
             ? new DateTime(year, month, day, hour, minute, second, DateTimeKind.Utc) - JapanTime
             : BayWire.PathEpoch;
     }
+
+    /// <summary>Writes a UTC time as a card keeps it, to the second; one <see cref="ReadTime"/> wouldn't take as <see cref="BayWire.PathEpoch"/>.</summary>
+    internal static void WriteTime(Span<byte> field, DateTime time)
+    {
+        var utc = time.Kind == DateTimeKind.Local ? time.ToUniversalTime() : time;
+        var japan = utc <= DateTime.MaxValue - JapanTime ? utc + JapanTime : DateTime.MinValue;
+        if (japan.Year <= 1)
+        {
+            japan = BayWire.PathEpoch + JapanTime;
+        }
+
+        field[0] = 0;
+        field[1] = (byte)japan.Second;
+        field[2] = (byte)japan.Minute;
+        field[3] = (byte)japan.Hour;
+        field[4] = (byte)japan.Day;
+        field[5] = (byte)japan.Month;
+        BinaryPrimitives.WriteUInt16LittleEndian(field[6..], (ushort)japan.Year);
+    }
 }
 
 /// <summary>A card's superblock, its first page: what it says of the card's layout.</summary>
@@ -287,6 +336,16 @@ internal sealed class McSuperblock
         Clusters = (int)count;
         Indirect = [.. Enumerable.Range(0, McLayout.ListEntries).Select(i => Word(80 + (i * 4)))];
         _badBlocks = [.. Enumerable.Range(0, McLayout.ListEntries).Select(i => Word(208 + (i * 4)))];
+
+        // As MCMAN counts at each card's detection: as many good clusters as a card of this size gives to files and folders.
+        var good = 0;
+        var allocatable = 0;
+        for (; allocatable < Clusters && good < (CardClusters / 1000 * 1000) + 1; allocatable++)
+        {
+            good += IsBad(allocatable) ? 0 : 1;
+        }
+
+        Allocatable = allocatable;
     }
 
     internal int Megabytes { get; }
@@ -301,6 +360,13 @@ internal sealed class McSuperblock
 
     /// <summary>How many clusters files use.</summary>
     internal int Clusters { get; }
+
+    /// <summary>
+    /// The clusters MCMAN takes room from, and counts free ones in, from the first that files use: up to the one that makes as
+    /// many good ones as a card of this size gives to files and folders (8,001 on 8 MB, the root's first among them), the
+    /// clusters of bad blocks among them.
+    /// </summary>
+    internal int Allocatable { get; }
 
     /// <summary>The root folder's first cluster.</summary>
     internal uint Root { get; }

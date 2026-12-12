@@ -93,6 +93,76 @@ public sealed class SetupSaverTests : IDisposable
         Assert.Equal(["Saved conf_opl.cfg on memory card 1."], _log.Recent);
     }
 
+    // PS2 Setup's save or restore in Loadout Bay's turn, as the page runs it; taken hears when its turn comes.
+    private Task<SaveResult> SaveInTurnAsync(
+        BayTurn turn, FakeLoadoutBay bay, SetupSnapshot read, SaveRequest request, SetupCopyStore store, Action taken, CancellationToken stopWaiting) =>
+        SetupSaver.SaveInTurnAsync(turn, null, taken, Host, read, request, store, Copies, () => Morning, _log, stopWaiting, bay.Port);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASaveOrRestoreCancelledWhileItWaitsForLoadoutBaySendsNothingAndKeepsNothing(bool restore)
+    {
+        using var bay = CardScene();
+        var read = await ReadAsync(bay);
+        var store = Store();
+        var turn = new BayTurn();
+        using var artwork = await turn.TakeAsync(BayUse.Artwork, CancellationToken.None);
+        var asked = bay.Commands.Count;
+        var logged = _log.Recent.Count;
+        using var stop = new CancellationTokenSource();
+        var taken = false;
+
+        var saving = SaveInTurnAsync(turn, bay, read, Request(CardSettings, New) with { Restore = restore }, store, () => taken = true, stop.Token);
+        Assert.False(saving.IsCompleted);
+        stop.Cancel();
+        var result = await saving.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Stopped before anything was sent: the PS2, the copies and the notes on this PC, and Logs are as they were.
+        Assert.Same(SetupSaver.WaitStopped, result);
+        Assert.Equal(SaveOutcome.Cancelled, result.Outcome);
+        Assert.Empty(result.Written);
+        Assert.False(taken);
+        Assert.Equal(asked, bay.Commands.Count);
+        Assert.Equal(Old, bay.PathFiles[CardSettings]);
+        Assert.DoesNotContain(CardSettings + ".bak", bay.PathFiles.Keys);
+        Assert.Empty(store.For(CardSettings));
+        Assert.Empty(store.Pending(Host));
+        Assert.False(Directory.Exists(Copies));
+        Assert.Equal(logged, _log.Recent.Count);
+        Assert.Equal(BayUse.Artwork, turn.Holder);
+    }
+
+    [Fact]
+    public async Task ASaveThatGetsItsTurnRunsAsBeforeWithNoCancelAndGivesTheTurnBack()
+    {
+        using var bay = CardScene();
+        var read = await ReadAsync(bay);
+        var store = Store();
+        var turn = new BayTurn();
+        var artwork = await turn.TakeAsync(BayUse.Artwork, CancellationToken.None);
+        using var stop = new CancellationTokenSource();
+        BayUse? holding = null;
+
+        // Its turn comes, and a Cancel then stops nothing: a save isn't stopped halfway.
+        var saving = SaveInTurnAsync(turn, bay, read, Request(CardSettings, New), store, () =>
+        {
+            holding = turn.Holder;
+            stop.Cancel();
+        }, stop.Token);
+        Assert.False(saving.IsCompleted);
+        artwork.Dispose();
+        var result = await saving;
+
+        Assert.Equal(SaveOutcome.Saved, result.Outcome);
+        Assert.Equal(BayUse.Setup, holding);
+        Assert.Equal(New, bay.PathFiles[CardSettings]);
+        Assert.Equal(Old, bay.PathFiles[CardSettings + ".bak"]);
+        Assert.Single(store.For(CardSettings));
+        Assert.Empty(store.Pending(Host));
+        Assert.Null(turn.Holder);
+    }
+
     [Fact]
     public async Task ANewCardFolderGetsOplsIconsFirstThenTheFile()
     {
@@ -392,6 +462,169 @@ public sealed class SetupSaverTests : IDisposable
         Assert.DoesNotContain(IconSys, full.PathFiles.Keys);
         Assert.DoesNotContain(CardSettings + ".bak", full.PathFiles.Keys);
         Assert.Empty(Store().Pending(Host));
+    }
+
+    [Fact]
+    public async Task ACardWithoutRoomForOplsIconAndTheFileRefusesTheSaveBeforeAnyWrite()
+    {
+        // Memory card 1's OPL folder holds conf_opl.cfg but not OPL's icon. Loadout Bay writes each file to its .part, and
+        // its commit copies it: opl.icn takes 22 KB for its .part, then its commit needs 22 KB for the copy and a cluster
+        // for the entry, 45 KB at the most; icon.sys and the file need less after it. CARD_INFO, asked on the save's own
+        // connection, gives 44 KB free: nothing is written, copied or noted.
+        using var full = Bare();
+        full.CardSlots = Slots(BayCardKind.Ps2, BayCardKind.None, freeKb1: 44);
+        var read = await ReadAsync(full);
+        var store = Store();
+        var asked = full.Commands.Count(command => command == BayWire.CommandCardInfo);
+
+        var result = await SaveAsync(full, read, Request(CardSettings, New), store);
+
+        Assert.Equal((SaveOutcome.NoRoom, CardSettings, (long?)(45 * 1024)), (result.Outcome, result.Path, result.RoomNeeded));
+        Assert.Equal(asked + 1, full.Commands.Count(command => command == BayWire.CommandCardInfo));
+        Assert.Empty(Changes(full));
+        Assert.Empty(result.Written);
+        Assert.Empty(result.Prepared);
+        Assert.Equal(Old, full.PathFiles[CardSettings]);
+        Assert.Empty(store.For(CardSettings));
+        Assert.Empty(store.Pending(Host));
+        Assert.Equal("Couldn't save conf_opl.cfg on memory card 1: There isn't room for mc0:/OPL/conf_opl.cfg on the memory card.", Assert.Single(_log.Recent));
+
+        // O15 says the room the check counted, and that nothing changed.
+        var files = new Dictionary<string, byte[]?> { [CardSettings] = New };
+        Assert.Equal(
+            "OPL's settings need 45 KB on memory card 1. Free some room — delete a save you don't need in the PS2's memory card browser — then choose Restore previous settings… again. Nothing changed.",
+            OplTexts.NotRestored(result, files, read).Detail);
+
+        // 45 KB free: it is written.
+        using var room = Bare();
+        room.CardSlots = Slots(BayCardKind.Ps2, BayCardKind.None, freeKb1: 45);
+        var roomRead = await ReadAsync(room);
+        Assert.Equal(SaveOutcome.Saved, (await SaveAsync(room, roomRead, Request(CardSettings, New), Store())).Outcome);
+        Assert.Equal(OplFiles.OplIcn, room.PathFiles[OplIcn]);
+        Assert.Equal(OplFiles.IconSys, room.PathFiles[IconSys]);
+        Assert.Equal(New, room.PathFiles[CardSettings]);
+    }
+
+    [Fact]
+    public async Task ANewOplFolderCountsTheFolderAndEachCommitBeforeAnyWrite()
+    {
+        // The folder takes its entry in the card's root and its first cluster, 2 KB; opl.icn's .part 22 KB and a cluster for
+        // the folder's entries, then its commit 22 KB and a cluster: 48 KB at the most, of which 28 KB stay once all is
+        // written (OplFiles.NewFolderBytes).
+        using var tight = new FakeLoadoutBay().WithHardDisk().WithCard(1);
+        tight.Guard = AsksTheYes;
+        tight.CardSlots = Slots(BayCardKind.Ps2, BayCardKind.None, freeKb1: 47);
+        var read = await ReadAsync(tight);
+
+        var result = await SaveAsync(tight, read, Request(CardSettings, New, newCardFolder: true), Store());
+
+        Assert.Equal((SaveOutcome.NoRoom, (long?)(48 * 1024)), (result.Outcome, result.RoomNeeded));
+        Assert.Empty(Changes(tight));
+        Assert.DoesNotContain("mc0:/OPL", tight.PathFolders);
+        Assert.Equal(28 * 1024, OplFiles.NewFolderBytes);
+
+        using var room = new FakeLoadoutBay().WithHardDisk().WithCard(1);
+        room.Guard = AsksTheYes;
+        room.CardSlots = Slots(BayCardKind.Ps2, BayCardKind.None, freeKb1: 48);
+        var roomRead = await ReadAsync(room);
+        Assert.Equal(SaveOutcome.Saved, (await SaveAsync(room, roomRead, Request(CardSettings, New, newCardFolder: true), Store())).Outcome);
+    }
+
+    [Fact]
+    public void TheRoomCountedIsTheMostAnyCommitTakesAsLoadoutBayWritesIt()
+    {
+        const string Folder = "mc0:/OPL";
+        var one = new Dictionary<string, int> { [Folder] = 1 };
+        SetupSaver.CardWrite Write(long kb, long? oldKb = null, long? olderBakKb = null) => new(Folder, kb * 1024, oldKb * 1024, olderBakKb * 1024);
+
+        // A new file of 10 KB: its .part, then its commit's copy and a cluster for the entry.
+        Assert.Equal(21, SetupSaver.CardNeedKb(0, one, [Write(10)]));
+
+        // Over a file of 30 KB: the commit copies the larger one; an older .bak gives its room back first.
+        Assert.Equal(41, SetupSaver.CardNeedKb(0, one, [Write(10, 30)]));
+        Assert.Equal(11, SetupSaver.CardNeedKb(0, one, [Write(10, 30, 30)]));
+
+        // Two new files in a folder made for them: the folder's 2 KB, the first .part's entry a cluster more, and the second
+        // .part in the entry the first one left; the most is the second commit, after the first file.
+        Assert.Equal(34, SetupSaver.CardNeedKb(1, new Dictionary<string, int>(), [Write(10), Write(10)]));
+
+        // Over a file with no .bak yet, the old file's copy to its .bak takes a new entry before the .part is copied to the
+        // name, which Loadout Bay checks again: with the folder's entries at three, the .part's makes four and the .bak's
+        // crosses into another cluster, so a file of 1 KB over one of 1 KB needs 4 KB, not 3. An old file larger than the new
+        // one already leaves that room once it is deleted.
+        var three = new Dictionary<string, int> { [Folder] = 3 };
+        Assert.Equal(4, SetupSaver.CardNeedKb(0, three, [Write(1, 1)]));
+        Assert.Equal(12, SetupSaver.CardNeedKb(0, three, [Write(1, 10)]));
+        Assert.Equal(2, SetupSaver.CardNeedKb(0, three, [Write(1, 1, 1)]));
+    }
+
+    [Fact]
+    public async Task TheBakOfAFileReplacedCountsItsEntryBeforeTheLastCopy()
+    {
+        // Memory card 1's OPL folder holds conf_opl.cfg (no .bak) and opl.icn: icon.sys goes in (its .part and a cluster for
+        // the folder's entries, 2 KB), then conf_opl.cfg's .part (3 KB in all); its commit copies the old file to its .bak,
+        // whose entry takes another cluster, and then the .part to the name, 1 KB and a cluster: 6 KB. With 5 KB free the
+        // last copy would fail and leave the name missing: the save is refused before anything is written.
+        using var tight = Bare().WithFile(OplIcn, OplFiles.OplIcn);
+        tight.CardSlots = Slots(BayCardKind.Ps2, BayCardKind.None, freeKb1: 5);
+        var read = await ReadAsync(tight);
+
+        var result = await SaveAsync(tight, read, Request(CardSettings, New), Store());
+
+        Assert.Equal((SaveOutcome.NoRoom, (long?)(6 * 1024)), (result.Outcome, result.RoomNeeded));
+        Assert.Empty(Changes(tight));
+        Assert.DoesNotContain(IconSys, tight.PathFiles.Keys);
+
+        using var room = Bare().WithFile(OplIcn, OplFiles.OplIcn);
+        room.CardSlots = Slots(BayCardKind.Ps2, BayCardKind.None, freeKb1: 6);
+        var roomRead = await ReadAsync(room);
+        Assert.Equal(SaveOutcome.Saved, (await SaveAsync(room, roomRead, Request(CardSettings, New), Store())).Outcome);
+        Assert.Equal(OplFiles.IconSys, room.PathFiles[IconSys]);
+    }
+
+    [Fact]
+    public async Task WithoutCardInfoOrWithoutAnIconToWriteTheSaveGoesOnAsBefore()
+    {
+        // A Loadout Bay before CARD_INFO, and one whose CARD_INFO fails: no check, the writes go as before (the fake has
+        // room for them whatever it says).
+        foreach (var (knows, status) in new[] { (false, 0), (true, BayWire.StatusIo) })
+        {
+            using var bay = Bare();
+            bay.CardSlots = Slots(BayCardKind.Ps2, BayCardKind.None, freeKb1: 1);
+            bay.KnowsCards = knows;
+            bay.CardInfoStatus = status;
+            var read = await ReadAsync(bay);
+
+            var result = await SaveAsync(bay, read, Request(CardSettings, New), Store());
+
+            Assert.Equal((SaveOutcome.Saved, (long?)null), (result.Outcome, result.RoomNeeded));
+            Assert.Equal(OplFiles.OplIcn, bay.PathFiles[OplIcn]);
+        }
+
+        // OPL's icon there already: no icon goes, so CARD_INFO isn't asked, and the file is written as before.
+        using var icons = CardScene();
+        icons.CardSlots = Slots(BayCardKind.Ps2, BayCardKind.None, freeKb1: 0);
+        var iconsRead = await ReadAsync(icons);
+        var asked = icons.Commands.Count(command => command == BayWire.CommandCardInfo);
+        Assert.Equal(SaveOutcome.Saved, (await SaveAsync(icons, iconsRead, Request(CardSettings, New), Store())).Outcome);
+        Assert.Equal(asked, icons.Commands.Count(command => command == BayWire.CommandCardInfo));
+    }
+
+    [Fact]
+    public async Task AReadAgainAfterAChangeOnThePs2KeepsWhatCardInfoSaid()
+    {
+        // Memory card 2 isn't formatted: after a change on the PS2, the snapshot read again still says so of it.
+        using var bay = CardScene();
+        bay.CardSlots = Slots(BayCardKind.Ps2, BayCardKind.Ps2Unformatted, freeKb1: 7_000);
+        var read = await ReadAsync(bay);
+        bay.PathFiles[CardSettings] = Latin1("app_mode=1\r\nhdd_mode=1\r\n");
+
+        var result = await SaveAsync(bay, read, Request(CardSettings, New), Store());
+
+        Assert.Equal(SaveOutcome.ChangedOnPs2, result.Outcome);
+        Assert.False(result.Reread!.Card2);
+        Assert.NotNull(read.CardSlots);
+        Assert.Equal(read.CardSlots, result.Reread.CardSlots);
     }
 
     [Fact]
@@ -1098,6 +1331,36 @@ public sealed class SetupSaverTests : IDisposable
 
         // One line in Logs, which says what to do as the status does ("Connect again checks …").
         Assert.Equal("Couldn't save conf_opl.cfg on memory card 1: the connection was lost while it was written; Connect again checks it.", Assert.Single(_log.Recent));
+    }
+
+    [Fact]
+    public async Task ASavesCopiesAndNotesKeepThePs2sConsoleKey()
+    {
+        // The PS2 gives its console ID: the copy and the note of a save cut short carry its hash, which a cut-short Restore
+        // goes by.
+        using var bay = CardScene();
+        var read = await ReadAsync(bay);
+        var store = Store();
+        bay.HangUpOn = (BayWire.CommandPathWrite, 1);
+
+        var result = await SaveAsync(bay, read, Request(CardSettings, New), store);
+
+        Assert.Equal(SaveOutcome.ConnectionLost, result.Outcome);
+        Assert.NotNull(read.Info.ConsoleKey);
+        Assert.Equal(read.Info.ConsoleKey, Assert.Single(store.For(CardSettings)).ConsoleKey);
+        Assert.Equal(read.Info.ConsoleKey, Assert.Single(store.Pending(Host)).ConsoleKey);
+
+        // A Loadout Bay that gives no console ID: none, so they count as any PS2's.
+        using var older = CardScene();
+        older.ConsoleInfo = PlusOplInfo;
+        var olderRead = await ReadAsync(older);
+        var olderStore = new SetupCopyStore(Path.Combine(_root, "data", "older.sqlite"));
+        older.HangUpOn = (BayWire.CommandPathWrite, 1);
+
+        Assert.Equal(SaveOutcome.ConnectionLost, (await SaveAsync(older, olderRead, Request(CardSettings, New), olderStore)).Outcome);
+        Assert.Null(olderRead.Info.ConsoleKey);
+        Assert.Null(Assert.Single(olderStore.For(CardSettings)).ConsoleKey);
+        Assert.Null(Assert.Single(olderStore.Pending(Host)).ConsoleKey);
     }
 
     [Fact]

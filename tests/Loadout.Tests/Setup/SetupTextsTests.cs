@@ -84,7 +84,10 @@ public sealed class SetupTextsTests
         Assert.Equal("PS2 Setup couldn't update Loadout Bay: The connection to Loadout Bay was lost.", SetupTexts.UpdateFailedLog("The connection to Loadout Bay was lost.\r\n"));
 
         // P8, P9.
-        Assert.Equal(("Loadout Bay is installing a game", "The PS2's setup can change when it's done."), SetupTexts.Installing);
+        Assert.Equal(("Loadout Bay is installing a game", "The PS2's setup and its memory cards can change once it's done."), SetupTexts.Installing);
+
+        // A Cancel while a Restore… waited to read the versions, before any was chosen (the UX review's UX-073).
+        Assert.Equal(("Nothing was restored", "Cancelled while waiting for Loadout Bay."), SetupTexts.NothingRestored);
         Assert.Equal(("Loadout Bay is busy", "Installed Games is reading from it. Try again when it's done."), SetupTexts.Busy);
 
         // P10.
@@ -253,8 +256,8 @@ public sealed class SetupTextsTests
         Assert.Equal(
             ("Loadout Bay can't reach the PS2's hard disk", "Nothing changed. Connect again, then choose Restore Free HDBoot's menu… again."),
             SetupTexts.CutShortNotRestored(disk, Result(SaveOutcome.PlaceGone)));
-        Assert.Equal(("There isn't room on memory card 1", "OPL's settings need 2 KB more on memory card 1. Free some room — delete a save you don't need in the PS2's memory card browser — then choose Restore memory card 1's settings… again. Nothing changed."), SetupTexts.CutShortNotRestored(card, Result(SaveOutcome.NoRoom)));
-        Assert.Equal(("There isn't room on the hard disk", "Free HDBoot's menu needs 2 KB more on the hard disk. Free some room there, then choose Restore Free HDBoot's menu… again. Nothing changed."), SetupTexts.CutShortNotRestored(disk, Result(SaveOutcome.NoRoom)));
+        Assert.Equal(("There isn't room on memory card 1", "OPL's settings need 2 KB on memory card 1. Free some room — delete a save you don't need in the PS2's memory card browser — then choose Restore memory card 1's settings… again. Nothing changed."), SetupTexts.CutShortNotRestored(card, Result(SaveOutcome.NoRoom)));
+        Assert.Equal(("There isn't room on the hard disk", "Free HDBoot's menu needs 2 KB on the hard disk. Free some room there, then choose Restore Free HDBoot's menu… again. Nothing changed."), SetupTexts.CutShortNotRestored(disk, Result(SaveOutcome.NoRoom)));
         Assert.Equal(
             (SetupTexts.CutShortNotRestored(disk, Result(SaveOutcome.Failed)).Headline, "Loadout Bay keeps track of up to 512 files that start-up menus start, and this would pass it. Remove an item you don't use from another start-up menu and save it, then choose Restore Free HDBoot's menu… again. Nothing changed."),
             SetupTexts.CutShortNotRestored(disk, Result(SaveOutcome.Refused, SetupSaver.TooManyFiles)));
@@ -263,7 +266,8 @@ public sealed class SetupTextsTests
             SetupTexts.CutShortNotRestored(disk, Result(SaveOutcome.Refused, SetupSaver.CantCount)));
 
         // The card's OPL folder listed without OPL's icon, which the restore puts in first: its room counts (icon.sys 1 KB,
-        // opl.icn 22 KB), and once part of it is written nothing says "Nothing changed.".
+        // opl.icn 22 KB, and 1 KB for the entries they and the file add to the folder), and once part of it is written
+        // nothing says "Nothing changed.".
         var listed = Snapshot(new SetupFile("mc0:/OPL/conf_opl.cfg", null, HasBak: true, HasPart: false, Error: null)) with
         {
             Listings = new Dictionary<string, IReadOnlyList<Loadout.Bay.BayPathEntry>?>(StringComparer.OrdinalIgnoreCase)
@@ -271,12 +275,29 @@ public sealed class SetupTextsTests
                 ["mc0:/OPL"] = [new Loadout.Bay.BayPathEntry("conf_opl.cfg.bak", false, 20, null)],
             },
         };
-        Assert.Equal(("There isn't room on memory card 1", "OPL's settings need 25 KB more on memory card 1. Free some room — delete a save you don't need in the PS2's memory card browser — then choose Restore memory card 1's settings… again. Nothing changed."), SetupTexts.CutShortNotRestored(card, Result(SaveOutcome.NoRoom), listed));
+        Assert.Equal(("There isn't room on memory card 1", "OPL's settings need 26 KB on memory card 1. Free some room — delete a save you don't need in the PS2's memory card browser — then choose Restore memory card 1's settings… again. Nothing changed."), SetupTexts.CutShortNotRestored(card, Result(SaveOutcome.NoRoom), listed));
         var iconSys = Result(SaveOutcome.NoRoom) with { Prepared = ["mc0:/OPL/opl.icn"] };
-        Assert.Equal(("There isn't room on memory card 1", "OPL's settings need 3 KB more on memory card 1. Free some room — delete a save you don't need in the PS2's memory card browser — then choose Restore memory card 1's settings… again. Only OPL's icon is added on memory card 1."), SetupTexts.CutShortNotRestored(card, iconSys, listed));
+        Assert.Equal(("There isn't room on memory card 1", "OPL's settings need 4 KB on memory card 1. Free some room — delete a save you don't need in the PS2's memory card browser — then choose Restore memory card 1's settings… again. Only part of OPL's icon is added on memory card 1."), SetupTexts.CutShortNotRestored(card, iconSys, listed));
         Assert.Equal(
-            ("Memory card 1 isn't in the PS2", "Only OPL's icon is added on memory card 1. Put it back, then choose Restore memory card 1's settings… again."),
+            ("Memory card 1 isn't in the PS2", "Only part of OPL's icon is added on memory card 1. Put it back, then choose Restore memory card 1's settings… again."),
             SetupTexts.CutShortNotRestored(card, iconSys with { Outcome = SaveOutcome.PlaceGone }, listed));
+
+        // A folder that held icon.sys already: once opl.icn is added, the icon is whole.
+        var withIconSys = listed with
+        {
+            Listings = new Dictionary<string, IReadOnlyList<Loadout.Bay.BayPathEntry>?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["mc0:/OPL"] = [new Loadout.Bay.BayPathEntry("conf_opl.cfg.bak", false, 20, null), new Loadout.Bay.BayPathEntry("icon.sys", false, 964, null)],
+            },
+        };
+        Assert.Equal(
+            ("Memory card 1 isn't in the PS2", "Only the rest of OPL's icon is added on memory card 1. Put it back, then choose Restore memory card 1's settings… again."),
+            SetupTexts.CutShortNotRestored(card, iconSys with { Outcome = SaveOutcome.PlaceGone }, withIconSys));
+
+        // The check before the restore refused it: the room it counted, Loadout Bay's commits included.
+        Assert.Equal(
+            ("There isn't room on memory card 1", "OPL's settings need 45 KB on memory card 1. Free some room — delete a save you don't need in the PS2's memory card browser — then choose Restore memory card 1's settings… again. Nothing changed."),
+            SetupTexts.CutShortNotRestored(card, Result(SaveOutcome.NoRoom) with { RoomNeeded = 45 * 1024 }, listed));
         Assert.Equal(OplTexts.Refused("Loadout Bay never changes this file"), SetupTexts.CutShortNotRestored(card, Result(SaveOutcome.Refused, "Loadout Bay never changes this file")));
         Assert.Equal(
             ("OPL's settings on memory card 1 may not be restored whole", "The connection was lost while Loadout Bay was restoring them. Connect again checks them."),
@@ -294,6 +315,14 @@ public sealed class SetupTextsTests
         Assert.Equal(
             ("Free HDBoot's menu on the hard disk wasn't restored", "Loadout Bay answered with an error."),
             SetupTexts.CutShortNotRestored(disk, Result(SaveOutcome.Failed, " Loadout Bay answered with an error. ")));
+
+        // Cancel while it waited for Loadout Bay: nothing was sent.
+        Assert.Equal(
+            ("OPL's settings on memory card 1 weren't restored", "Cancelled while waiting for Loadout Bay. Nothing changed."),
+            SetupTexts.CutShortNotRestored(card, SetupSaver.WaitStopped));
+        Assert.Equal(
+            ("Free HDBoot's menu on the hard disk wasn't restored", "Cancelled while waiting for Loadout Bay. Nothing changed."),
+            SetupTexts.CutShortNotRestored(disk, SetupSaver.WaitStopped));
         Assert.Throws<ArgumentException>(() => SetupTexts.CutShortNotRestored(card, Result(SaveOutcome.Saved)));
     }
 

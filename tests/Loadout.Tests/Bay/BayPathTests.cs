@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
+using Loadout.Cards;
 using Loadout.Fakes;
+using Loadout.Vmc;
 
 namespace Loadout.Bay;
 
@@ -757,6 +759,374 @@ public sealed class BayPathTests
         Assert.Throws<InvalidDataException>(() => BayWire.ReadPathTree(payload.AsSpan(1)));
         BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(36), 3);
         Assert.Throws<InvalidDataException>(() => BayWire.ReadPathTree(payload));
+    }
+
+    [Fact]
+    public async Task ReadPathRangeAsyncAsksAtMost64KiBAtATimeAndStopsAtTheFilesEnd()
+    {
+        using var bay = BayWithApp();
+        var content = new byte[160_000];
+        new Random(5).NextBytes(content);
+        bay.PathFiles[Elf] = content;
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+
+        var middle = await client.ReadPathRangeAsync(Elf, 1_000, 80_000);
+        var end = await client.ReadPathRangeAsync(Elf, 120_000, 100_000);
+        var past = await client.ReadPathRangeAsync(Elf, 165_000, 10);
+
+        Assert.Equal(content[1_000..81_000], middle);
+        Assert.Equal(content[120_000..], end);
+        Assert.Empty(past);
+        Assert.Equal(
+            [(Elf, 1_000u, 65_536u), (Elf, 66_536u, 14_464u), (Elf, 120_000u, 65_536u), (Elf, 165_000u, 10u)],
+            bay.PathReads);
+        Assert.Empty(await client.ReadPathRangeAsync(Elf, 0, 0));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.ReadPathRangeAsync(Elf, uint.MaxValue, 2));
+    }
+
+    [Fact]
+    public async Task ReadPathAsyncTellsHowMuchItHasRead()
+    {
+        using var bay = BayWithApp();
+        var content = new byte[150_000];
+        new Random(6).NextBytes(content);
+        bay.PathFiles[Elf] = content;
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+        var read = new List<long>();
+
+        Assert.Equal(content, await client.ReadPathAsync(Elf, new SynchronousProgress<long>(read.Add)));
+
+        Assert.Equal([65_536L, 131_072L, 150_000L], read);
+        Assert.All(bay.PathReads, request => Assert.Equal((uint)BayWire.FileReadChunkBytes, request.Length));
+    }
+
+    private static readonly DateTime Saved = new(2026, 11, 27, 14, 5, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public async Task AFakeCardListsItsEntriesInTheCardsOrderWithTheirModes()
+    {
+        using var bay = new FakeLoadoutBay();
+        var card = new FakeCard()
+            .WithFolder("SAVE", Saved)
+            .WithFile("SAVE/icon.sys", new byte[964], Saved)
+            .WithFile("SAVE/data.bin", [1, 2, 3], Saved, mode: 0x2417)
+            .WithFolder("A#B", Saved);
+        bay.Cards[0] = card;
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+
+        var all = await client.ListPathAsync("mc0:/", allNames: true);
+        var plain = await client.ListPathAsync("mc0:/");
+        var save = await client.ListPathAsync("mc0:/SAVE");
+        card.GivesModes = false;
+        var noModes = await client.ListPathAsync("mc0:/SAVE");
+
+        Assert.Equal(
+            [
+                new BayPathEntry("SAVE", true, 0, Saved) { Mode = FakeCard.FolderMode },
+                new BayPathEntry("A#B", true, 0, Saved) { Wire = "A%23B", OddName = true, Mode = FakeCard.FolderMode },
+            ],
+            all);
+        Assert.Equal(["SAVE"], plain.Select(entry => entry.Name));
+        Assert.Equal(
+            [new BayPathEntry("icon.sys", false, 964, Saved) { Mode = FakeCard.FileMode }, new BayPathEntry("data.bin", false, 3, Saved) { Mode = 0x2417 }],
+            save);
+        Assert.All(noModes, entry => Assert.Equal(0, entry.Mode));
+        Assert.Equal([1, 2, 3], await client.ReadPathAsync("mc0:/SAVE/data.bin"));
+        Assert.Equal(BayWire.StatusNoDevice, (await Assert.ThrowsAsync<LoadoutBayException>(() => client.ListPathAsync("mc1:/"))).Status);
+    }
+
+    [Fact]
+    public async Task CardInfoTellsTheFakeCardsWithTheRoomTheCardsDriverCounts()
+    {
+        using var bay = new FakeLoadoutBay();
+        var save = CardFixtureBuilder.Save("BASLUS-99901LOADOUT1", "Loadout test 1", ("icon.sys", 964), ("data.bin", 5_000));
+        var card = new FakeCard().WithSave(save);
+        bay.Cards[0] = card;
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+
+        var slots = await client.GetCardInfoAsync();
+
+        var image = McChange.Apply(VmcImage.Create(8, Saved), [new WriteSave(save)]).Image;
+        Assert.Equal(McImage.Open(image).FreeKb, card.FreeKb);
+        Assert.Equal(McImage.Open(VmcImage.Create(8, Saved)).FreeKb, new FakeCard().FreeKb);
+        Assert.Equal([new BayCardSlot(BayCardKind.Ps2, card.FreeKb, 0, false), new BayCardSlot(BayCardKind.None, 0, 0, false)], slots);
+    }
+
+    [Fact]
+    public void AFakeCardIsNeverSetWherePathFilesServeTheSameCard()
+    {
+        using var bay = new FakeLoadoutBay();
+        bay.PathFolders.Add("mc0:");
+
+        Assert.Throws<InvalidOperationException>(() => bay.Cards[0] = new FakeCard());
+        bay.Cards[1] = new FakeCard();
+        Assert.NotNull(bay.Cards[1]);
+    }
+
+    [Fact]
+    public void AFakeCardHoldsWhatACardImageHolds()
+    {
+        var card = FakeCard.From(CardFixtureBuilder.Saves);
+
+        var contents = card.Contents();
+
+        Assert.Equal(CardFixtureBuilder.TheSaves.Select(save => save.ContentHash), contents.Folders.Select(save => save.ContentHash));
+        Assert.Equal(CardFixtureBuilder.TheSaves.Select(save => (save.Folder, save.Modified)), contents.Folders.Select(save => (save.Folder, save.Modified)));
+        Assert.Equal(McImage.Open(CardFixtureBuilder.Saves).FreeKb, card.FreeKb);
+    }
+
+    [Fact]
+    public async Task ANewCardFileIsWrittenAndItsTimesSetButAModeOnlyWhereThePlaceIsTheCardsQuestion()
+    {
+        using var bay = new FakeLoadoutBay();
+        const string Starts = "A launcher starts this file.";
+        var card = new FakeCard { Places = path => path == "BOOT/BOOT.ELF" ? (BayPathClass.Confirm, Starts) : (BayPathClass.Free, string.Empty) }
+            .WithFolder("SAVE", Saved)
+            .WithFolder("BOOT", Saved)
+            .WithFile("BOOT/BOOT.ELF", [1], Saved);
+        bay.Cards[1] = card;
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+        var later = Saved.AddDays(1);
+
+        var asked = await Assert.ThrowsAsync<BayGuardException>(() => client.WriteNewCardFileAsync("mc1:/SAVE/data.bin", new byte[] { 1, 2, 3 }, confirmed: false, null));
+        await client.WriteNewCardFileAsync("mc1:/SAVE/data.bin", new byte[] { 1, 2, 3 }, confirmed: true, null);
+        await client.SetPathInfoAsync("mc1:/SAVE/data.bin", later, later, 0x2007, confirmed: true);
+        var launcherFile = await Assert.ThrowsAsync<BayGuardException>(() => client.SetPathInfoAsync("mc1:/BOOT/BOOT.ELF", null, null, 0x7, confirmed: true));
+        var holdingOne = await Assert.ThrowsAsync<BayGuardException>(() => client.SetPathInfoAsync("mc1:/BOOT", null, null, 0x7, confirmed: true));
+        await client.SetPathInfoAsync("mc1:/BOOT", later, later, 0, confirmed: true);
+        var launchersPlace = await Assert.ThrowsAsync<LoadoutBayException>(() => client.WriteNewCardFileAsync("mc1:/BOOT/BOOT.ELF", new byte[] { 9 }, confirmed: true, null));
+
+        Assert.Equal(BayPathClass.Confirm, asked.Class);
+        Assert.Equal(FakeCard.CardQuestion, asked.Reason);
+        Assert.Equal([1, 2, 3], card.File("SAVE/data.bin"));
+        Assert.Equal(["mc1:/SAVE/data.bin"], bay.NewCardFiles);
+        Assert.Equal<(ushort, DateTime, DateTime)?>((0xA417, later, later), card.Info("SAVE/data.bin"));
+        Assert.Equal((BayPathClass.Never, Starts), (launcherFile.Class, launcherFile.Reason));
+        Assert.Equal((BayPathClass.Never, Starts), (holdingOne.Class, holdingOne.Reason));
+        Assert.Equal<(ushort, DateTime, DateTime)?>((FakeCard.FolderMode, later, later), card.Info("BOOT"));
+        Assert.Equal(BayWire.StatusInvalid, launchersPlace.Status);
+        Assert.Equal([1], card.File("BOOT/BOOT.ELF"));
+    }
+
+    [Fact]
+    public async Task ACutWriteOfANewCardFileLeavesNothingAndACommittedOneStays()
+    {
+        using var bay = new FakeLoadoutBay { HangUpOn = (BayWire.CommandPathCommit, 1) };
+        var card = new FakeCard().WithFolder("SAVE", Saved);
+        bay.Cards[0] = card;
+        using (var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port))
+        {
+            await Assert.ThrowsAsync<LoadoutBayException>(() => client.WriteNewCardFileAsync("mc0:/SAVE/a.bin", new byte[] { 1 }, confirmed: true, null));
+        }
+
+        bay.HangUpAfterDoing = true;
+        bay.HangUpOn = (BayWire.CommandPathCommit, 2);
+        using (var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port))
+        {
+            await Assert.ThrowsAsync<LoadoutBayException>(() => client.WriteNewCardFileAsync("mc0:/SAVE/b.bin", new byte[] { 2 }, confirmed: true, null));
+        }
+
+        using (var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port))
+        {
+            Assert.Equal(["b.bin"], (await client.ListPathAsync("mc0:/SAVE")).Select(entry => entry.Name));
+        }
+
+        Assert.Equal(["b.bin"], card.Names("SAVE"));
+    }
+
+    [Fact]
+    public async Task ASwappedCardRefusesEveryChangeUntilTheConnectionEnds()
+    {
+        using var bay = new FakeLoadoutBay();
+        var first = new FakeCard().WithFolder("ONE", Saved);
+        var other = new FakeCard().WithFolder("TWO", Saved);
+        bay.Cards[0] = first;
+        bay.SwapCard(0, other, afterRequests: 1);
+        using (var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port))
+        {
+            await client.MakeFolderAsync("mc0:/A", confirmed: true);
+            await Assert.ThrowsAsync<BayCardSwappedException>(() => client.MakeFolderAsync("mc0:/B", confirmed: true));
+            Assert.Equal(["TWO"], (await client.ListPathAsync("mc0:/")).Select(entry => entry.Name));
+            Assert.True((await client.GetCardInfoAsync())[0].Swapped);
+            await Assert.ThrowsAsync<BayCardSwappedException>(() => client.MakeFolderAsync("mc0:/C", confirmed: true));
+        }
+
+        using (var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port))
+        {
+            Assert.False((await client.GetCardInfoAsync())[0].Swapped);
+            await client.MakeFolderAsync("mc0:/D", confirmed: true);
+        }
+
+        Assert.Equal(["ONE", "A"], first.Names(string.Empty));
+        Assert.Equal(["TWO", "D"], other.Names(string.Empty));
+    }
+
+    [Fact]
+    public async Task ACardSwappedBetweenConnectionsIsTheNextConnectionsOwnCard()
+    {
+        // Loadout Bay forgets the slots when a connection ends (paths.c paths_cards_forget), and the next connection's
+        // first look has nothing to compare the card with: Loadout reads it again on that connection.
+        using var bay = new FakeLoadoutBay();
+        var first = new FakeCard();
+        var other = new FakeCard();
+        bay.Cards[0] = first;
+        bay.SwapCard(0, other);
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+
+        await client.MakeFolderAsync("mc0:/A", confirmed: true);
+
+        Assert.False((await client.GetCardInfoAsync())[0].Swapped);
+        Assert.Equal(["A"], other.Names(string.Empty));
+        Assert.Empty(first.Names(string.Empty));
+    }
+
+    [Fact]
+    public async Task ACardSwappedWithinAConnectionAfterItsSetupRefusesItsChanges()
+    {
+        using var bay = new FakeLoadoutBay();
+        var other = new FakeCard().WithFolder("TWO", Saved);
+        bay.Cards[0] = new FakeCard().WithFolder("ONE", Saved);
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+        Assert.Equal(["ONE"], (await client.ListPathAsync("mc0:/")).Select(entry => entry.Name));
+
+        bay.SwapCard(0, other);
+
+        await Assert.ThrowsAsync<BayCardSwappedException>(() => client.MakeFolderAsync("mc0:/A", confirmed: true));
+        Assert.Equal(["TWO"], (await client.ListPathAsync("mc0:/")).Select(entry => entry.Name));
+        Assert.True((await client.GetCardInfoAsync())[0].Swapped);
+        Assert.Equal(["TWO"], other.Names(string.Empty));
+    }
+
+    [Fact]
+    public async Task ACardInfoBeforeTheSetupIsFoundTakesASwapWithoutASign()
+    {
+        // CARD_INFO before the connection's first PATH command looks at the slots with nothing to compare (paths.c's
+        // look counts only once the setup's baseline was taken): the swap it meets is that connection's own card.
+        using var bay = new FakeLoadoutBay();
+        var other = new FakeCard();
+        bay.Cards[0] = new FakeCard();
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+        bay.SwapCard(0, other);
+
+        var slots = await client.GetCardInfoAsync();
+        await client.MakeFolderAsync("mc0:/A", confirmed: true);
+
+        Assert.False(slots[0].Swapped);
+        Assert.Equal(["A"], other.Names(string.Empty));
+    }
+
+    [Fact]
+    public async Task ACardSwappedBeforeTheSetupIsFoundIsTheConnectionsOwnCard()
+    {
+        // The setup's own looks at the slots, at the connection's first PATH command, take the swap with nothing to
+        // compare it with (paths.c's baseline): that command goes through on the card now in the slot.
+        using var bay = new FakeLoadoutBay();
+        var other = new FakeCard();
+        bay.Cards[0] = new FakeCard();
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+        bay.SwapCard(0, other);
+
+        await client.MakeFolderAsync("mc0:/A", confirmed: true);
+
+        Assert.False((await client.GetCardInfoAsync())[0].Swapped);
+        Assert.Equal(["A"], other.Names(string.Empty));
+    }
+
+    [Fact]
+    public async Task APathFilesCardSetsAModeOnlyWhereThePlaceIsTheCardsQuestion()
+    {
+        // The older emulation, by PathFiles and the Guard function, follows PATH_SETINFO's rule as the fake cards do.
+        using var bay = new FakeLoadoutBay();
+        const string Starts = "A launcher starts this file.";
+        bay.PathFolders.UnionWith(["mc1:", "mc1:/BOOT", "mc1:/SAVE"]);
+        bay.PathFiles["mc1:/BOOT/BOOT.ELF"] = [1];
+        bay.PathFiles["mc1:/SAVE/data.bin"] = [2];
+        bay.Guard = (path, yes) => path == "mc1:/BOOT/BOOT.ELF" && !yes ? (BayWire.StatusCancelled, Starts)
+            : path.StartsWith("mc1:/", StringComparison.Ordinal) && !yes ? (BayWire.StatusCancelled, FakeCard.CardQuestion)
+            : (0, string.Empty);
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+
+        var launcherFile = await Assert.ThrowsAsync<BayGuardException>(() => client.SetPathInfoAsync("mc1:/BOOT/BOOT.ELF", null, null, 0x7, confirmed: true));
+        var holdingOne = await Assert.ThrowsAsync<BayGuardException>(() => client.SetPathInfoAsync("mc1:/BOOT", null, null, 0x7, confirmed: true));
+        await client.SetPathInfoAsync("mc1:/BOOT", Saved, Saved, 0, confirmed: true);
+        await client.SetPathInfoAsync("mc1:/SAVE/data.bin", Saved, Saved, 0x7, confirmed: true);
+
+        Assert.Equal((BayPathClass.Never, Starts), (launcherFile.Class, launcherFile.Reason));
+        Assert.Equal((BayPathClass.Never, Starts), (holdingOne.Class, holdingOne.Reason));
+        Assert.Equal(["mc1:/BOOT", "mc1:/SAVE/data.bin"], bay.PathInfos.Select(info => info.Path));
+    }
+
+    [Fact]
+    public async Task ARequestFindingBothAFakeCardAndPathFilesFailsAndIsRecorded()
+    {
+        var bay = new FakeLoadoutBay();
+        bay.Cards[0] = new FakeCard();
+        bay.PathFolders.Add("mc0:");
+        using (var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port))
+        {
+            var misuse = await Assert.ThrowsAsync<LoadoutBayException>(() => client.ListPathAsync("mc0:/"));
+
+            // The fake goes on serving, on the same connection.
+            Assert.Equal(BayWire.StatusInvalid, misuse.Status);
+            Assert.Equal(BayCardKind.Ps2, (await client.GetCardInfoAsync())[0].Kind);
+        }
+
+        Assert.Single(bay.Misuses);
+        Assert.ThrowsAny<Exception>(bay.Dispose);
+    }
+
+    [Fact]
+    public async Task ACardTakenOutAfterSomeRequestsIsNoCardAndKeepsWhatWasWritten()
+    {
+        using var bay = new FakeLoadoutBay();
+        var card = new FakeCard().WithFolder("SAVE", Saved);
+        bay.Cards[0] = card;
+        card.TakeOutAfter(2);
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+        var content = new byte[(2 * BayWire.FileChunkMaxBytes) + 10];
+
+        var error = await Assert.ThrowsAsync<LoadoutBayException>(() => client.WriteNewCardFileAsync("mc0:/SAVE/big.bin", content, confirmed: true, null));
+
+        Assert.Equal(BayWire.StatusNoDevice, error.Status);
+        Assert.Equal(BayCardKind.None, (await client.GetCardInfoAsync())[0].Kind);
+        client.Dispose();
+        Assert.Equal(BayWire.PathFirstChunkMaxBytes + BayWire.FileChunkMaxBytes, card.File("SAVE/big.bin")!.Length);
+    }
+
+    [Fact]
+    public async Task AFullCardRefusesTheChunkPastItsRoomAndTheFileGoes()
+    {
+        using var bay = new FakeLoadoutBay();
+        var card = new FakeCard().WithFolder("SAVE", Saved);
+        card.FullAfter(100);
+        bay.Cards[0] = card;
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+
+        var full = await Assert.ThrowsAsync<LoadoutBayException>(() => client.WriteNewCardFileAsync("mc0:/SAVE/a.bin", new byte[200], confirmed: true, null));
+
+        Assert.Equal(BayWire.StatusNoSpace, full.Status);
+        Assert.Empty(card.Names("SAVE"));
+    }
+
+    [Fact]
+    public async Task PathTreeOnAFakeCardGivesTheStrictestPlaceInside()
+    {
+        using var bay = new FakeLoadoutBay();
+        const string Boot = "The PS2 can start from a file inside this folder on this memory card.";
+        bay.Cards[0] = new FakeCard { Places = path => path.StartsWith("BOOT/", StringComparison.Ordinal) ? (BayPathClass.Never, Boot) : (BayPathClass.Free, string.Empty) }
+            .WithFolder("BOOT", Saved)
+            .WithFile("BOOT/BOOT.ELF", new byte[10], Saved)
+            .WithFolder("SAVE", Saved)
+            .WithFile("SAVE/a.bin", new byte[20], Saved);
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+
+        var boot = await client.CountTreeAsync("mc0:/BOOT", null);
+        var save = await client.CountTreeAsync("mc0:/SAVE", null);
+        var refused = await Assert.ThrowsAsync<BayGuardException>(() => client.DeletePathAsync("mc0:/BOOT", confirmed: true));
+
+        Assert.Equal(new BayTreeCount(1, 0, 10, 0, 0, null, BayPathClass.Never, Boot, true), boot);
+        Assert.Equal(new BayTreeCount(1, 0, 20, 0, 0, null, BayPathClass.Confirm, FakeCard.CardQuestion, true), save);
+        Assert.Equal(BayPathClass.Never, refused.Class);
     }
 
     private sealed class SynchronousProgress<T>(Action<T> report) : IProgress<T>

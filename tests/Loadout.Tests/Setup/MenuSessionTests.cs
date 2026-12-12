@@ -953,9 +953,9 @@ public sealed class MenuSessionTests : IDisposable
         var morning = new DateTimeOffset(2026, 11, 26, 9, 0, 0, TimeSpan.Zero);
         var first = Latin1(MenuText("Browser|OSDSYS"));
         var second = Latin1(MenuText("Browser|OSDSYS", "Launch disc|FASTBOOT"));
-        var older = SetupCopies.Keep(store, SetupCopies.SaveFolder(copies, morning), FreeHdBootCnf, first, morning);
-        var newer = SetupCopies.Keep(store, SetupCopies.SaveFolder(copies, morning.AddDays(1)), FreeHdBootCnf, second, morning.AddDays(1));
-        SetupCopies.Keep(store, SetupCopies.SaveFolder(copies, morning.AddDays(2)), DiskSettings, first, morning.AddDays(2));
+        var older = SetupCopies.Keep(store, SetupCopies.SaveFolder(copies, morning), FreeHdBootCnf, first, morning, consoleKey: null);
+        var newer = SetupCopies.Keep(store, SetupCopies.SaveFolder(copies, morning.AddDays(1)), FreeHdBootCnf, second, morning.AddDays(1), consoleKey: null);
+        SetupCopies.Keep(store, SetupCopies.SaveFolder(copies, morning.AddDays(2)), DiskSettings, first, morning.AddDays(2), consoleKey: null);
 
         var snapshot = FreeHdBoot(MenuText("Browser|OSDSYS"), []);
         var versions = MenuSession.OlderVersions(store, Only(snapshot));

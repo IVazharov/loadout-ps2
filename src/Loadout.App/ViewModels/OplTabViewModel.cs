@@ -785,7 +785,7 @@ public sealed class OplTabViewModel : ObservableObject, ISetupTab, IDisposable
     private async Task SaveAsync()
     {
         HidePassword();
-        if (_busy || Form is not { CanSave: true } form || _setup.Snapshot is not { } read || !_setup.ShowsTabs || !_setup.IsIdle || _setup.BayIsBusy())
+        if (_busy || Form is not { CanSave: true } form || _setup.Snapshot is not { } read || !_setup.HasRead || !_setup.IsIdle || _setup.BayIsBusy())
         {
             return;
         }
@@ -831,6 +831,12 @@ public sealed class OplTabViewModel : ObservableObject, ISetupTab, IDisposable
                     var changed = OplTexts.NotSaved(result, form, Follow(form, after ?? result.Reread ?? read));
                     _setup.Show(this, PageStatus.Warn(changed.Headline, changed.Detail), log: false);
                     break;
+                case SaveOutcome.Cancelled:
+                    // Cancel while it waited for Loadout Bay: nothing was sent, nor read again, and the form keeps its
+                    // changes as they are.
+                    var (cancelled, kept) = OplTexts.NotSaved(result, form);
+                    _setup.Show(this, PageStatus.Warn(cancelled, kept));
+                    break;
                 default:
                     // The read after it may find OPL reading another file, as when the one saved to is gone: the changes
                     // are dropped then. With its card or stick out they stay for it (OplForm.Away), as O13 says, a Warn:
@@ -852,12 +858,12 @@ public sealed class OplTabViewModel : ObservableObject, ISetupTab, IDisposable
     // Restore previous settings…: the versions, the picker, then the version chosen written back as a save is (O18).
     private async Task RestoreAsync()
     {
-        if (_busy || !CanRestore || Form is not { } form || _setup.Snapshot is not { } read || !_setup.ShowsTabs || _setup.BayIsBusy())
+        if (_busy || !CanRestore || Form is not { } form || _setup.Snapshot is not { } read || !_setup.HasRead || _setup.BayIsBusy())
         {
             return;
         }
 
-        RestoreList list;
+        RestoreList? list;
         SetBusy(true);
         try
         {
@@ -873,6 +879,14 @@ public sealed class OplTabViewModel : ObservableObject, ISetupTab, IDisposable
         finally
         {
             Ended();
+        }
+
+        if (list is null)
+        {
+            // Cancel while the read waited for Loadout Bay: nothing was read, and nothing changed.
+            // UX-073: nothing chosen yet, so nothing was restored.
+            _setup.Show(this, PageStatus.Warn(SetupTexts.NothingRestored.Headline, SetupTexts.NothingRestored.Detail));
+            return;
         }
 
         var (versions, leftOut) = list;
@@ -935,8 +949,10 @@ public sealed class OplTabViewModel : ObservableObject, ISetupTab, IDisposable
                 // As the other paths: changes left (a half-filled address box) are dropped with their words when OPL reads
                 // another file now. O15 counts OPL's icon and its folder as the read restored over has them.
                 var dropped = (after ?? result.Reread) is { } now ? OplTexts.Dropped(form, Follow(form, now)) : null;
+                // A Cancel while it waited for Loadout Bay sent nothing; SetupSaver logged no line for it, so this one is.
                 var (headline, detail) = OplTexts.NotRestored(result, chosen.Files, read, dropped);
-                _setup.Show(this, result.Outcome is SaveOutcome.ChangedOnPs2 or SaveOutcome.PlaceGone ? PageStatus.Warn(headline, detail) : PageStatus.Error(headline, detail), log: false);
+                var cancelled = result.Outcome == SaveOutcome.Cancelled;
+                _setup.Show(this, result.Outcome is SaveOutcome.ChangedOnPs2 or SaveOutcome.PlaceGone || cancelled ? PageStatus.Warn(headline, detail) : PageStatus.Error(headline, detail), log: cancelled);
             }
 
             _read = _setup.Snapshot;

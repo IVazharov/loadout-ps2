@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using Loadout.Apps;
 using Loadout.Bay;
+using Loadout.Cards;
 
 namespace Loadout.Setup;
 
@@ -167,10 +168,13 @@ public static partial class OplFiles
 
     /// <summary>
     /// The room OPL's icon and its folder still take on a memory card for a write of a file at <paramref name="path"/>
-    /// into <c>mc0:/OPL</c> or <c>mc1:/OPL</c>, in whole clusters, beside the file's own: while the folder isn't there as
-    /// <paramref name="snapshot"/> read it and <paramref name="done"/> (<see cref="SaveResult.Prepared"/>) doesn't hold
-    /// it, <see cref="NewFolderBytes"/> less a settings file's cluster; else each of OPL's icon files the folder's listing
-    /// lacks and <paramref name="done"/> doesn't hold. None for another place, or a folder the read has no listing of.
+    /// into <c>mc0:/OPL</c> or <c>mc1:/OPL</c>, in whole clusters, beside the file's own, as the PS2's card driver counts
+    /// it (<see cref="CardRoom"/>): while the folder isn't there as <paramref name="snapshot"/> read it and
+    /// <paramref name="done"/> (<see cref="SaveResult.Prepared"/>) doesn't hold it, <see cref="NewFolderBytes"/> less a
+    /// settings file's cluster; else each of OPL's icon files the folder's listing lacks and <paramref name="done"/>
+    /// doesn't hold, and the clusters the folder's entries grow by (<see cref="CardRoom.RootKb"/>'s rule on that folder)
+    /// with an entry for each of them and for the file when it is new there. None for another place, or a folder the read
+    /// has no listing of.
     /// </summary>
     internal static long IconRoom(SetupSnapshot snapshot, string path, IReadOnlyCollection<string> done)
     {
@@ -187,6 +191,7 @@ public static partial class OplFiles
             return NewFolderBytes - ClusterBytes;
         }
 
+        // A folder the save made holds only "." and "..", which no listing names.
         IReadOnlyList<BayPathEntry> entries = [];
         if (there)
         {
@@ -198,10 +203,12 @@ public static partial class OplFiles
             entries = listed;
         }
 
+        bool Listed(string name) => entries.Any(entry => !entry.IsFolder && string.Equals(entry.Name, name, StringComparison.Ordinal));
         (string Name, int Bytes)[] icons = [("icon.sys", IconSysBytes.Value.Length), ("opl.icn", OplIcnBytes.Value.Length)];
-        return icons
-            .Where(icon => !Done(folder + "/" + icon.Name) && !entries.Any(entry => !entry.IsFolder && string.Equals(entry.Name, icon.Name, StringComparison.Ordinal)))
-            .Sum(icon => Clusters(icon.Bytes));
+        var missing = icons.Where(icon => !Listed(icon.Name) && !Done(folder + "/" + icon.Name)).ToList();
+        var made = icons.Count(icon => !Listed(icon.Name) && Done(folder + "/" + icon.Name));
+        var added = missing.Count + (Listed(SetupSaver.NameOf(path)) ? 0 : 1);
+        return missing.Sum(icon => Clusters(icon.Bytes)) + (long)CardRoom.RootKb(entries.Count + made, added) * ClusterBytes;
     }
 
     /// <summary>
@@ -378,15 +385,17 @@ public static partial class OplFiles
 
     // Each place OPL looks for its settings, in its order for an OPL started from device (Order's: memory card 1, memory
     // card 2, which OPL looks at only while memory card 1 has no OPL folder, then AfterCard's); each with the file Save
-    // would make there, or none and why not, after the colon of "… isn't offered:": its device out, or a place Loadout
-    // doesn't change (the guard never does, a multi-install card).
+    // would make there, or none and why not, after the colon of "… isn't offered:": its device out (for a card, as
+    // CARD_INFO tells it: "it isn't formatted.", "it isn't a PS2 memory card."), or a place Loadout doesn't change (the
+    // guard never does, a multi-install card).
     private static List<Candidate> Candidates(SetupSnapshot snapshot, OplPlace? device)
     {
         const string Out = "it isn't in the PS2.";
+        string CardOut(int slot) => "it " + snapshot.CardOut(slot) + ".";
         Candidate[] places =
         [
-            snapshot.Card1 ? new Candidate(OplPlace.Card1, CardFile(OplPlace.Card1), string.Empty) : new Candidate(OplPlace.Card1, null, Out),
-            !snapshot.Card2 ? new Candidate(OplPlace.Card2, null, Out)
+            snapshot.Card1 ? new Candidate(OplPlace.Card1, CardFile(OplPlace.Card1), string.Empty) : new Candidate(OplPlace.Card1, null, CardOut(0)),
+            !snapshot.Card2 ? new Candidate(OplPlace.Card2, null, CardOut(1))
                 : snapshot.Card1HasOplFolder ? new Candidate(OplPlace.Card2, null, "OPL looks only at memory card 1, which has an OPL folder.")
                 : new Candidate(OplPlace.Card2, CardFile(OplPlace.Card2), string.Empty),
             .. AfterCard(snapshot, device).Select(after => after.Path is { } path && (after.Place != OplPlace.Stick || snapshot.Stick)

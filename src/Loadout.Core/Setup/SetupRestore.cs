@@ -213,6 +213,38 @@ public static class SetupRestore
         return new RestoreList(SameMinute(listed), leftOut);
     }
 
+    /// <summary>
+    /// <see cref="VersionsAsync"/> through Loadout Bay at <paramref name="host"/>, on a connection of its own made in PS2
+    /// Setup's turn of Loadout Bay (<see cref="BayTurn"/>, <see cref="BayUse.Setup"/>) and closed, with the turn given back,
+    /// as soon as the versions are read: <paramref name="waiting"/> hears the wait as
+    /// <see cref="BayTurn.TakeAsync(BayUse, IProgress{BayUse?}, CancellationToken)"/> says, and <paramref name="stopWaiting"/>
+    /// (the page's Cancel) stops only the wait: null, nothing read. Once the turn comes, the read isn't stopped.
+    /// </summary>
+    /// <exception cref="LoadoutBayException">Loadout Bay couldn't be reached, or as <see cref="VersionsAsync"/>.</exception>
+    public static async Task<RestoreList?> VersionsInTurnAsync(
+        BayTurn turn,
+        IProgress<BayUse?>? waiting,
+        string host,
+        SetupSnapshot snapshot,
+        IReadOnlyList<string> paths,
+        SetupCopyStore store,
+        Func<byte[], bool> readable,
+        CancellationToken stopWaiting,
+        int port = BayWire.Port)
+    {
+        ArgumentNullException.ThrowIfNull(turn);
+
+        // The caller's context is kept, as the page's own code would keep it.
+        using var held = await turn.TakeOrNullAsync(BayUse.Setup, waiting, stopWaiting).ConfigureAwait(true);
+        if (held is null)
+        {
+            return null;
+        }
+
+        using var bay = await LoadoutBayClient.ConnectAsync(host, port).ConfigureAwait(true);
+        return await VersionsAsync(bay, snapshot, paths, store, readable, CancellationToken.None).ConfigureAwait(true);
+    }
+
     // Two versions dated in the same minute by two saves within it (not one save's backup and copies) are told apart by the side of that minute's first
     // change (U2): the older, the file just before it, "Just before the change of 28 Nov 2026 at 20:23", the newer, the file
     // the next change replaced, "Just after the change of 28 Nov 2026 at 20:23", each with its place and its reason.

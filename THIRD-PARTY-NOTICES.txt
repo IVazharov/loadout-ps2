@@ -1825,8 +1825,9 @@ PS2SDK
 
 Libraries: libkernel, libcglue, libps2ip, libfileXio, libpad, libpatches,
 libelf-loader2, and netman. IOP modules: iomanX, fileXio, bdm, bdmfs_fatfs, usbd,
-usbmass_bd, ps2dev9, netman, smap, ps2atad, ps2fs, and the hard disk driver
-(ps2/third_party/ps2sdk-apa). Licence: Academic Free License 2.0, whose text is
+usbmass_bd, ps2dev9, netman, ps2atad, ps2fs, the hard disk driver
+(ps2/third_party/ps2sdk-apa), and the network adapter's driver, smap
+(ps2/third_party/ps2sdk-smap). Licence: Academic Free License 2.0, whose text is
 given above for gsKit and dmaKit.
 
 GCC's runtime library is used under the GCC Runtime Library Exception.

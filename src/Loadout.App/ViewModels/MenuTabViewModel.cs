@@ -778,7 +778,7 @@ public sealed class MenuTabViewModel : ObservableObject, ISetupTab, IDisposable
     private async Task SaveAsync()
     {
         if (_busy || Menu is not { } menu || Session is not { CanSave: true } session || _shown is not { } shown
-            || _setup.Snapshot is not { } read || !_setup.ShowsTabs || !_setup.IsIdle || _setup.BayIsBusy())
+            || _setup.Snapshot is not { } read || !_setup.HasRead || !_setup.IsIdle || _setup.BayIsBusy())
         {
             return;
         }
@@ -823,6 +823,12 @@ public sealed class MenuTabViewModel : ObservableObject, ISetupTab, IDisposable
                     var (changed, again) = MenuTexts.ChangedOnPs2(menu);
                     _setup.Show(this, PageStatus.Warn(changed, again), log: false);
                     break;
+                case SaveOutcome.Cancelled:
+                    // Cancel while it waited for Loadout Bay: nothing was sent, nor read again, and the menu keeps its
+                    // changes as they are.
+                    var (cancelled, kept) = MenuTexts.NotSaved(result, menu, files);
+                    _setup.Show(this, PageStatus.Warn(cancelled, kept));
+                    break;
                 default:
                     // The changes stay over the read after it while the menu's files are as they were.
                     if (after is not null)
@@ -846,12 +852,12 @@ public sealed class MenuTabViewModel : ObservableObject, ISetupTab, IDisposable
     // Restore previous menu…: the versions, the picker, then the version chosen written back as a save is (L14).
     private async Task RestoreAsync()
     {
-        if (_busy || !CanRestore || Menu is not { } menu || _setup.Snapshot is not { } read || !_setup.ShowsTabs || _setup.BayIsBusy())
+        if (_busy || !CanRestore || Menu is not { } menu || _setup.Snapshot is not { } read || !_setup.HasRead || _setup.BayIsBusy())
         {
             return;
         }
 
-        RestoreList list;
+        RestoreList? list;
         SetBusy(true);
         try
         {
@@ -867,6 +873,14 @@ public sealed class MenuTabViewModel : ObservableObject, ISetupTab, IDisposable
         finally
         {
             Ended();
+        }
+
+        if (list is null)
+        {
+            // Cancel while the read waited for Loadout Bay: nothing was read, and nothing changed.
+            var (stopped, nothing) = SetupTexts.NothingRestored;
+            _setup.Show(this, PageStatus.Warn(stopped, nothing));
+            return;
         }
 
         var (versions, leftOut) = list;
@@ -926,8 +940,10 @@ public sealed class MenuTabViewModel : ObservableObject, ISetupTab, IDisposable
                     Take(now, fresh: result.Outcome == SaveOutcome.ChangedOnPs2 ? menu.Id : null);
                 }
 
+                // A Cancel while it waited for Loadout Bay sent nothing; SetupSaver logged no line for it, so this one is.
                 var (headline, detail) = MenuTexts.NotRestored(result, menu, chosen.Files);
-                _setup.Show(this, result.Outcome is SaveOutcome.ChangedOnPs2 or SaveOutcome.PlaceGone ? PageStatus.Warn(headline, detail) : PageStatus.Error(headline, detail), log: false);
+                var cancelled = result.Outcome == SaveOutcome.Cancelled;
+                _setup.Show(this, result.Outcome is SaveOutcome.ChangedOnPs2 or SaveOutcome.PlaceGone || cancelled ? PageStatus.Warn(headline, detail) : PageStatus.Error(headline, detail), log: cancelled);
             }
 
             _read = _setup.Snapshot;

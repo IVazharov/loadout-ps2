@@ -574,6 +574,40 @@ public sealed class McImageTests
         Assert.False(McImage.Open(image).Check.Ok);
     }
 
+    /// <summary>A card without ECC, as OPL keeps one, gets the ECC of every page, erased ones too, and nothing is checked.</summary>
+    [Theory]
+    [InlineData(8)]
+    [InlineData(16)]
+    [InlineData(32)]
+    [InlineData(64)]
+    public void WithEccAddsEccToEveryPage(int megabytes)
+    {
+        var plain = VmcImage.Create(megabytes, Now);
+        var image = McImage.WithEcc(plain);
+
+        Assert.Equal(plain.Length / 512 * 528, image.Length);
+        Assert.True(CardFixtureBuilder.WithoutEcc(image).AsSpan().SequenceEqual(plain));
+        var spare = new byte[16];
+        for (var at = 0; at < image.Length; at += 528)
+        {
+            McEcc.Compute(image.AsSpan(at, 512), spare);
+            Assert.True(image.AsSpan(at + 512, 16).SequenceEqual(spare));
+        }
+
+        var card = McImage.Open(image);
+        Assert.True(card.HasEcc);
+        Assert.Equal(megabytes, card.Megabytes);
+        Assert.Equal(Whole, card.Check);
+        Assert.Equal(8650752, McImage.WithEcc(VmcImage.Create(8, Now)).Length);
+
+        // A damaged card keeps its data; one with ECC comes back byte for byte; a file of another size isn't a card.
+        var damaged = CardFixtureBuilder.Damaged(CardFixtureBuilder.WithoutEcc(CardFixtureBuilder.Saves), Damage.ChainLoops);
+        Assert.True(CardFixtureBuilder.WithoutEcc(McImage.WithEcc(damaged)).AsSpan().SequenceEqual(damaged));
+        Assert.False(McImage.Open(McImage.WithEcc(damaged)).Check.Ok);
+        Assert.True(McImage.WithEcc(CardFixtureBuilder.Saves).AsSpan().SequenceEqual(CardFixtureBuilder.Saves));
+        Assert.Throws<McFormatException>(() => McImage.WithEcc([1, 2, 3]));
+    }
+
     // A name's bytes one character each: Shift-JIS, also with the second bytes a path on a card can't carry, 0x5C and 0x7C.
     [Theory]
     [InlineData("\u0082\u00A0", "%82%A0")]

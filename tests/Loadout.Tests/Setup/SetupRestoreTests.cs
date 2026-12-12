@@ -67,7 +67,40 @@ public sealed class SetupRestoreTests : IDisposable
     private SetupCopy[] KeepSave(SetupCopyStore store, DateTimeOffset when, params (string Path, byte[] Content)[] files)
     {
         var folder = SetupCopies.SaveFolder(Copies, when);
-        return [.. files.Select(file => SetupCopies.Keep(store, folder, file.Path, file.Content, when))];
+        return [.. files.Select(file => SetupCopies.Keep(store, folder, file.Path, file.Content, when, consoleKey: null))];
+    }
+
+    [Fact]
+    public async Task TheVersionsReadWaitsForLoadoutBayAndACancelReadsNothing()
+    {
+        using var bay = new FakeLoadoutBay().WithHardDisk().WithCard(1, oplFolder: true).WithFile(CardSettings, Current).WithFile(CardSettings + ".bak", Before);
+        var snapshot = await ReadAsync(bay);
+        var store = Store();
+        KeepSave(store, Evening, (CardSettings, Older));
+        var turn = new BayTurn();
+        var artwork = await turn.TakeAsync(BayUse.Artwork, CancellationToken.None);
+        var asked = bay.Commands.Count;
+        using var stop = new CancellationTokenSource();
+
+        var reading = SetupRestore.VersionsInTurnAsync(turn, null, Host, snapshot, [CardSettings], store, OplReads, stop.Token, bay.Port);
+        Assert.False(reading.IsCompleted);
+        stop.Cancel();
+
+        // Null: stopped before it connected.
+        Assert.Null(await reading.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(asked, bay.Commands.Count);
+
+        // Asked again, it waits its turn, then lists as before, and gives the turn back.
+        var again = SetupRestore.VersionsInTurnAsync(turn, null, Host, snapshot, [CardSettings], store, OplReads, CancellationToken.None, bay.Port);
+        Assert.False(again.IsCompleted);
+        artwork.Dispose();
+        var list = await again;
+        Assert.NotNull(list);
+        Assert.Null(turn.Holder);
+        var direct = await ListAsync(bay, snapshot, [CardSettings], store);
+        Assert.Equal(direct.LeftOut, list.LeftOut);
+        Assert.Equal(direct.Versions.Select(version => version.Label), list.Versions.Select(version => version.Label));
+        Assert.Equal(2, list.Versions.Count);
     }
 
     [Fact]

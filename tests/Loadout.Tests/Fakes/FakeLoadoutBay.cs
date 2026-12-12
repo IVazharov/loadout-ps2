@@ -1,9 +1,12 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using Loadout.Bay;
+using Loadout.Cards;
+using Loadout.Vmc;
 
 namespace Loadout.Fakes;
 
@@ -30,6 +33,7 @@ public sealed class FakeLoadoutBay : IDisposable
         Version = version;
         Disk = disk;
         ReplyMagic = replyMagic ?? BayWire.Magic;
+        Cards = new FakeCardSlots(this);
         _listener.Start();
         _dataListener.Start();
         _serveTask = Task.Run(ServeAsync);
@@ -110,7 +114,10 @@ public sealed class FakeLoadoutBay : IDisposable
     /// <summary>True for a <c>conf_hdd.cfg</c> Loadout Bay won't use: every file command is refused with -ENOTDIR.</summary>
     public bool BadOplPartitionName { get; set; }
 
-    /// <summary>What FILE_RUNS answers for a file; 2 (its inode and one run of data) when not set.</summary>
+    /// <summary>
+    /// What FILE_RUNS answers for a file; 2 (its inode and one run of data) when not set. A card in OPL's <c>VMC</c> folder
+    /// that <see cref="PathFiles"/> holds (<c>hdd0:+OPL/VMC/&lt;name&gt;.bin</c>) is counted as one in <see cref="Files"/>.
+    /// </summary>
     public Dictionary<(BayFolder Folder, string Name), int> FileRuns { get; } = [];
 
     /// <summary>What FILE_SPACE answers: the free bytes in OPL's partition. Files written here don't change it.</summary>
@@ -208,6 +215,82 @@ public sealed class FakeLoadoutBay : IDisposable
     /// <summary>Each PATH_SETINFO request taken: its path, flags, created and modified times (seconds since 2000, 0 to leave) and mode.</summary>
     public List<(string Path, uint Flags, uint Created, uint Modified, uint Mode)> PathInfos { get; } = [];
 
+    /// <summary>Each PATH_READ request taken: its path, offset and the bytes it asked for.</summary>
+    public List<(string Path, uint Offset, uint Length)> PathReads { get; } = [];
+
+    /// <summary>
+    /// The memory cards in the two slots as file systems (<see cref="FakeCard"/>): a slot that holds one serves the PATH
+    /// commands on its device (<c>mc0:/</c>, <c>mc1:/</c>) from it, and once either holds one, CARD_INFO tells both from
+    /// them (a slot without one has no card), else it answers <see cref="CardSlots"/>. A slot's card and
+    /// <see cref="PathFiles"/> or <see cref="PathFolders"/> under its device are never both set: setting one with the
+    /// other there throws.
+    /// </summary>
+    public FakeCardSlots Cards { get; }
+
+    /// <summary>A status CARD_INFO answers instead of its slots, such as -EIO for a look that failed; 0 answers.</summary>
+    public int CardInfoStatus { get; set; }
+
+    /// <summary>A reply CARD_INFO gives instead of its slots, such as one of the wrong size; null answers.</summary>
+    public byte[]? CardInfoPayload { get; set; }
+
+    /// <summary>Asked before PATH_LIST of a path is served: a status to answer instead, such as -EIO, or 0 to serve it.</summary>
+    public Func<string, int>? PathListStatus { get; set; }
+
+    /// <summary>
+    /// What a test set up that the fake can't serve, such as a slot with both a fake card and <see cref="PathFiles"/>: the
+    /// request fails with -EINVAL, and <see cref="Dispose"/> fails the test with these.
+    /// </summary>
+    public List<string> Misuses { get; } = [];
+
+    /// <summary>
+    /// Called with each PATH request's command and path (CONSOLE_INFO aside) as it is taken, before it is served: a test
+    /// swaps a card, takes one out or cancels at that request.
+    /// </summary>
+    public Action<uint, string>? BeforePathRequest { get; set; }
+
+    /// <summary>Called with each command as it is taken, before it is served: a test changes a card at a CARD_FORMAT.</summary>
+    public Action<uint>? BeforeCommand { get; set; }
+
+    /// <summary>
+    /// Asked after a PATH command on a fake card was served with 0: a status to answer instead, as when the card's driver
+    /// answered an error for a change it made (PCSX2's MCMAN once answered -51 so), or 0 to answer as served.
+    /// </summary>
+    public Func<uint, string, int>? StatusAfterDoing { get; set; }
+
+    private readonly (FakeCard? Card, int After)?[] _swaps = new (FakeCard?, int)?[2];
+
+    // A slot whose card the driver will tell was swapped, at the next look; and one this connection holds as swapped, whose
+    // changes get -ESTALE until the connection ends. Only a look after the connection found its setup signs a swap.
+    private readonly bool[] _swapPending = new bool[2];
+    private readonly bool[] _swapSign = new bool[2];
+    private bool _setupFound;
+
+    // The file on a fake card the connection's PATH_WRITE with the new card file flag is writing, and the .part a plain
+    // PATH_WRITE is, until their commits: the connection's end removes them, as Loadout Bay does.
+    private (FakeCard Card, string Path)? _cardNewFile;
+    private (FakeCard Card, string Path)? _cardPart;
+
+    /// <summary>
+    /// Puts <paramref name="card"/> in <paramref name="slot"/> (0 or 1) in place of the card there, or takes the card out
+    /// (null), now or once <paramref name="afterRequests"/> more requests on that slot are served. The card's driver tells the
+    /// swap once, to the next look at the slot (a command on its card, CARD_INFO), and Loadout Bay signs it as paths.c does:
+    /// only when that connection had found its setup (a PATH command or CONSOLE_INFO) before, so from that request until
+    /// the connection ends every change on the slot gets -ESTALE and CARD_INFO shows the swap. A swap a look takes before
+    /// the setup is found, the setup's own looks, and one made between connections (Loadout Bay forgets the slots when a
+    /// connection ends) are that connection's own card, with no sign.
+    /// </summary>
+    public void SwapCard(int slot, FakeCard? card, int afterRequests = 0)
+    {
+        if (afterRequests > 0)
+        {
+            _swaps[slot] = (card, afterRequests);
+            return;
+        }
+
+        Cards.Put(slot, card ?? new FakeCard(BayCardKind.None));
+        _swapPending[slot] = true;
+    }
+
     private byte[]? _elf;
     private int _elfReceived;
     private string? _pendingTag;
@@ -231,6 +314,9 @@ public sealed class FakeLoadoutBay : IDisposable
         }
 
         _stop.Dispose();
+
+        // What the test set up that the fake couldn't serve fails the test, once everything is stopped.
+        Assert.Empty(Misuses);
     }
 
     private async Task ServeAsync()
@@ -238,6 +324,10 @@ public sealed class FakeLoadoutBay : IDisposable
         while (!_stop.IsCancellationRequested)
         {
             using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
+
+            // Loadout Bay forgot the slots when the last connection ended: a card swapped since is this connection's own.
+            Array.Clear(_swapPending);
+            _setupFound = false;
             try
             {
                 await ServeSessionAsync(client.GetStream());
@@ -250,6 +340,20 @@ public sealed class FakeLoadoutBay : IDisposable
                     PathFiles.Remove(_newCardFile);
                     _newCardFile = null;
                 }
+
+                // So does one on a fake card, and a .part, unless the card was taken out or swapped meanwhile.
+                foreach (var left in new[] { _cardNewFile, _cardPart })
+                {
+                    if (left is { } file && file.Card.IsIn && Cards.Holds(file.Card))
+                    {
+                        file.Card.Remove(file.Path);
+                    }
+                }
+
+                _cardNewFile = null;
+                _cardPart = null;
+                Array.Clear(_swapSign);
+                _setupFound = false;
             }
         }
     }
@@ -282,6 +386,7 @@ public sealed class FakeLoadoutBay : IDisposable
             var request = new byte[length];
             await stream.ReadExactlyAsync(request, _stop.Token);
             Commands.Add(command);
+            BeforeCommand?.Invoke(command);
             // Any other command ends PATH_TREE's count, as Loadout Bay's.
             if (command != BayWire.CommandPathTree)
             {
@@ -343,16 +448,19 @@ public sealed class FakeLoadoutBay : IDisposable
             BinaryPrimitives.WriteInt32LittleEndian(reply.AsSpan(4), status);
             BinaryPrimitives.WriteUInt32LittleEndian(reply.AsSpan(8), (uint)payload.Length);
             payload.CopyTo(reply, BayWire.HeaderBytes);
+
+            // The new copy is recorded as started before ELF_RUN's answer goes, so a test that has the answer sees it.
+            var started = _pendingTag;
+            if (started is not null && !NewCopyNeverStarts)
+            {
+                StartedElfs.Add(_elf!);
+                RunTag = started;
+            }
+
             await stream.WriteAsync(reply, _stop.Token);
-            if (_pendingTag is not null)
+            if (started is not null)
             {
                 // Like Loadout Bay: the connection closes and the new copy answers the next one.
-                if (!NewCopyNeverStarts)
-                {
-                    StartedElfs.Add(_elf!);
-                    RunTag = _pendingTag;
-                }
-
                 _pendingTag = null;
                 return;
             }
@@ -682,7 +790,9 @@ public sealed class FakeLoadoutBay : IDisposable
             return (status, []);
         }
 
-        if (!Files.ContainsKey(key))
+        // OPL's cards the PATH commands keep, in the VMC folder of OPL's partition, count too.
+        if (!Files.ContainsKey(key)
+            && !(key.Folder == BayFolder.Vmc && PathFiles.Keys.Any(path => path.StartsWith("hdd0:", StringComparison.Ordinal) && path.EndsWith("/VMC/" + key.Name, StringComparison.Ordinal))))
         {
             return (BayWire.StatusNotFound, []);
         }
@@ -711,6 +821,8 @@ public sealed class FakeLoadoutBay : IDisposable
 
     private (int Status, byte[] Payload) PathCommand(uint command, byte[] request)
     {
+        // The connection's first PATH command or CONSOLE_INFO finds the setup.
+        FindSetup();
         if (command == BayWire.CommandConsoleInfo)
         {
             return request.Length == 0 ? (0, Encoding.UTF8.GetBytes(ConsoleInfo)) : (BayWire.StatusInvalid, []);
@@ -745,9 +857,29 @@ public sealed class FakeLoadoutBay : IDisposable
 
         var flags = BinaryPrimitives.ReadUInt32LittleEndian(request);
         PathRequests.Add((command, path, flags));
+        BeforePathRequest?.Invoke(command, path);
         var confirmed = (flags & BayWire.PathFlagConfirmed) != 0;
         var newCardFile = (flags & BayWire.PathFlagNewCardFile) != 0;
         var extra = request.AsSpan(BayWire.PathFieldsBytes);
+        if (command == BayWire.CommandPathRead)
+        {
+            PathReads.Add((path, BinaryPrimitives.ReadUInt32LittleEndian(extra), BinaryPrimitives.ReadUInt32LittleEndian(extra[4..])));
+        }
+
+        if (CardSlotOf(path) is { } slot)
+        {
+            if (Misused(slot))
+            {
+                return (BayWire.StatusInvalid, []);
+            }
+
+            if (CardRequest(slot) is { } card)
+            {
+                var served = CardCommand(slot, card, command, path, flags, extra);
+                return served.Status == 0 && StatusAfterDoing?.Invoke(command, path) is { } after and not 0 ? (after, []) : served;
+            }
+        }
+
         return command switch
         {
             BayWire.CommandPathList => PathList(path, (flags & BayWire.PathFlagAllNames) != 0, BinaryPrimitives.ReadUInt32LittleEndian(extra)),
@@ -880,6 +1012,19 @@ public sealed class FakeLoadoutBay : IDisposable
             return (BayWire.StatusInvalid, []);
         }
 
+        // A mode only where the place, and everything a folder holds, is nothing but the card's question: the Guard's
+        // Confirm by itself (a launcher's or settings file) or Never gets -EACCES with its reason, the yes or not.
+        if (mode != 0)
+        {
+            foreach (var place in PathFiles.Keys.Concat(PathFolders).Where(key => key.StartsWith(path + "/", StringComparison.Ordinal)).Prepend(path))
+            {
+                if (Guard(place, false) is { Status: not 0 } judged && judged.Reason != FakeCard.CardQuestion)
+                {
+                    return Refusal(BayWire.StatusAccessDenied, judged.Reason);
+                }
+            }
+        }
+
         if (Judge(path, (flags & BayWire.PathFlagConfirmed) != 0) is { } refusal)
         {
             return refusal;
@@ -899,6 +1044,8 @@ public sealed class FakeLoadoutBay : IDisposable
         return (0, []);
     }
 
+    // The slots: from the fake cards when a test put one in (a slot without one has none), else CardSlots; a status or a
+    // reply a test sets instead.
     private (int Status, byte[] Payload) CardInfo(byte[] request)
     {
         if (request.Length != 0)
@@ -906,14 +1053,31 @@ public sealed class FakeLoadoutBay : IDisposable
             return (BayWire.StatusInvalid, []);
         }
 
+        Look(0);
+        Look(1);
+        if (CardInfoStatus != 0)
+        {
+            return (CardInfoStatus, []);
+        }
+
+        if (CardInfoPayload is { } given)
+        {
+            return (0, given);
+        }
+
+        var slots = Cards.AnySet
+            ? [.. Enumerable.Range(0, 2).Select(i => Cards[i] is { } card
+                ? new BayCardSlot(card.Shown, card.Shown == BayCardKind.Ps2 ? card.FreeKb : 0, 0, _swapSign[i])
+                : new BayCardSlot(BayCardKind.None, 0, 0, _swapSign[i]))]
+            : CardSlots;
         var payload = new byte[BayWire.CardInfoReplyBytes];
         for (var i = 0; i < 2; i++)
         {
             var slot = payload.AsSpan(i * 16);
-            BinaryPrimitives.WriteUInt32LittleEndian(slot, (uint)CardSlots[i].Kind);
-            BinaryPrimitives.WriteUInt32LittleEndian(slot[4..], (uint)CardSlots[i].FreeKb);
-            BinaryPrimitives.WriteUInt32LittleEndian(slot[8..], (uint)CardSlots[i].SizeKb);
-            BinaryPrimitives.WriteUInt32LittleEndian(slot[12..], CardSlots[i].Swapped ? BayWire.CardFlagSwapped : 0);
+            BinaryPrimitives.WriteUInt32LittleEndian(slot, (uint)slots[i].Kind);
+            BinaryPrimitives.WriteUInt32LittleEndian(slot[4..], (uint)slots[i].FreeKb);
+            BinaryPrimitives.WriteUInt32LittleEndian(slot[8..], (uint)slots[i].SizeKb);
+            BinaryPrimitives.WriteUInt32LittleEndian(slot[12..], slots[i].Swapped ? BayWire.CardFlagSwapped : 0);
         }
 
         return (0, payload);
@@ -929,18 +1093,39 @@ public sealed class FakeLoadoutBay : IDisposable
             return (BayWire.StatusInvalid, []);
         }
 
+        FindSetup();
         CardFormats.Add((flags, slot));
+        if (Misused((int)slot))
+        {
+            return (BayWire.StatusInvalid, []);
+        }
+
+        var card = CardRequest((int)slot);
+        if (card is not null && !(card.Shown is BayCardKind.Ps2 or BayCardKind.Ps2Unformatted))
+        {
+            return (BayWire.StatusNoDevice, []);
+        }
+
+        if (card is not null && _swapSign[slot])
+        {
+            return (BayWire.StatusStale, []);
+        }
+
         var (status, reason) = FormatStatus;
         if (status == 0 && (flags & BayWire.PathFlagConfirmed) == 0)
         {
-            (status, reason) = (BayWire.StatusCancelled, "Loadout asks before it changes a memory card.");
+            (status, reason) = (BayWire.StatusCancelled, FakeCard.CardQuestion);
         }
 
         if (status != 0)
         {
-            var payload = new byte[BayWire.PathReasonBytes];
-            Encoding.UTF8.GetBytes(reason).AsSpan(0, Math.Min(Encoding.UTF8.GetByteCount(reason), BayWire.PathReasonBytes - 1)).CopyTo(payload);
-            return (status, status is BayWire.StatusAccessDenied or BayWire.StatusCancelled ? payload : []);
+            return Refusal(status, reason);
+        }
+
+        if (card is not null)
+        {
+            card.Format();
+            return (0, []);
         }
 
         var root = "mc" + slot.ToString(CultureInfo.InvariantCulture) + ":/";
@@ -979,11 +1164,12 @@ public sealed class FakeLoadoutBay : IDisposable
     private (int Status, byte[] Payload)? Judge(string path, bool confirmed)
     {
         var (status, reason) = Guard(path, confirmed);
-        if (status == 0)
-        {
-            return null;
-        }
+        return status == 0 ? null : Refusal(status, reason);
+    }
 
+    // A refusal's reply: the guard's (Never, Confirm) carries its reason, NUL-padded; any other status nothing.
+    private static (int Status, byte[] Payload) Refusal(int status, string reason)
+    {
         var payload = new byte[BayWire.PathReasonBytes];
         Encoding.UTF8.GetBytes(reason).AsSpan(0, Math.Min(Encoding.UTF8.GetByteCount(reason), BayWire.PathReasonBytes - 1)).CopyTo(payload);
         return (status, status is BayWire.StatusAccessDenied or BayWire.StatusCancelled ? payload : []);
@@ -1276,6 +1462,12 @@ public sealed class FakeLoadoutBay : IDisposable
             _tree = new TreeCount(path, under, pathClass, pathClass == BayPathClass.Free ? string.Empty : reason);
         }
 
+        return TreeReply();
+    }
+
+    // The count's next reply: two places more, and done once all are counted.
+    private (int Status, byte[] Payload) TreeReply()
+    {
         var tree = _tree!;
         tree.Counted = Math.Min(tree.Counted + 2, tree.Places.Count);
         var counted = tree.Places.Take(tree.Counted).ToList();
@@ -1309,6 +1501,616 @@ public sealed class FakeLoadoutBay : IDisposable
 
         public int Counted { get; set; }
     }
+
+    // The slot a path's device is (mc0: 0, mc1: 1), in any case, or null off the memory cards.
+    private static int? CardSlotOf(string path) =>
+        path.StartsWith("mc0:", StringComparison.OrdinalIgnoreCase) ? 0 : path.StartsWith("mc1:", StringComparison.OrdinalIgnoreCase) ? 1 : null;
+
+    // A path on a card as the card names it: its names' bytes (escapes decoded), from its root, "" for the root.
+    private static string CardPath(string path) => string.Join('/', path[4..].Split('/', StringSplitOptions.RemoveEmptyEntries).Select(BayWire.UnescapeName));
+
+    /// <summary>True when <see cref="PathFiles"/> or <see cref="PathFolders"/> hold anything on the slot's device.</summary>
+    internal bool HasPathFilesOn(int slot)
+    {
+        var device = slot == 0 ? "mc0:" : "mc1:";
+        return PathFiles.Keys.Concat(PathFolders).Any(path => path.Equals(device, StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith(device + "/", StringComparison.OrdinalIgnoreCase));
+    }
+
+    // The fake card serving a request on a slot, after the swap and the taking out a test asked for after so many requests,
+    // or null for a slot PathFiles serves.
+    private FakeCard? CardRequest(int slot)
+    {
+        // So many requests are served by the card there; the one after them meets the other.
+        if (_swaps[slot] is { } swap)
+        {
+            _swaps[slot] = swap.After == 0 ? null : swap with { After = swap.After - 1 };
+            if (swap.After == 0)
+            {
+                SwapCard(slot, swap.Card);
+            }
+        }
+
+        Look(slot);
+        var card = Cards[slot];
+        card?.CountRequest();
+        return card;
+    }
+
+    // A request on a slot a test gave both a fake card and PathFiles or PathFolders: recorded for Dispose, and answered
+    // -EINVAL, so the fake goes on serving.
+    private bool Misused(int slot)
+    {
+        if (Cards[slot] is null || !HasPathFilesOn(slot))
+        {
+            return false;
+        }
+
+        Misuses.Add("A test set both a fake card and PathFiles or PathFolders on memory card " + (slot + 1).ToString(CultureInfo.InvariantCulture) + ".");
+        return true;
+    }
+
+    // The setup, found at a connection's first PATH command or CONSOLE_INFO: its looks at both slots take a swap the driver
+    // tells them without a sign, as they have nothing to compare with yet (paths.c's baseline look).
+    private void FindSetup()
+    {
+        if (!_setupFound)
+        {
+            Array.Clear(_swapPending);
+            _setupFound = true;
+        }
+    }
+
+    // A look at a slot (a command on its card, CARD_INFO): it takes a swap the driver tells, signed until the connection ends
+    // only once the setup was found (paths.c paths_card_seen).
+    private void Look(int slot)
+    {
+        _swapSign[slot] |= _swapPending[slot] && _setupFound;
+        _swapPending[slot] = false;
+    }
+
+    // A PATH command on a fake card, as Loadout Bay serves one through the card's driver.
+    private (int Status, byte[] Payload) CardCommand(int slot, FakeCard card, uint command, string path, uint flags, ReadOnlySpan<byte> extra)
+    {
+        var at = CardPath(path);
+        var confirmed = (flags & BayWire.PathFlagConfirmed) != 0;
+        var newCardFile = (flags & BayWire.PathFlagNewCardFile) != 0;
+        if (command == BayWire.CommandPathClass)
+        {
+            // PATH_CLASS goes to no device: every change on a card is its question, or the place's own class.
+            var (placeClass, placeReason) = card.Strictest(at, inside: false);
+            var payload = new byte[BayWire.PathClassReplyBytes];
+            BinaryPrimitives.WriteUInt32LittleEndian(payload, (uint)(placeClass == BayPathClass.Free ? BayPathClass.Confirm : placeClass));
+            Encoding.UTF8.GetBytes(placeClass == BayPathClass.Free ? FakeCard.CardQuestion : placeReason).CopyTo(payload, 4);
+            return (0, payload);
+        }
+
+        if (!card.IsIn)
+        {
+            // A card taken out keeps what was being written on it: Loadout Bay can't remove it.
+            _cardNewFile = _cardNewFile?.Card == card ? null : _cardNewFile;
+            _cardPart = _cardPart?.Card == card ? null : _cardPart;
+            return (BayWire.StatusNoDevice, []);
+        }
+
+        var first = extra.Length >= 4 ? BinaryPrimitives.ReadUInt32LittleEndian(extra) : 0;
+        var second = extra.Length >= 8 ? BinaryPrimitives.ReadUInt32LittleEndian(extra[4..]) : 0;
+        return command switch
+        {
+            BayWire.CommandPathList => CardList(card, at, path, (flags & BayWire.PathFlagAllNames) != 0, first),
+            BayWire.CommandPathRead => CardRead(card, at, path, first, second),
+            BayWire.CommandPathWrite when newCardFile => CardNewFileWrite(slot, card, at, path, confirmed, first, extra[4..].ToArray()),
+            BayWire.CommandPathWrite => CardPartWrite(slot, card, at, path, confirmed, first, extra[4..].ToArray()),
+            BayWire.CommandPathCommit when newCardFile => CardNewFileCommit(slot, card, at, path, confirmed, first),
+            BayWire.CommandPathCommit => CardPartCommit(slot, card, at, confirmed, first),
+            BayWire.CommandPathMkdir => CardMkdir(slot, card, at, confirmed),
+            BayWire.CommandPathDelete => CardDelete(slot, card, at, path, confirmed),
+            BayWire.CommandPathTree => CardTree(card, at, path, first),
+            BayWire.CommandPathSetInfo => CardSetInfo(slot, card, at, path, flags, first, second, extra.Length >= 12 ? BinaryPrimitives.ReadUInt32LittleEndian(extra[8..]) : 0),
+            _ => PathText(extra) is { } to && IsMadeName(to) ? CardRename(slot, card, at, to, confirmed) : (BayWire.StatusInvalid, []),
+        };
+    }
+
+    // A change on the card in slot: null to go on, or Loadout Bay's refusal: -ESTALE while the slot holds a swap, the
+    // guard's Never (-EACCES) for the place or, with inside, anything in it, and without the yes the card's question or the
+    // place's own (-ECANCELED).
+    private (int Status, byte[] Payload)? CardChange(int slot, FakeCard card, string at, bool confirmed, bool inside)
+    {
+        if (_swapSign[slot])
+        {
+            return (BayWire.StatusStale, []);
+        }
+
+        var (placeClass, reason) = card.Strictest(at, inside);
+        return placeClass == BayPathClass.Never ? Refusal(BayWire.StatusAccessDenied, reason)
+            : confirmed ? null
+            : Refusal(BayWire.StatusCancelled, placeClass == BayPathClass.Confirm ? reason : FakeCard.CardQuestion);
+    }
+
+    // A folder's entries in the card's order, their modes in the flags' upper half (0 when the card gives none), a name a
+    // path can't carry as it is only with allNames, and then marked odd.
+    private (int Status, byte[] Payload) CardList(FakeCard card, string at, string path, bool allNames, uint first)
+    {
+        if (PathListStatus?.Invoke(path) is { } status and not 0)
+        {
+            return (status, []);
+        }
+
+        if (!card.IsFolder(at))
+        {
+            return (card.IsFile(at) ? BayWire.StatusBadOplPartition : BayWire.StatusNotFound, []);
+        }
+
+        var all = card.Children(at)
+            .Where(entry => BayWire.IsPathName(entry.Name) || (allNames && entry.Name.Length is > 0 and < BayWire.PathNameBytes && entry.Name is not ("." or "..")))
+            .ToList();
+        var page = all.Skip((int)Math.Min(first, int.MaxValue)).Take(BayWire.PathListPage).ToList();
+        var payload = new byte[8 + (page.Count * BayWire.PathEntryBytes)];
+        BinaryPrimitives.WriteUInt32LittleEndian(payload, (uint)all.Count);
+        BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(4), (uint)page.Count);
+        for (var i = 0; i < page.Count; i++)
+        {
+            var entry = payload.AsSpan(8 + (i * BayWire.PathEntryBytes));
+            Encoding.Latin1.GetBytes(page[i].Name).CopyTo(entry);
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                entry[BayWire.PathNameBytes..],
+                (page[i].IsFolder ? BayWire.PathEntryFolder : 0) | (BayWire.IsPathName(page[i].Name) ? 0 : BayWire.PathEntryOddName)
+                | (card.GivesModes ? (uint)page[i].Mode << BayWire.PathEntryModeShift : 0));
+            BinaryPrimitives.WriteUInt32LittleEndian(entry[(BayWire.PathNameBytes + 4)..], (uint)page[i].Data.Length);
+            BinaryPrimitives.WriteUInt32LittleEndian(entry[(BayWire.PathNameBytes + 8)..], Seconds(page[i].Modified));
+        }
+
+        return (0, payload);
+    }
+
+    // At most 64 KiB of a file from an offset; fewer at its end.
+    private (int Status, byte[] Payload) CardRead(FakeCard card, string at, string path, uint offset, uint length)
+    {
+        if (PathReadStatus?.Invoke(path) is { } status and not 0)
+        {
+            return (status, []);
+        }
+
+        if (card.IsFolder(at))
+        {
+            return (BayWire.StatusIsFolder, []);
+        }
+
+        if (card.Find(at) is not { } file)
+        {
+            return (BayWire.StatusNotFound, []);
+        }
+
+        var start = (int)Math.Min(offset, (uint)file.Data.Length);
+        return (0, file.Data.AsSpan(start, (int)Math.Min(Math.Min(length, (uint)BayWire.FileChunkMaxBytes), (uint)(file.Data.Length - start))).ToArray());
+    }
+
+    // The new card file flag: a new file in a folder (not at the card's root), in a place that is only the card's question,
+    // written straight to its name; offset 0 starts it, or starts again this connection's own; a failed chunk, one at another
+    // offset and a full card remove it.
+    private (int Status, byte[] Payload) CardNewFileWrite(int slot, FakeCard card, string at, string path, bool confirmed, uint offset, byte[] chunk)
+    {
+        if (CardNewFileRefusal(slot, card, at, confirmed) is { } refusal)
+        {
+            return refusal;
+        }
+
+        var ours = _cardNewFile is { } own && own.Card == card && own.Path == at;
+        if (offset == 0 && !ours)
+        {
+            if (_cardNewFile is { } other)
+            {
+                other.Card.Remove(other.Path);
+                _cardNewFile = null;
+            }
+
+            if (card.Find(at) is not null)
+            {
+                return (BayWire.StatusExists, []);
+            }
+        }
+        else if (!ours)
+        {
+            return (BayWire.StatusInvalid, []);
+        }
+
+        var held = offset == 0 ? [] : card.Find(at)!.Data;
+        var status = PathWriteStatus?.Invoke(path) ?? 0;
+        if (status == 0 && (chunk.Length is 0 or > BayWire.FileChunkMaxBytes || held.Length != offset))
+        {
+            status = BayWire.StatusInvalid;
+        }
+
+        if (status == 0 && !card.TakeRoom(chunk.Length))
+        {
+            status = BayWire.StatusNoSpace;
+        }
+
+        if (status == 0)
+        {
+            card.Put(at, [.. held, .. chunk], PathClock);
+            status = card.FreeKb < 0 ? BayWire.StatusNoSpace : 0;
+        }
+
+        if (status != 0)
+        {
+            card.Remove(at);
+            _cardNewFile = null;
+            return (status, []);
+        }
+
+        _cardNewFile = (card, at);
+        return (0, []);
+    }
+
+    // The file this connection wrote with the flag must hold exactly size bytes; one of 0 bytes is made by its commit alone.
+    private (int Status, byte[] Payload) CardNewFileCommit(int slot, FakeCard card, string at, string path, bool confirmed, uint size)
+    {
+        if (CardNewFileRefusal(slot, card, at, confirmed) is { } refusal)
+        {
+            return refusal;
+        }
+
+        if (_cardNewFile is not { } own || own.Card != card || own.Path != at)
+        {
+            if (size != 0)
+            {
+                return (BayWire.StatusNotFound, []);
+            }
+
+            if (card.Find(at) is not null)
+            {
+                return (BayWire.StatusExists, []);
+            }
+
+            card.Put(at, [], PathClock);
+            if (card.FreeKb < 0)
+            {
+                card.Remove(at);
+                return (BayWire.StatusNoSpace, []);
+            }
+        }
+        else if (card.Find(at)!.Data.Length != size)
+        {
+            card.Remove(at);
+            _cardNewFile = null;
+            return (BayWire.StatusBrokenPipe, []);
+        }
+
+        _cardNewFile = null;
+        NewCardFiles.Add(path);
+        return (0, []);
+    }
+
+    // What refuses the new card file flag: a file at the card's root (-EINVAL), a name of more than 31 bytes, a swap, the
+    // guard's Never, a place that is more than the card's question (-EINVAL), no yes, a folder that isn't there.
+    private (int Status, byte[] Payload)? CardNewFileRefusal(int slot, FakeCard card, string at, bool confirmed)
+    {
+        var slash = at.LastIndexOf('/');
+        if (slash < 0)
+        {
+            return (BayWire.StatusInvalid, []);
+        }
+
+        if (at.Length - slash - 1 > McLayout.MostNameBytes)
+        {
+            return (BayWire.StatusNameTooLong, []);
+        }
+
+        if (_swapSign[slot])
+        {
+            return (BayWire.StatusStale, []);
+        }
+
+        var (placeClass, reason) = card.Strictest(at, inside: false);
+        if (placeClass == BayPathClass.Never)
+        {
+            return Refusal(BayWire.StatusAccessDenied, reason);
+        }
+
+        if (placeClass == BayPathClass.Confirm)
+        {
+            return (BayWire.StatusInvalid, []);
+        }
+
+        if (!confirmed)
+        {
+            return Refusal(BayWire.StatusCancelled, FakeCard.CardQuestion);
+        }
+
+        return card.IsFolder(at[..slash]) ? null : (BayWire.StatusNotFound, []);
+    }
+
+    // A plain write on a card goes into <name>.part, a name of at most 26 bytes.
+    private (int Status, byte[] Payload) CardPartWrite(int slot, FakeCard card, string at, string path, bool confirmed, uint offset, byte[] chunk)
+    {
+        if (at.Length - at.LastIndexOf('/') - 1 > 26)
+        {
+            return (BayWire.StatusNameTooLong, []);
+        }
+
+        if (CardChange(slot, card, at, confirmed, inside: false) is { } refusal)
+        {
+            return refusal;
+        }
+
+        if (card.IsFolder(at))
+        {
+            return (BayWire.StatusIsFolder, []);
+        }
+
+        var slash = at.LastIndexOf('/');
+        if (!card.IsFolder(slash < 0 ? string.Empty : at[..slash]))
+        {
+            return (BayWire.StatusNotFound, []);
+        }
+
+        var part = at + ".part";
+        var held = offset == 0 ? [] : card.Find(part)?.Data ?? [];
+        var status = PathWriteStatus?.Invoke(path) ?? 0;
+        if (status == 0 && (chunk.Length is 0 or > BayWire.FileChunkMaxBytes || held.Length != offset))
+        {
+            status = BayWire.StatusInvalid;
+        }
+
+        if (status == 0 && !card.TakeRoom(chunk.Length))
+        {
+            status = BayWire.StatusNoSpace;
+        }
+
+        if (status == 0)
+        {
+            card.Put(part, [.. held, .. chunk], PathClock);
+            status = card.FreeKb < 0 ? BayWire.StatusNoSpace : 0;
+        }
+
+        if (status != 0)
+        {
+            card.Remove(part);
+            _cardPart = null;
+            return (status, []);
+        }
+
+        _cardPart = (card, part);
+        return (0, []);
+    }
+
+    // The old file becomes <name>.bak, replacing an older one, and the .part takes its name.
+    private (int Status, byte[] Payload) CardPartCommit(int slot, FakeCard card, string at, bool confirmed, uint size)
+    {
+        if (CardChange(slot, card, at, confirmed, inside: false) is { } refusal)
+        {
+            return refusal;
+        }
+
+        var part = at + ".part";
+        if (card.Find(part) is not { } written)
+        {
+            return (BayWire.StatusNotFound, []);
+        }
+
+        card.Remove(part);
+        _cardPart = null;
+        if (written.Data.Length != size)
+        {
+            return (BayWire.StatusBrokenPipe, []);
+        }
+
+        if (card.Find(at) is { } old)
+        {
+            card.Remove(at + ".bak");
+            card.Put(at + ".bak", old.Data, PathClock);
+        }
+
+        card.Put(at, written.Data, PathClock);
+        return (0, []);
+    }
+
+    // One folder, whose parent is there, named in at most 31 bytes; one there already gives 0.
+    private (int Status, byte[] Payload) CardMkdir(int slot, FakeCard card, string at, bool confirmed)
+    {
+        if (at.Length == 0)
+        {
+            return (BayWire.StatusInvalid, []);
+        }
+
+        var slash = at.LastIndexOf('/');
+        if (at.Length - slash - 1 > McLayout.MostNameBytes)
+        {
+            return (BayWire.StatusNameTooLong, []);
+        }
+
+        if (CardChange(slot, card, at, confirmed, inside: false) is { } refusal)
+        {
+            return refusal;
+        }
+
+        if (card.IsFolder(at))
+        {
+            return (0, []);
+        }
+
+        if (card.IsFile(at))
+        {
+            return (BayWire.StatusExists, []);
+        }
+
+        if (!card.IsFolder(slash < 0 ? string.Empty : at[..slash]))
+        {
+            return (BayWire.StatusNotFound, []);
+        }
+
+        card.PutFolder(at, PathClock);
+        if (card.FreeKb < 0)
+        {
+            card.Remove(at);
+            return (BayWire.StatusNoSpace, []);
+        }
+
+        return (0, []);
+    }
+
+    // A file, or a folder with everything in it, judged by the strictest place inside; a file that is the guard's Confirm by
+    // itself (a launcher's or settings file) is kept as <name>.bak, and so are the folders that hold one. The connection's
+    // own new card file and .part go without the yes.
+    private (int Status, byte[] Payload) CardDelete(int slot, FakeCard card, string at, string path, bool confirmed)
+    {
+        if (at.Length == 0)
+        {
+            return (BayWire.StatusInvalid, []);
+        }
+
+        if ((_cardNewFile is { } file && file.Card == card && file.Path == at) || (_cardPart is { } part && part.Card == card && part.Path == at))
+        {
+            card.Remove(at);
+            _cardNewFile = _cardNewFile?.Path == at ? null : _cardNewFile;
+            _cardPart = _cardPart?.Path == at ? null : _cardPart;
+            PathDeletes.Add(path);
+            return (0, []);
+        }
+
+        if (card.Find(at) is null)
+        {
+            return (BayWire.StatusNotFound, []);
+        }
+
+        if (CardChange(slot, card, at, confirmed, inside: true) is { } refusal)
+        {
+            return refusal;
+        }
+
+        card.Delete(at);
+        PathDeletes.Add(path);
+        return (0, []);
+    }
+
+    // Counts under a path as Loadout Bay does, its class the strictest of the path and everything in it: on a card at least
+    // the card's question.
+    private (int Status, byte[] Payload) CardTree(FakeCard card, string at, string path, uint goOn)
+    {
+        if (goOn > 1 || (goOn == 1 && _tree?.Path != path))
+        {
+            _tree = null;
+            return (BayWire.StatusInvalid, []);
+        }
+
+        if (goOn == 0)
+        {
+            if (at.Length > 0 && card.Find(at) is null)
+            {
+                _tree = null;
+                return (BayWire.StatusNotFound, []);
+            }
+
+            var places = card.IsFile(at)
+                ? [card.Find(at)!.Data.Length]
+                : card.Under(at).Select(entry => entry.IsFolder ? (long?)null : entry.Data.Length).ToList();
+            var (placeClass, reason) = card.Strictest(at, inside: true);
+            _tree = placeClass == BayPathClass.Free
+                ? new TreeCount(path, places, BayPathClass.Confirm, FakeCard.CardQuestion)
+                : new TreeCount(path, places, placeClass, reason);
+        }
+
+        return TreeReply();
+    }
+
+    // Times (seconds since 2000, 0 to leave) and the permission bits, merged into the mode (0 to leave), judged as a write;
+    // a mode only where the place, and all a folder holds, is nothing but the card's question (-EACCES otherwise).
+    private (int Status, byte[] Payload) CardSetInfo(int slot, FakeCard card, string at, string path, uint flags, uint created, uint modified, uint mode)
+    {
+        if (at.Length == 0 || (mode & ~BayWire.CardPermissionBits) != 0)
+        {
+            return (BayWire.StatusInvalid, []);
+        }
+
+        if (_swapSign[slot])
+        {
+            return (BayWire.StatusStale, []);
+        }
+
+        if (card.Find(at) is not { } entry)
+        {
+            return (BayWire.StatusNotFound, []);
+        }
+
+        var (ownClass, ownReason) = card.Strictest(at, inside: false);
+        if (ownClass == BayPathClass.Never)
+        {
+            return Refusal(BayWire.StatusAccessDenied, ownReason);
+        }
+
+        if (mode != 0 && card.Strictest(at, inside: true) is { Class: not BayPathClass.Free } more)
+        {
+            return Refusal(BayWire.StatusAccessDenied, more.Reason);
+        }
+
+        if ((flags & BayWire.PathFlagConfirmed) == 0)
+        {
+            return Refusal(BayWire.StatusCancelled, ownClass == BayPathClass.Confirm ? ownReason : FakeCard.CardQuestion);
+        }
+
+        PathInfos.Add((path, flags, created, modified, mode));
+        entry.Created = created == 0 ? entry.Created : BayWire.PathEpoch.AddSeconds(created);
+        entry.Modified = modified == 0 ? entry.Modified : BayWire.PathEpoch.AddSeconds(modified);
+        entry.Mode = mode == 0 ? entry.Mode : (ushort)((entry.Mode & ~BayWire.CardPermissionBits) | mode);
+        return (0, []);
+    }
+
+    // A file within its folder, copied to its new name once the card has room, then deleted; a folder gets -ENOTSUP.
+    private (int Status, byte[] Payload) CardRename(int slot, FakeCard card, string from, string toPath, bool confirmed)
+    {
+        if (CardSlotOf(toPath) != slot)
+        {
+            return (BayWire.StatusOtherFolder, []);
+        }
+
+        var to = CardPath(toPath);
+        var fromSlash = from.LastIndexOf('/');
+        var toSlash = to.LastIndexOf('/');
+        if (from.Length == 0 || to.Length == 0)
+        {
+            return (BayWire.StatusInvalid, []);
+        }
+
+        if ((fromSlash < 0 ? string.Empty : from[..fromSlash]) != (toSlash < 0 ? string.Empty : to[..toSlash]))
+        {
+            return (BayWire.StatusOtherFolder, []);
+        }
+
+        if ((CardChange(slot, card, from, confirmed, inside: true) ?? CardChange(slot, card, to, confirmed, inside: false)) is { } refusal)
+        {
+            return refusal;
+        }
+
+        if (card.IsFolder(from))
+        {
+            return (BayWire.StatusNotSupported, []);
+        }
+
+        if (card.Find(from) is not { } file)
+        {
+            return (BayWire.StatusNotFound, []);
+        }
+
+        if (card.Find(to) is not null)
+        {
+            return (BayWire.StatusExists, []);
+        }
+
+        card.Put(to, file.Data, PathClock);
+        if (card.FreeKb < 0)
+        {
+            card.Remove(to);
+            return (BayWire.StatusNoSpace, []);
+        }
+
+        card.Remove(from);
+        return (0, []);
+    }
+
+    // A time as a listing gives it: seconds since 2000, 0 for none.
+    private static uint Seconds(DateTime time) =>
+        time > BayWire.PathEpoch ? (uint)Math.Min((time.ToUniversalTime() - BayWire.PathEpoch).TotalSeconds, uint.MaxValue) : 0;
 
     private (int Status, (BayFolder Folder, string Name) Key) FileKey(byte[] request, int fields, bool exact)
     {
@@ -1594,5 +2396,324 @@ public sealed class FakeLoadoutBay : IDisposable
         BinaryPrimitives.WriteUInt64LittleEndian(payload, Disk.TotalSectors);
         BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(8), Disk.FreeSectors);
         return (0, payload);
+    }
+}
+
+/// <summary>
+/// The two memory card slots of a <see cref="FakeLoadoutBay"/> (<see cref="FakeLoadoutBay.Cards"/>): 0 for memory card 1,
+/// 1 for memory card 2, each a <see cref="FakeCard"/> or null. Putting a card in a slot whose device the bay's
+/// <see cref="FakeLoadoutBay.PathFiles"/> or <see cref="FakeLoadoutBay.PathFolders"/> already serve throws.
+/// </summary>
+public sealed class FakeCardSlots(FakeLoadoutBay bay)
+{
+    private readonly FakeCard?[] _cards = new FakeCard?[2];
+
+    public FakeCard? this[int slot]
+    {
+        get => _cards[slot];
+        set
+        {
+            if (value is not null && bay.HasPathFilesOn(slot))
+            {
+                throw new InvalidOperationException("Memory card " + (slot + 1) + " is in PathFiles or PathFolders already: a test sets one or the other.");
+            }
+
+            _cards[slot] = value;
+        }
+    }
+
+    /// <summary>True once a test put a card in either slot: CARD_INFO then tells both from them.</summary>
+    internal bool AnySet => _cards.Any(card => card is not null);
+
+    /// <summary>True while <paramref name="card"/> is in a slot.</summary>
+    internal bool Holds(FakeCard card) => _cards.Contains(card);
+
+    internal void Put(int slot, FakeCard card) => this[slot] = card;
+}
+
+/// <summary>
+/// A memory card in a slot of <see cref="FakeLoadoutBay"/> (<see cref="FakeLoadoutBay.Cards"/>): a folder tree, made empty
+/// or from a card image (<see cref="From"/>), which the PATH commands on its slot list, read and change as Loadout Bay does
+/// through the card's driver. Names are their bytes, one character each (Latin-1), paths are relative to the card's root
+/// ("BASLUS-21005KH2S00/icon.sys"), the entries keep the card's order, their modes (<see cref="GivesModes"/>) and times,
+/// and the free room is the driver's count. Every change needs the user's yes (the card's question); <see cref="Places"/>
+/// gives the guard's own class of a place beyond it, such as a launcher's file.
+/// </summary>
+public sealed class FakeCard
+{
+    /// <summary>The mode a save's folder usually has.</summary>
+    public const ushort FolderMode = 0x8427;
+
+    /// <summary>The mode a save's file usually has.</summary>
+    public const ushort FileMode = 0x8417;
+
+    /// <summary>The guard's reason for every change on a memory card: it needs the user's yes.</summary>
+    public const string CardQuestion = "Loadout asks before it changes a memory card.";
+
+    // The room an empty card of each size has, as the card's driver counts it.
+    private static readonly ConcurrentDictionary<int, int> EmptyKb = new();
+
+    private readonly List<Entry> _entries = [];
+    private int? _takeOutIn;
+    private long? _roomBytes;
+
+    /// <summary>An empty card of <paramref name="kind"/>, of 8, 16, 32 or 64 MB.</summary>
+    public FakeCard(BayCardKind kind = BayCardKind.Ps2, int megabytes = 8)
+    {
+        Kind = kind;
+        Megabytes = megabytes;
+    }
+
+    /// <summary>What CARD_INFO says the card is: a formatted PS2 card is read and changed; any other kind is no card to the PATH commands (-ENODEV).</summary>
+    public BayCardKind Kind { get; set; }
+
+    public int Megabytes { get; }
+
+    /// <summary>False lists every entry's mode as 0, as a Loadout Bay before 0.12.0-dev.136, or one MCSERV didn't give, does.</summary>
+    public bool GivesModes { get; set; } = true;
+
+    /// <summary>True once the card was taken out of its slot: the slot has no card, and the card keeps what it holds.</summary>
+    public bool TakenOut { get; set; }
+
+    /// <summary>
+    /// The guard's own class of a place on the card (a path from its root), beyond the card's question: Never with its
+    /// reason for a place Loadout Bay never changes, Confirm with its reason for a launcher's or settings file, else Free.
+    /// </summary>
+    public Func<string, (BayPathClass Class, string Reason)> Places { get; set; } = _ => (BayPathClass.Free, string.Empty);
+
+    /// <summary>The room an empty card of this size has, in KB, as the card's driver counts it.</summary>
+    public int TotalKb => EmptyKb.GetOrAdd(Megabytes, size => McImage.Open(VmcImage.Create(size, DateTimeOffset.UnixEpoch)).TotalKb);
+
+    /// <summary>The free room in KB: each file in whole clusters, each folder's entries two to a cluster.</summary>
+    public int FreeKb
+    {
+        get
+        {
+            var used = Clusters(2 + Children(string.Empty).Count()) - 1;
+            foreach (var entry in _entries)
+            {
+                used += entry.IsFolder ? Clusters(2 + Children(entry.Path).Count()) : (entry.Data.Length + McLayout.ClusterBytes - 1) / McLayout.ClusterBytes;
+            }
+
+            return TotalKb - used;
+        }
+    }
+
+    /// <summary>What the slot shows: <see cref="Kind"/>, or no card once taken out.</summary>
+    internal BayCardKind Shown => TakenOut ? BayCardKind.None : Kind;
+
+    /// <summary>True while the PATH commands can read and change it.</summary>
+    internal bool IsIn => Shown == BayCardKind.Ps2;
+
+    /// <summary>A formatted card holding every folder and file of a card image, with their modes and times.</summary>
+    public static FakeCard From(byte[] image)
+    {
+        var read = McImage.Open(image);
+        var card = new FakeCard(BayCardKind.Ps2, read.Megabytes);
+        void Add(string folder)
+        {
+            foreach (var entry in read.List(folder))
+            {
+                var path = folder.Length == 0 ? entry.Name : folder + "/" + entry.Name;
+                card._entries.Add(new Entry(path, entry.IsFolder, entry.Mode, entry.Created, entry.Modified, entry.IsFolder ? [] : read.ReadFile(path)));
+                if (entry.IsFolder)
+                {
+                    Add(path);
+                }
+            }
+        }
+
+        Add(string.Empty);
+        return card;
+    }
+
+    /// <summary>A folder at <paramref name="path"/>, after the entries there.</summary>
+    public FakeCard WithFolder(string path, DateTime? time = null, ushort mode = FolderMode)
+    {
+        _entries.Add(new Entry(path, true, mode, time ?? BayWire.PathEpoch, time ?? BayWire.PathEpoch, []));
+        return this;
+    }
+
+    /// <summary>A file at <paramref name="path"/>, in a folder that is there, after the entries there.</summary>
+    public FakeCard WithFile(string path, byte[] data, DateTime? time = null, ushort mode = FileMode)
+    {
+        _entries.Add(new Entry(path, false, mode, time ?? BayWire.PathEpoch, time ?? BayWire.PathEpoch, data));
+        return this;
+    }
+
+    /// <summary>A save in the card's root: its folder, files and the folders in it, with their modes and times.</summary>
+    public FakeCard WithSave(SaveContent save, string folder = "")
+    {
+        var path = folder.Length == 0 ? save.Folder : folder + "/" + save.Folder;
+        _entries.Add(new Entry(path, true, save.Mode, save.Created, save.Modified, []));
+        foreach (var file in save.Files)
+        {
+            _entries.Add(new Entry(path + "/" + file.Name, false, file.Mode, file.Created, file.Modified, file.Data));
+        }
+
+        foreach (var inside in save.Folders)
+        {
+            WithSave(inside, path);
+        }
+
+        return this;
+    }
+
+    /// <summary>Takes the card out once so many more requests on its slot are served: the next one finds no card.</summary>
+    public void TakeOutAfter(int requests)
+    {
+        TakenOut = requests == 0;
+        _takeOutIn = requests == 0 ? null : requests;
+    }
+
+    /// <summary>Makes the card full once so many more bytes of files are written to it: the chunk past them gets -ENOSPC.</summary>
+    public void FullAfter(int bytes) => _roomBytes = bytes;
+
+    /// <summary>The names in a folder ("" for the root), in the card's order.</summary>
+    public IReadOnlyList<string> Names(string folder) => [.. Children(folder).Select(entry => entry.Name)];
+
+    /// <summary>A file's bytes, or null for none there.</summary>
+    public byte[]? File(string path) => Find(path) is { IsFolder: false } file ? file.Data : null;
+
+    /// <summary>An entry's mode and times, or null for none there.</summary>
+    public (ushort Mode, DateTime Created, DateTime Modified)? Info(string path) => Find(path) is { } entry ? (entry.Mode, entry.Created, entry.Modified) : null;
+
+    /// <summary>Everything on the card, as a card image's reader gives it.</summary>
+    public CardContents Contents()
+    {
+        SaveContent Save(Entry folder) => new(
+            folder.Name,
+            folder.Mode,
+            folder.Created,
+            folder.Modified,
+            [.. Children(folder.Path).Where(entry => !entry.IsFolder).Select(File)])
+        {
+            Folders = [.. Children(folder.Path).Where(entry => entry.IsFolder).Select(Save)],
+        };
+        SaveFile File(Entry file) => new(file.Name, file.Data, file.Mode, file.Created, file.Modified);
+        var root = Children(string.Empty).ToList();
+        return new CardContents([.. root.Where(entry => entry.IsFolder).Select(Save)], [.. root.Where(entry => !entry.IsFolder).Select(File)]);
+    }
+
+    internal Entry? Find(string path) => _entries.Find(entry => entry.Path == path);
+
+    internal bool IsFolder(string path) => path.Length == 0 || Find(path) is { IsFolder: true };
+
+    internal bool IsFile(string path) => Find(path) is { IsFolder: false };
+
+    internal IEnumerable<Entry> Children(string folder) => _entries.Where(entry => ParentOf(entry.Path) == folder);
+
+    internal IEnumerable<Entry> Under(string folder) =>
+        _entries.Where(entry => folder.Length == 0 || entry.Path.StartsWith(folder + "/", StringComparison.Ordinal));
+
+    /// <summary>A file's bytes, made after the entries there or changed where it is.</summary>
+    internal void Put(string path, byte[] data, DateTime now)
+    {
+        if (Find(path) is { } file)
+        {
+            file.Data = data;
+            file.Modified = now;
+        }
+        else
+        {
+            _entries.Add(new Entry(path, false, FileMode, now, now, data));
+        }
+    }
+
+    internal void PutFolder(string path, DateTime now) => _entries.Add(new Entry(path, true, FolderMode, now, now, []));
+
+    /// <summary>An entry, and everything in it.</summary>
+    internal void Remove(string path) => _entries.RemoveAll(entry => entry.Path == path || entry.Path.StartsWith(path + "/", StringComparison.Ordinal));
+
+    /// <summary>
+    /// Deletes as Loadout Bay does: a file the guard holds Confirm by itself is kept as <c>&lt;name&gt;.bak</c> (replacing an
+    /// older one), and the folders that hold one stay; everything else goes.
+    /// </summary>
+    internal void Delete(string path)
+    {
+        var kept = new List<Entry>();
+        foreach (var file in _entries.Where(entry => !entry.IsFolder && (entry.Path == path || entry.Path.StartsWith(path + "/", StringComparison.Ordinal))).ToList())
+        {
+            if (Places(file.Path).Class == BayPathClass.Confirm)
+            {
+                Remove(file.Path + ".bak");
+                kept.Add(file);
+                file.Path += ".bak";
+            }
+            else
+            {
+                _entries.Remove(file);
+            }
+        }
+
+        _entries.RemoveAll(entry => entry.IsFolder && (entry.Path == path || entry.Path.StartsWith(path + "/", StringComparison.Ordinal))
+            && !kept.Exists(file => file.Path.StartsWith(entry.Path + "/", StringComparison.Ordinal)));
+    }
+
+    /// <summary>Empties the card, as a formatted one.</summary>
+    internal void Format()
+    {
+        _entries.Clear();
+        Kind = BayCardKind.Ps2;
+    }
+
+    /// <summary>The strictest class of a place and, with <paramref name="inside"/>, of everything in it.</summary>
+    internal (BayPathClass Class, string Reason) Strictest(string path, bool inside)
+    {
+        var places = inside ? Under(path).Select(entry => entry.Path).Prepend(path) : [path];
+        return places.Select(Places).OrderByDescending(place => place.Class).First();
+    }
+
+    /// <summary>Counts a request on the card's slot, which takes it out when a test asked for that.</summary>
+    internal void CountRequest()
+    {
+        if (_takeOutIn is { } left)
+        {
+            _takeOutIn = left == 0 ? null : left - 1;
+            TakenOut |= left == 0;
+        }
+    }
+
+    /// <summary>Takes room for so many bytes of a file; false once the card is full (<see cref="FullAfter"/>).</summary>
+    internal bool TakeRoom(int bytes)
+    {
+        if (_roomBytes is { } left)
+        {
+            if (bytes > left)
+            {
+                _roomBytes = 0;
+                return false;
+            }
+
+            _roomBytes = left - bytes;
+        }
+
+        return true;
+    }
+
+    private static string ParentOf(string path)
+    {
+        var slash = path.LastIndexOf('/');
+        return slash < 0 ? string.Empty : path[..slash];
+    }
+
+    private static int Clusters(int entries) => (entries + McLayout.EntriesPerCluster - 1) / McLayout.EntriesPerCluster;
+
+    /// <summary>A file or folder on the card: its path from the root, mode, times (UTC) and a file's bytes.</summary>
+    internal sealed class Entry(string path, bool isFolder, ushort mode, DateTime created, DateTime modified, byte[] data)
+    {
+        public string Path { get; set; } = path;
+
+        public bool IsFolder { get; } = isFolder;
+
+        public ushort Mode { get; set; } = mode;
+
+        public DateTime Created { get; set; } = created;
+
+        public DateTime Modified { get; set; } = modified;
+
+        public byte[] Data { get; set; } = data;
+
+        public string Name => Path[(Path.LastIndexOf('/') + 1)..];
     }
 }

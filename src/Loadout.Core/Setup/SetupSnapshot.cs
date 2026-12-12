@@ -29,8 +29,8 @@ public sealed record SetupFile(string Path, byte[]? Content, bool HasBak, bool H
 /// <summary>
 /// The PS2's setup as one read found it (<see cref="SetupReader.ReadAsync"/>), which every tab of PS2 Setup uses: the
 /// address and Loadout Bay's version it was read through, CONSOLE_INFO, the apps in OPL's <c>APPS</c>, which memory cards
-/// are in (and whether each has OPL's <c>OPL</c> folder), whether the USB stick is in, and the settings files read, by
-/// path in any case.
+/// are in (and whether each has OPL's <c>OPL</c> folder), what CARD_INFO said of each slot, whether the USB stick is in,
+/// and the settings files read, by path in any case.
 /// </summary>
 public sealed record SetupSnapshot(
     string Host,
@@ -56,6 +56,32 @@ public sealed record SetupSnapshot(
     /// </summary>
     public IReadOnlyDictionary<string, IReadOnlyList<BayPathEntry>?> Listings { get; init; } =
         new Dictionary<string, IReadOnlyList<BayPathEntry>?>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The memory card slot (0 or 1) this snapshot holds as erased (<see cref="BayWays.Erasing"/>): a file a launcher's path
+    /// names on that card is missing (<see cref="MenuTargets.IsThere"/>). Null for a PS2 as read.
+    /// </summary>
+    internal int? ErasedCard { get; init; }
+
+    /// <summary>
+    /// What CARD_INFO said is in each memory card slot, memory card 1's then memory card 2's: a card's kind (which tells a
+    /// card that isn't formatted from an empty slot, as a listing can't) and a formatted card's free KB. Null from a
+    /// Loadout Bay without CARD_INFO, and when the call failed with a status (one slot's look failing fails both).
+    /// <see cref="Card1"/> and <see cref="Card2"/>, from the slots' listings, still say whether a card can be used.
+    /// </summary>
+    public IReadOnlyList<BayCardSlot>? CardSlots { get; init; }
+
+    /// <summary>
+    /// Why memory card 1 or 2 (<paramref name="slot"/> 0 or 1) that the read couldn't use can't be, as a sentence about
+    /// the card goes on after its subject: "isn't formatted" for a PS2 card CARD_INFO says isn't, "isn't a PS2 memory card"
+    /// for a PlayStation card or another kind, else "isn't in the PS2" (an empty slot, or CARD_INFO not read).
+    /// </summary>
+    internal string CardOut(int slot) => CardSlots?.ElementAtOrDefault(slot)?.Kind switch
+    {
+        BayCardKind.Ps2Unformatted => "isn't formatted",
+        BayCardKind.PlayStation or BayCardKind.Other => "isn't a PS2 memory card",
+        _ => "isn't in the PS2",
+    };
 
     /// <summary>True when the PS2's hard disk has OPL's partition.</summary>
     public bool HasOplPartition => Info.OplPartition.Length > 0;

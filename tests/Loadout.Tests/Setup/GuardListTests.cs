@@ -302,4 +302,17 @@ public sealed class GuardListTests
             + "\a\apath1_OSDSYS_ITEM_1 = mc?:/BOOT/BOOT.ELF\n";
         Assert.Equal(["mc?:/BOOT/BOOT.ELF"], MenuTargets.GuardValues(Latin1(text)));
     }
+
+    [Fact]
+    public void ALaunchersDriversAreTheValuesOfItsLoadIrxLines()
+    {
+        // launchers.c's handle_pair keeps a LOAD_IRX_E… line's value apart, as a driver the guard never lets change; read as
+        // GuardValues reads a line (BELs, spaces and tabs before its key skipped, its value trimmed), in any case, and only
+        // those lines.
+        var text = "CNF_version = 1\r\nLOAD_IRX_E1 = mc0:/DRV/USBD.IRX\r\n\aLOAD_IRX_E2 =\tmc?:/DRV/BDM.IRX \r\n \a load_irx_e3=mass:/X.IRX\n"
+            + "# LOAD_IRX_E4 = mc0:/COMMENT.IRX\n; LOAD_IRX_E5 = mc0:/ALSO.IRX\npath1_OSDSYS_ITEM_1 = mc?:/BOOT/BOOT.ELF\n"
+            + "LOAD_IRX = mc0:/NOT.IRX\nLK_Auto_E1 = mc0:/AUTO.ELF\nLOAD_IRX_E6\nname_OSDSYS_ITEM_1 = LOAD_IRX_E7 = mc0:/NAME.IRX\n";
+        Assert.Equal(["mc0:/DRV/USBD.IRX", "mc?:/DRV/BDM.IRX", "mass:/X.IRX"], MenuTargets.GuardDrivers(Latin1(text)));
+        Assert.Empty(MenuTargets.GuardDrivers(Latin1("CNF_version = 1\r\npath1_OSDSYS_ITEM_1 = mc?:/BOOT/BOOT.ELF\r\n")));
+    }
 }

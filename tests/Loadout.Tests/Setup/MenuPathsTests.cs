@@ -492,7 +492,7 @@ public sealed class MenuPathsTests
         using var client = await LoadoutBayClient.ConnectAsync(Host, bay.Port);
         var check = Assert.Single(await paths.CheckAsync(client, [Row(PathDevice.EitherCard, "APPS/MYAPP.ELF"), NoRow, NoRow], CancellationToken.None));
         Assert.Equal(
-            (PathState.CantCheck, "A memory card tells capitals apart, so Free HDBoot wouldn't find MYAPP.ELF. Loadout couldn't check MYAPP.ELF: memory card 2 isn't in the PS2.", "Use myapp.elf"),
+            (PathState.CantCheck, "A memory card tells capitals apart, so Free HDBoot wouldn't find MYAPP.ELF. Loadout couldn't check MYAPP.ELF: memory card 2 isn't in the PS2, or isn't formatted.", "Use myapp.elf"),
             (check.State, check.Sentence, check.Use));
         var view = paths.View([Row(PathDevice.EitherCard, "APPS/MYAPP.ELF"), NoRow, NoRow], [check]);
         Assert.Equal(("_Add anyway", true, false), (view.ConfirmLabel, view.AddsAsChecked, view.NoteIsWarning));
@@ -518,8 +518,8 @@ public sealed class MenuPathsTests
         Assert.Equal(
             [
                 "Loadout couldn't check MYAPP.ELF: the USB stick isn't in the PS2.",
-                "Loadout couldn't check MYAPP.ELF: memory card 2 isn't in the PS2.",
-                "Loadout couldn't check MYAPP.ELF: memory card 2 isn't in the PS2.",
+                "Loadout couldn't check MYAPP.ELF: memory card 2 isn't in the PS2, or isn't formatted.",
+                "Loadout couldn't check MYAPP.ELF: memory card 2 isn't in the PS2, or isn't formatted.",
             ],
             checks.Select(check => check.Sentence));
 
@@ -527,7 +527,7 @@ public sealed class MenuPathsTests
         using var both = new FakeLoadoutBay().WithHardDisk();
         using var other = await LoadoutBayClient.ConnectAsync(Host, both.Port);
         Assert.Equal(
-            "Loadout couldn't check MYAPP.ELF: no memory card is in the PS2.",
+            "Loadout couldn't check MYAPP.ELF: no formatted memory card is in the PS2.",
             Assert.Single(await paths.CheckAsync(other, [Row(PathDevice.EitherCard, "MYAPP.ELF"), NoRow, NoRow], CancellationToken.None)).Sentence);
     }
 }

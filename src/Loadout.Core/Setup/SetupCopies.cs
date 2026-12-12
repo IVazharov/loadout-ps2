@@ -85,9 +85,10 @@ public static class SetupCopies
     /// <see cref="SaveFolder"/>), then records it. The file is written new, never over one there, and flushed to the disk;
     /// when it can't be written (the folder can't be made, a file is in the way, the disk is full or refuses), this throws
     /// the <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/>, leaves none of it behind and records
-    /// nothing.
+    /// nothing. The record keeps <paramref name="consoleKey"/>, the PS2's (<see cref="BayConsoleInfo.ConsoleKey"/>), or none
+    /// from a Loadout Bay that gives none, which every caller passes so that no copy is taken for any PS2's unawares.
     /// </summary>
-    public static SetupCopy Keep(SetupCopyStore store, string saveFolder, string ps2Path, byte[] content, DateTimeOffset when)
+    public static SetupCopy Keep(SetupCopyStore store, string saveFolder, string ps2Path, byte[] content, DateTimeOffset when, string? consoleKey)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentException.ThrowIfNullOrEmpty(saveFolder);
@@ -96,7 +97,7 @@ public static class SetupCopies
         var file = Path.Combine(folder, RelativePath(ps2Path));
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         WriteNew(file, content);
-        var copy = new SetupCopy(Path.GetFileName(folder), ps2Path, when, content.LongLength, Sha256(content), file);
+        var copy = new SetupCopy(Path.GetFileName(folder), ps2Path, when, content.LongLength, Sha256(content), file) { ConsoleKey = consoleKey };
         store.Add(copy);
         return copy;
     }
@@ -104,12 +105,31 @@ public static class SetupCopies
     /// <summary>
     /// The copies of a file on the PS2 that can be restored, newest first: those <see cref="SetupCopyStore.For"/> lists
     /// whose file is still there with the size and SHA-256 recorded. A copy deleted, changed or unreadable is left out.
+    /// Every PS2's copies, as Restore previous settings… and Restore previous menu… offer them.
     /// </summary>
     public static IReadOnlyList<SetupCopy> Restorable(SetupCopyStore store, string ps2Path)
     {
         ArgumentNullException.ThrowIfNull(store);
         return [.. store.For(ps2Path).Where(Unchanged)];
     }
+
+    /// <summary>
+    /// The copies of a file on the PS2 that can be restored onto the PS2 whose console key is <paramref name="consoleKey"/>
+    /// (<see cref="Restorable(SetupCopyStore, string)"/>'s, of the same PS2 by <see cref="SameConsole"/>), newest first:
+    /// what a restore after a save cut short may take (<see cref="CutShort"/>).
+    /// </summary>
+    public static IReadOnlyList<SetupCopy> Restorable(SetupCopyStore store, string ps2Path, string? consoleKey)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        return [.. store.For(ps2Path).Where(copy => SameConsole(copy.ConsoleKey, consoleKey)).Where(Unchanged)];
+    }
+
+    /// <summary>
+    /// True when two console keys can be the same PS2's: both alike, or either none, as copies and notes kept before
+    /// Loadout kept the key have none, and a Loadout Bay that gives no console ID can't be told from another.
+    /// </summary>
+    internal static bool SameConsole(string? one, string? other) =>
+        one is null || other is null || string.Equals(one, other, StringComparison.OrdinalIgnoreCase);
 
     // True while a copy's file holds the bytes its record names.
     private static bool Unchanged(SetupCopy copy)

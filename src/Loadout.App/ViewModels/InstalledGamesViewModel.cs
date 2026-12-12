@@ -33,6 +33,7 @@ public sealed class InstalledGamesViewModel : ObservableObject
     private readonly IDiscTitleCatalog _titles;
     private readonly Func<byte[]?> _bundledBay;
     private readonly Func<bool> _sendOlderBay;
+    private readonly BayTurn _turn;
 
     // Where new partitions must end on each PS2's disk, asked at each Connect until its Loadout Bay tells it, then kept:
     // the free-space line says why it counts only part of the disk, and partitions already past it are told once.
@@ -45,6 +46,15 @@ public sealed class InstalledGamesViewModel : ObservableObject
     private bool _finding;
     private string _emptyNote = "";
     private CancellationTokenSource? _searchRun;
+
+    // The page's waits for Loadout Bay's turn, oldest first (its own and the check after Connect may overlap), which Cancel
+    // stops; the selected game's settings read's own, which the next selection stops.
+    private readonly List<CancellationTokenSource> _turnWaits = [];
+
+    // The wait whose "Waiting for Loadout Bay" line the status shows, if any: Status's setter skips a value-equal line, so
+    // two waits on the same holder can't be told apart by the status itself.
+    private CancellationTokenSource? _statusWait;
+    private CancellationTokenSource? _settingsWait;
     private PageStatus _status;
     private string _summary = "";
     private string _editorTitle = "";
@@ -69,8 +79,10 @@ public sealed class InstalledGamesViewModel : ObservableObject
         Action<FoundBay> useBay,
         IDiscTitleCatalog titles,
         Func<byte[]?> bundledBay,
-        Func<bool> sendOlderBay)
+        Func<bool> sendOlderBay,
+        BayTurn turn)
     {
+        _turn = turn ?? throw new ArgumentNullException(nameof(turn));
         _choose = choose ?? throw new ArgumentNullException(nameof(choose));
         _useBay = useBay ?? throw new ArgumentNullException(nameof(useBay));
         _titles = titles ?? throw new ArgumentNullException(nameof(titles));
@@ -83,7 +95,14 @@ public sealed class InstalledGamesViewModel : ObservableObject
         _confirm = confirm ?? throw new ArgumentNullException(nameof(confirm));
         ConnectCommand = new AsyncRelayCommand(ConnectAsync);
         FindBayCommand = new AsyncRelayCommand(FindBayAsync);
-        CancelSearchCommand = new RelayCommand(() => _searchRun?.Cancel());
+        CancelSearchCommand = new RelayCommand(() =>
+        {
+            _searchRun?.Cancel();
+            foreach (var wait in _turnWaits.ToArray())
+            {
+                wait.Cancel();
+            }
+        });
         RemoveCommand = new AsyncRelayCommand(RemoveAsync);
         GiveCardsCommand = new AsyncRelayCommand(GiveCardsAsync);
         SaveEditCommand = new AsyncRelayCommand(SaveEditAsync);
@@ -106,7 +125,7 @@ public sealed class InstalledGamesViewModel : ObservableObject
     /// <summary>The empty state's Find Bay: the Settings search, with its result in the empty state's detail line.</summary>
     public ICommand FindBayCommand { get; }
 
-    /// <summary>Stops the search that runs after Connect got no answer.</summary>
+    /// <summary>Stops the search that runs after Connect got no answer, or the page's wait for Loadout Bay.</summary>
     public ICommand CancelSearchCommand { get; }
 
     public ICommand RemoveCommand { get; }
@@ -173,8 +192,17 @@ public sealed class InstalledGamesViewModel : ObservableObject
     /// <summary>False while a Connect is running, so the button cannot start a second one.</summary>
     public bool CanConnect => !_connecting && !_finding;
 
-    /// <summary>True while the search after a Connect without an answer runs, so Cancel shows.</summary>
-    public bool IsSearching => _searchRun is not null;
+    /// <summary>
+    /// True while the search after a Connect without an answer runs, or while the page waits for Loadout Bay's turn, so
+    /// Cancel shows.
+    /// </summary>
+    public bool IsSearching => _searchRun is not null || _turnWaits.Count > 0;
+
+    /// <summary>
+    /// True when the last Connect's Cancel stopped its wait for Loadout Bay: nothing was read, so nothing follows it (the
+    /// check for saves cut short, the read of Apps or PS2 Setup). False again at the next Connect.
+    /// </summary>
+    public bool ConnectCancelled { get; private set; }
 
     public bool IsFinding => _finding;
 
@@ -342,8 +370,16 @@ public sealed class InstalledGamesViewModel : ObservableObject
         });
         try
         {
-            var read = await BayArtwork.ReadCoversAsync(host, discs, _artwork, progress);
-            _log.Add(string.Create(CultureInfo.CurrentCulture, $"Read {read} of {discs.Count} covers from the PS2."));
+            using var turn = await TakeTurnAsync();
+            if (turn is null)
+            {
+                _log.Add("Covers weren't read from the PS2: " + BayTurn.Cancelled);
+            }
+            else
+            {
+                var read = await BayArtwork.ReadCoversAsync(host, discs, _artwork, progress);
+                _log.Add(string.Create(CultureInfo.CurrentCulture, $"Read {read} of {discs.Count} covers from the PS2."));
+            }
         }
         catch (Exception ex) when (ex is LoadoutBayException or IOException or UnauthorizedAccessException)
         {
@@ -358,6 +394,13 @@ public sealed class InstalledGamesViewModel : ObservableObject
     {
         try
         {
+            using var turn = await TakeTurnAsync();
+            if (turn is null)
+            {
+                _log.Add("Unfinished files in OPL's partition on the PS2 weren't deleted: " + BayTurn.Cancelled);
+                return;
+            }
+
             var cleared = await BayLeftovers.ClearAsync(host);
             if (cleared.Count > 0)
             {
@@ -371,6 +414,59 @@ public sealed class InstalledGamesViewModel : ObservableObject
         {
             _log.Add("Unfinished files in OPL's partition on the PS2 weren't deleted: " + ex.Message);
         }
+    }
+
+    /// <summary>
+    /// Loadout Bay's turn (<see cref="BayTurn"/>) for one call or connection of this page, or of the check after its
+    /// Connect, to dispose right after it: at once while nothing else uses Loadout Bay; else the status says "Waiting for
+    /// Loadout Bay" and for what, with Cancel, and what it said before comes back once the wait ends. Two waits at once
+    /// (the check after Connect, and Remove…) never clear each other's line: the newest speaks, and a wait that ends puts
+    /// back what was shown only over its own line, which it owns (<c>_statusWait</c>) from when it shows it until another
+    /// wait shows its own; what it puts back is owned again by the wait that showed it, if that one still waits. The token
+    /// names only a wait that still waits. Null when Cancel stopped the wait.
+    /// </summary>
+    public async Task<IDisposable?> TakeTurnAsync()
+    {
+        using var wait = new CancellationTokenSource();
+        var shown = Status;
+        var shownBy = _statusWait;
+        PageStatus? said = null;
+        var waiting = new Progress<BayUse?>(holder =>
+        {
+            if (holder is { } other)
+            {
+                if (!_turnWaits.Contains(wait))
+                {
+                    _turnWaits.Add(wait);
+                }
+
+                if (ReferenceEquals(_turnWaits[^1], wait))
+                {
+                    said = PageStatus.WaitingFor(other, BayUse.InstalledGames);
+                    Status = said;
+                    _statusWait = wait;
+                }
+            }
+            else
+            {
+                _turnWaits.Remove(wait);
+                if (ReferenceEquals(_statusWait, wait))
+                {
+                    // Its line, unless the page said something else since: what it showed comes back, owned again by the
+                    // wait that showed it while that one still waits. The token never names a wait that has ended.
+                    var putBack = Status == said;
+                    if (putBack)
+                    {
+                        Status = shown;
+                    }
+
+                    _statusWait = putBack && shownBy is not null && _turnWaits.Contains(shownBy) ? shownBy : null;
+                }
+            }
+
+            OnPropertyChanged(nameof(IsSearching));
+        });
+        return await _turn.TakeOrNullAsync(BayUse.InstalledGames, waiting, wait.Token);
     }
 
     // Replacing a row would drop it from the selection, so a selected row gets its cover from the next list.
@@ -426,11 +522,29 @@ public sealed class InstalledGamesViewModel : ObservableObject
         var otherVersion = false;
         var unreachable = false;
         BayHello? answered = null;
+        ConnectCancelled = false;
+        var turn = await TakeTurnAsync();
+        if (turn is null)
+        {
+            // Cancel while it waited for Loadout Bay: nothing was read, and nothing follows (ConnectCancelled).
+            ConnectCancelled = true;
+            Status = PageStatus.Warn("Connect cancelled", Games.Count > 0 ? BayTurn.Cancelled + " The list is from before." : BayTurn.Cancelled);
+            SetConnecting(false);
+            _log.Add(Status.LogLine);
+            return;
+        }
+
         try
         {
             var reading = new Progress<BayHello>(hello =>
                 Status = PageStatus.Busy("Reading the game list", "Connected to Loadout Bay " + hello.Version + " at " + host + "."));
-            var library = await TitleIncompleteAsync(await BayLibrary.ReadAsync(host, connected: reading, readLimit: _limits.ShouldAsk(host)));
+            BayLibrary read;
+            using (turn)
+            {
+                read = await BayLibrary.ReadAsync(host, connected: reading, readLimit: _limits.ShouldAsk(host));
+            }
+
+            var library = await TitleIncompleteAsync(read);
             _limits.Learn(host, library);
             ShowRead(library, host);
             _onRead(library);
@@ -474,13 +588,26 @@ public sealed class InstalledGamesViewModel : ObservableObject
         {
             // A new Loadout Bay that couldn't save itself would run only until the PS2 is switched off, so none is sent then.
             // A Loadout Bay of another protocol can't say what room there is; a failed save says why afterwards.
-            if (answered?.ProtocolVersion == BayWire.ProtocolVersion && await BayUpgrade.CheckRoomAsync(host, elf.Length) is { } room)
+            BayUpgradeRoom? room = null;
+            if (answered?.ProtocolVersion == BayWire.ProtocolVersion)
+            {
+                using var checking = await TakeTurnAsync();
+                if (checking is null)
+                {
+                    _log.Add("Loadout Bay wasn't updated: " + BayTurn.Cancelled);
+                    return;
+                }
+
+                room = await BayUpgrade.CheckRoomAsync(host, elf.Length);
+            }
+
+            if (room is not null)
             {
                 Status = PageStatus.Warn(
                     "Loadout Bay wasn't updated",
                     "OPL's partition on the PS2 has " + BackupViewModel.Size(room.FreeBytes) + " free, and saving Loadout Bay "
                     + ProductInfo.Version + " there needs " + BackupViewModel.Size(room.NeededBytes)
-                    + ". Free some room in it, then Connect again; Loadout Bay " + answered.Version + " works until then.");
+                    + ". Free some room in it, then Connect again; Loadout Bay " + answered!.Version + " works until then.");
                 _log.Add(Status.LogLine);
                 return;
             }
@@ -665,9 +792,23 @@ public sealed class InstalledGamesViewModel : ObservableObject
         }));
         Status = PageStatus.Busy(Updating, "Sending " + ProductInfo.Version + " to the PS2…");
         PageStatus? notSaved = null;
+        var turn = await TakeTurnAsync();
+        if (turn is null)
+        {
+            Status = PageStatus.Warn("Loadout Bay wasn't updated", BayTurn.Cancelled);
+            SetConnecting(false);
+            _log.Add(Status.LogLine);
+            return;
+        }
+
         try
         {
-            var result = await BayUpgrade.RunAsync(host, elf, save: true, stages);
+            BayUpgradeResult result;
+            using (turn)
+            {
+                result = await BayUpgrade.RunAsync(host, elf, save: true, stages);
+            }
+
             Status = result.Saved
                 ? PageStatus.Ok("Loadout Bay " + result.Version + " runs on the PS2", "It is saved where it was started from; the old file is loadout-bay.elf.bak.")
                 : PageStatus.Warn(
@@ -709,9 +850,23 @@ public sealed class InstalledGamesViewModel : ObservableObject
         Status = PageStatus.Busy(games.Length == 1 ? "Removing " + games[0].Title : "Removing " + Count(games.Length));
         var removed = 0;
         var wholeGames = new List<InstalledGameRow>();
+        var turn = await TakeTurnAsync();
+        if (turn is null)
+        {
+            Status = PageStatus.Warn("Nothing was removed", BayTurn.Cancelled);
+            _log.Add(Status.LogLine);
+            SetConnecting(false);
+            return;
+        }
+
         try
         {
-            var removal = await BayGameChanges.RemoveAsync(host, games);
+            BayRemoval removal;
+            using (turn)
+            {
+                removal = await BayGameChanges.RemoveAsync(host, games);
+            }
+
             removed = removal.Removed.Count;
             wholeGames.AddRange(removal.Removed.Where(game => !game.Incomplete));
             foreach (var game in removal.Removed)
@@ -789,11 +944,23 @@ public sealed class InstalledGamesViewModel : ObservableObject
         Status = PageStatus.Busy("Reading the memory cards on the PS2", "And the free space in OPL's partition, where new cards go.");
         IReadOnlyList<MemoryCardPlan> plans;
         long free;
+        var turn = await TakeTurnAsync();
+        if (turn is null)
+        {
+            Status = PageStatus.Warn("No memory card was given", BayTurn.Cancelled);
+            _log.Add(Status.LogLine);
+            SetConnecting(false);
+            return;
+        }
+
         try
         {
-            using var bay = await LoadoutBayClient.ConnectAsync(host);
-            plans = await BayMemoryCards.PlanAsync(bay, titles.Keys.Select(key => DiscId.TryParse(key, out var id) ? id : default).ToList());
-            free = await bay.GetOplFreeBytesAsync();
+            using (turn)
+            {
+                using var bay = await LoadoutBayClient.ConnectAsync(host);
+                plans = await BayMemoryCards.PlanAsync(bay, titles.Keys.Select(key => DiscId.TryParse(key, out var id) ? id : default).ToList());
+                free = await bay.GetOplFreeBytesAsync();
+            }
         }
         catch (LoadoutBayException ex)
         {
@@ -828,8 +995,18 @@ public sealed class InstalledGamesViewModel : ObservableObject
         var failed = new List<string>();
         SetConnecting(true);
         Status = PageStatus.Busy("Giving memory cards", string.Create(CultureInfo.CurrentCulture, $"0 of {work.Count}"), 0);
+        var turn = await TakeTurnAsync();
+        if (turn is null)
+        {
+            Status = PageStatus.Warn("No memory card was given", BayTurn.Cancelled);
+            _log.Add(Status.LogLine);
+            SetConnecting(false);
+            return;
+        }
+
         try
         {
+            using var held = turn;
             using var bay = await LoadoutBayClient.ConnectAsync(host);
             var made = new HashSet<string>(StringComparer.Ordinal);
             var now = DateTimeOffset.Now;
@@ -966,10 +1143,24 @@ public sealed class InstalledGamesViewModel : ObservableObject
         SetConnecting(true);
         var status = Status;
         Status = PageStatus.Busy("Deleting their artwork and OPL settings", Count(games.Count));
+        var turn = await TakeTurnAsync();
+        if (turn is null)
+        {
+            Status = new PageStatus(StatusKind.Warn, status.Headline, Join(status.Detail, "Their artwork and OPL settings were not deleted. " + BayTurn.Cancelled));
+            _log.Add(Status.LogLine);
+            SetConnecting(false);
+            return;
+        }
+
         try
         {
-            var discs = games.Select(game => DiscId.TryParse(game.DiscId, out var discId) ? discId : (DiscId?)null).OfType<DiscId>().ToList();
-            var removal = await BayGameChanges.RemoveOplFilesAsync(host, discs);
+            BayFileRemoval removal;
+            using (turn)
+            {
+                var discs = games.Select(game => DiscId.TryParse(game.DiscId, out var discId) ? discId : (DiscId?)null).OfType<DiscId>().ToList();
+                removal = await BayGameChanges.RemoveOplFilesAsync(host, discs);
+            }
+
             foreach (var name in removal.Deleted)
             {
                 _log.Add("Deleted " + name + " from OPL's partition.");
@@ -1039,8 +1230,21 @@ public sealed class InstalledGamesViewModel : ObservableObject
         SetConnecting(true);
         Status = PageStatus.Busy("Saving the changes to " + game.Title);
         var saved = false;
+
+        // One turn for both writes: no question comes between them.
+        var turn = await TakeTurnAsync();
+        if (turn is null)
+        {
+            SetEditStatus("Not saved. " + BayTurn.Cancelled, failed: true);
+            Status = PageStatus.Warn("The changes to " + game.Title + " weren't saved", BayTurn.Cancelled);
+            _log.Add(Status.LogLine);
+            SetConnecting(false);
+            return;
+        }
+
         try
         {
+            using var held = turn;
             if (headerChanged)
             {
                 var row = await BayGameChanges.EditAsync(host, game.PartitionName, Change);
@@ -1094,6 +1298,8 @@ public sealed class InstalledGamesViewModel : ObservableObject
 
     private void LoadEditor(InstalledGameRow? game)
     {
+        // A settings read still waiting for Loadout Bay is for a game no longer selected.
+        _settingsWait?.Cancel();
         EditorTitle = game?.Title ?? "";
         DiscTypeChoices = DiscTypeChoicesFor(game?.DiscType);
         EditorDiscType = game?.DiscType ?? HdlDiscTypes.Ps2Dvd;
@@ -1107,15 +1313,31 @@ public sealed class InstalledGamesViewModel : ObservableObject
         }
     }
 
-    // Reads the selected game's settings file. A read that a newer selection overtook is dropped.
+    // Reads the selected game's settings file, in Loadout Bay's turn: while it waits, its line says for what, and the next
+    // selection stops the wait. A read that a newer selection overtook is dropped.
     private async Task ReadSettingsAsync(DiscId discId)
     {
         var read = ++_settingsRead;
+        using var wait = new CancellationTokenSource();
+        _settingsWait = wait;
         IsReadingSettings = true;
-        SetSettingsStatus("Reading OPL's settings…", failed: false);
+        const string Reading = "Reading OPL's settings…";
+        SetSettingsStatus(Reading, failed: false);
+        var waiting = new Progress<BayUse?>(holder =>
+        {
+            if (read == _settingsRead)
+            {
+                SetSettingsStatus(holder is { } other ? BayTurn.WaitingLine(other) : Reading, failed: false);
+            }
+        });
         try
         {
-            var settings = await BayGameChanges.ReadSettingsAsync(_hostFor().Trim(), discId);
+            OplGameSettings settings;
+            using (await _turn.TakeAsync(BayUse.InstalledGames, waiting, wait.Token))
+            {
+                settings = await BayGameChanges.ReadSettingsAsync(_hostFor().Trim(), discId);
+            }
+
             if (read == _settingsRead)
             {
                 ShowSettings(settings);
@@ -1133,8 +1355,17 @@ public sealed class InstalledGamesViewModel : ObservableObject
                 SetSettingsStatus("OPL's settings were not read, so modes and transfer mode can't be changed. " + ex.Message, failed: true);
             }
         }
+        catch (OperationCanceledException) when (wait.IsCancellationRequested)
+        {
+            // Another game was selected while it waited.
+        }
         finally
         {
+            if (ReferenceEquals(_settingsWait, wait))
+            {
+                _settingsWait = null;
+            }
+
             if (read == _settingsRead)
             {
                 IsReadingSettings = false;
@@ -1258,6 +1489,20 @@ public sealed class InstalledGamesViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(detail);
         Status = PageStatus.Ok(headline, detail);
         _log.AddOnce(Status.LogLine);
+    }
+
+    /// <summary>
+    /// After this page's Connect, the put-right of the PS2's card changes cut short (C17-2): its busy line while an answer
+    /// changes a card, then its news, logged once.
+    /// </summary>
+    public void ShowCardNews(PageStatus status, bool log = true)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+        Status = status;
+        if (log && status.Kind != StatusKind.Busy)
+        {
+            _log.AddOnce(status.LogLine);
+        }
     }
 
     private void SetConnecting(bool value)

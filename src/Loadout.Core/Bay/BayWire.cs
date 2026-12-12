@@ -322,10 +322,15 @@ public static class BayWire
     public const int FileChunkMaxBytes = 64 * 1024;
 
     /// <summary>
-    /// What Loadout asks for per FILE_READ. Replies above about 24 KiB slow down in steps in PCSX2
-    /// (0.7 s at 32 KiB, 15 s near 64 KiB), the way lost frames and TCP's retries would; 16 KiB do not.
+    /// What Loadout asks for per FILE_READ and PATH_READ: the most one carries. Loadout asked for 16 KiB while in PCSX2 a
+    /// reply of three full frames or more could wait 1.5 s of the PS2's time (250 ms at 6x), and every one of 16 KiB or more
+    /// did: its emulated network adapter never raises TXDNV after a send, and ps2sdk's driver put the frame that didn't fit
+    /// its 4 KiB transmit FIFO out only then or with the next frame, lwIP's retransmission. Loadout Bay 0.12.0 refills the
+    /// FIFO at every event (ps2/third_party/ps2sdk-smap), so 64 KiB reads an 8 MB OPL card in under a second in PCSX2 at 6x,
+    /// where 16 KiB took 128 s (both measured in PCSX2 at 6x). An older Loadout Bay is still slow in PCSX2, but no slower
+    /// than with 16 KiB. A console's adapter raises TXDNV, so the wait shouldn't happen there.
     /// </summary>
-    public const int FileReadChunkBytes = 16 * 1024;
+    public const int FileReadChunkBytes = FileChunkMaxBytes;
 
     /// <summary>The most files one FILE_LIST reply carries.</summary>
     public const int FileListPage = 512;

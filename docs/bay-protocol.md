@@ -4,7 +4,7 @@ Loadout talks to Loadout Bay over this protocol to read the PS2's game library, 
 
 ## Connection
 
-Loadout Bay listens on TCP port 45060 for the control connection and on TCP port 45061 for the data connection. The PC always opens both, so the PC needs no inbound firewall rule. Loadout Bay serves one control connection at a time. While one is open, a second connection and the speed test wait. Loadout Bay closes a control connection that sends no request for 30 seconds, unless game data is arriving on its data connection.
+Loadout Bay listens on TCP port 45060 for the control connection and on TCP port 45061 for the data connection. The PC always opens both, so the PC needs no inbound firewall rule. Loadout Bay serves one control connection at a time. While one is open, a second connection and the speed test wait. Loadout Bay closes a control connection that sends no request for 30 seconds, unless game data is arriving on its data connection. It sends each reply on the control connection at once, without Nagle's algorithm (`TCP_NODELAY`, since 0.12.0-dev.196), as the PC sends one request at a time.
 
 Every number is little-endian. Strings are UTF-8, padded with NUL bytes to their field size.
 
@@ -334,7 +334,7 @@ Reply payload: the total number of files (4 bytes), the number in this reply (4 
 
 Request payload, 80 bytes: the 72 bytes above, the offset to read from (4 bytes), and the number of bytes wanted (4 bytes, at most 65536).
 
-Reply payload: the bytes read. Fewer than asked means the file ends there. Loadout asks for 16 KiB at a time: in PCSX2, larger replies slow down in steps, to 15 seconds near 64 KiB.
+Reply payload: the bytes read. Fewer than asked means the file ends there. Loadout asks for 64 KiB at a time, for `PATH_READ` too. Before 0.12.0-dev.196 it asked for 16 KiB, as in PCSX2 a reply of three full frames or more could wait for lwIP's retransmission, and every one of 16 KiB or more did: PCSX2's network adapter never raises TXDNV after a send, which ps2sdk's driver waited for to send the frame its 4 KiB transmit FIFO had no room for. Loadout Bay's own copy of the driver sends it once the PC acknowledges the frames before it (`ps2/third_party/ps2sdk-smap`).
 
 ### 15: FILE_WRITE
 
