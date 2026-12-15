@@ -303,6 +303,175 @@ public sealed class CardJobRunnerTests : IDisposable
         Assert.IsType<DeleteSave>(Assert.Single(image.Applied)[0]);
     }
 
+    [Theory]
+    [InlineData(true, "fails")]
+    [InlineData(true, "is cancelled")]
+    [InlineData(true, "is refused")]
+    [InlineData(true, "fails, another backup made meanwhile")]
+    [InlineData(false, "fails")]
+    [InlineData(false, "is cancelled")]
+    [InlineData(false, "is refused")]
+    [InlineData(false, "fails, another backup made meanwhile")]
+    public async Task ARestoreThatDoesntGoThroughLosesNoBackup(bool letGo, string write)
+    {
+        // The card's newer save is backed up first, which would push out the backup being restored: one the user stopped
+        // keeping for good, or the fifth newest.
+        var backups = Backups();
+        MakeSeeds(backups, 1, letGo ? 9 : 7, keeping: letGo ? 2 : null);
+        var chosen = OfSeed(backups, letGo ? 2 : 3);
+        backups.Keep(chosen, keep: false);
+        var (card, target) = Card(Card1, CardKind.Ps2Slot, 3000, Save(Kh2Folder, Kh2, 184, seed: 50));
+        using var cts = new CancellationTokenSource();
+        card.FailUnit = (_, _, _) => Stops(write, backups, cts);
+
+        var news = await RunAsync(backups, new RestoreChoice(target, chosen), ct: cts.Token);
+
+        Assert.NotEqual(CardNewsKind.Ok, news.Kind);
+        Assert.Contains(50, SeedsThere(backups));
+        Assert.Contains(letGo ? 2 : 3, SeedsThere(backups));
+        if (!write.Contains("meanwhile", StringComparison.Ordinal))
+        {
+            // The others go by the rule: the newest 5 and the first.
+            Assert.Equal(letGo ? [50, 9, 8, 7, 6, 2, 1] : [50, 7, 6, 5, 4, 3, 1], SeedsThere(backups));
+        }
+
+        // Once the job is over, the next backup's trim takes it as any other.
+        MakeSeeds(backups, 70, 70);
+        Assert.DoesNotContain(letGo ? 2 : 3, SeedsThere(backups));
+    }
+
+    [Theory]
+    [InlineData("fails")]
+    [InlineData("is cancelled")]
+    [InlineData("is refused")]
+    [InlineData("fails, another backup made meanwhile")]
+    public async Task ACopyOfAPickedBackupToItsOwnCardThatDoesntGoThroughLosesNoBackup(string write)
+    {
+        var backups = Backups();
+        MakeSeeds(backups, 1, 7);
+        var picked = OfSeed(backups, 3);
+        var (card, to) = Card(Card1, CardKind.Ps2Slot, 3000, Save(Kh2Folder, Kh2, 184, seed: 50));
+        using var cts = new CancellationTokenSource();
+        card.FailUnit = (_, _, _) => Stops(write, backups, cts);
+
+        var row = Row(Save(Kh2Folder, Kh2, 184, seed: 3)) with { ContentHash = picked.ContentHash };
+        var news = await RunAsync(backups, new CopyChoice(new CopyFrom(null, backups), to, [row], DeleteAfter: false) { Backup = picked }, ct: cts.Token);
+
+        Assert.NotEqual(CardNewsKind.Ok, news.Kind);
+        Assert.Contains(50, SeedsThere(backups));
+        Assert.Contains(3, SeedsThere(backups));
+        MakeSeeds(backups, 70, 70);
+        Assert.DoesNotContain(3, SeedsThere(backups));
+    }
+
+    [Theory]
+    [InlineData("fails")]
+    [InlineData("is cancelled")]
+    [InlineData("is refused")]
+    [InlineData("fails, another backup made meanwhile")]
+    public async Task ABackupsFileAddedToItsOwnCardThatDoesntGoThroughIsntLost(string write)
+    {
+        // Add from a file… with a .psu of the saves folder itself, the fifth newest there: the job has its bytes, not its path.
+        var backups = Backups();
+        MakeSeeds(backups, 1, 7);
+        var file = SaveFileReader.ReadFile(OfSeed(backups, 3).File).Save!;
+        var (card, to) = Card(Card1, CardKind.Ps2Slot, 3000, Save(Kh2Folder, Kh2, 184, seed: 50));
+        using var cts = new CancellationTokenSource();
+        card.FailUnit = (_, _, _) => Stops(write, backups, cts);
+
+        var news = await RunAsync(backups, new AddChoice(to, [file]), ct: cts.Token);
+
+        Assert.NotEqual(CardNewsKind.Ok, news.Kind);
+        Assert.Contains(50, SeedsThere(backups));
+        Assert.Contains(3, SeedsThere(backups));
+        MakeSeeds(backups, 70, 70);
+        Assert.DoesNotContain(3, SeedsThere(backups));
+    }
+
+    [Theory]
+    [InlineData("Restore…")]
+    [InlineData("Copy to…")]
+    [InlineData("Add from a file…")]
+    public async Task ABackupMadeWhileTheQuestionIsOpenLosesNoneTheQuestionLists(string job)
+    {
+        // As the Memory cards tab runs a job: the backups it may put on a card held from before its plan until it is over. The
+        // automatic backup comes to the card's newer save while the question is open; then the fifth newest is picked.
+        var backups = Backups();
+        MakeSeeds(backups, 1, 7);
+        var chosen = OfSeed(backups, 3);
+        var bytes = SaveFileReader.ReadFile(chosen.File);
+        var (card, to) = Card(Card1, CardKind.Ps2Slot, 3000, Save(Kh2Folder, Kh2, 184, seed: 50));
+        var listed = backups.AllSaves();
+
+        var news = await CardJobLife.RunAsync(
+            () => job switch
+            {
+                "Restore…" => CardJobLife.HoldingAsync(
+                    () => backups.UseAllOf(Kh2Folder, Card1),
+                    async () =>
+                    {
+                        var plan = await CardActions.PlanRestoreAsync(backups, to, Kh2Folder, Card1, Titles, null, CancellationToken.None);
+                        Open();
+                        return await RunAsync(backups, plan.Choice(plan.Backups.ToList().FindIndex(each => each.File == chosen.File), false)!);
+                    }),
+                "Copy to…" => CardJobLife.HoldingAsync(
+                    () => backups.UseToCopy(listed),
+                    async () =>
+                    {
+                        var plan = await CardActions.PlanCopyAsync(
+                            new CopyFrom(null, backups) { BackedUp = listed }, [CardActions.BackupRow(listed[0])], [to], null, [], Titles, null, CancellationToken.None);
+                        Open();
+                        return await RunAsync(backups, plan.ChoiceWith(4, 0, false)!);
+                    }),
+                _ => CardJobLife.HoldingAsync(
+                    () => backups.Use((bytes.Save!.Folder, bytes.Save.ContentHash)),
+                    async () =>
+                    {
+                        var plan = await CardActions.PlanAddAsync(to, [("kh2.psu", bytes)], Titles, null, CancellationToken.None);
+                        Open();
+                        card.FailUnit = (_, _, _) => new IOException("The card couldn't be written.");
+                        await RunAsync(backups, plan.Choice(0, false)!);
+                        Assert.Contains(3, SeedsThere(backups));
+                        return null;
+                    }),
+            },
+            new CardJobFrame(CardWork.Restore, 1, CancellationToken.None) { Card = to },
+            ex => throw ex,
+            _ => { });
+
+        Assert.Contains(3, SeedsThere(backups));
+        if (news is not null)
+        {
+            Assert.Equal(CardNewsKind.Ok, news.Kind);
+            Assert.Equal(3, card.Saves.Single().Files[1].Data[0]);
+        }
+
+        // The job over, it is one of the others again.
+        MakeSeeds(backups, 70, 70);
+        Assert.DoesNotContain(3, SeedsThere(backups));
+
+        // The question is open: the automatic backup backs up what the card holds.
+        void Open() => Assert.False(backups.BackUpUnlessKept(Save(Kh2Folder, Kh2, 184, seed: 50), Card1, null).Same);
+    }
+
+    [Fact]
+    public async Task ARestoresBackupIsntTrimmedAlsoAfterTheBackupsMoved()
+    {
+        // The picker listed it before Settings moved the backups: its file has another path by now.
+        var backups = Backups();
+        MakeSeeds(backups, 1, 7);
+        var chosen = OfSeed(backups, 3);
+        var to = Path.Combine(_root, "Moved");
+        await backups.MoveAsync(to, null, CancellationToken.None);
+        backups = Backups(to);
+        var (card, target) = Card(Card1, CardKind.Ps2Slot, 3000, Save(Kh2Folder, Kh2, 184, seed: 50));
+        card.FailUnit = (_, _, _) => new LoadoutBayException("Loadout Bay couldn't write.");
+
+        await RunAsync(backups, new RestoreChoice(target, chosen));
+
+        Assert.Equal([50, 7, 6, 5, 4, 3, 1], SeedsThere(backups));
+    }
+
     [Fact]
     public async Task ARestoreWhoseBackupIsTheCardsSaveWritesNothing()
     {
@@ -1855,6 +2024,45 @@ public sealed class CardJobRunnerTests : IDisposable
         Assert.Contains(_log.Recent, line => line.Contains("memory card 2", StringComparison.Ordinal));
         Assert.Contains(_log.Recent, line => line.Contains(Kh2, StringComparison.Ordinal));
     }
+
+    // What stops a write as this says, before anything on the card changed.
+    private static Exception? Stops(string write, SaveBackups backups, CancellationTokenSource cancel)
+    {
+        switch (write)
+        {
+            case "is cancelled":
+                cancel.Cancel();
+                return null;
+            case "is refused":
+                return new CardChangedException("The card's top folder isn't as Loadout read it.");
+            case "fails, another backup made meanwhile":
+                backups.BackUp(Save(Kh2Folder, Kh2, 184, seed: 60), Card1, null);
+                return new IOException("The card couldn't be written.");
+            default:
+                return new IOException("The card couldn't be written.");
+        }
+    }
+
+    // KINGDOM HEARTS II of these seeds backed up from memory card 1, each an hour after the last, one of them kept for good.
+    private void MakeSeeds(SaveBackups backups, int from, int to, int? keeping = null)
+    {
+        for (var seed = from; seed <= to; seed++)
+        {
+            _clock.Now = _clock.Now.AddHours(1);
+            Assert.False(backups.BackUp(Save(Kh2Folder, Kh2, 184, seed), Card1, null).Same);
+            if (seed == keeping)
+            {
+                Assert.True(backups.Keep(OfSeed(backups, seed), keep: true));
+            }
+        }
+    }
+
+    private static SaveBackupRecord OfSeed(SaveBackups backups, int seed) =>
+        backups.Of(Kh2Folder, Card1).Single(record => record.ContentHash == Save(Kh2Folder, Kh2, 184, seed).ContentHash);
+
+    // The seeds of memory card 1's backups that read whole, newest first, the first last.
+    private static List<int> SeedsThere(SaveBackups backups) =>
+        [.. backups.Of(Kh2Folder, Card1).Where(record => record.Usable).Select(record => (int)backups.Read(record).Files[1].Data[0])];
 
     private static DateTimeOffset Local(int year, int month, int day, int hour, int minute) =>
         new(new DateTime(year, month, day, hour, minute, 0, DateTimeKind.Local));

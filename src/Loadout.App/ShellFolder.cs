@@ -4,16 +4,19 @@ using System.Runtime.InteropServices;
 
 namespace Loadout.App;
 
-/// <summary>Opens Explorer with files picked, as its own Show in folder does: the files of one folder in one window.</summary>
+/// <summary>Opens Explorer with files or folders picked, as its own Show in folder does: those of one folder in one window.</summary>
 internal static class ShellFolder
 {
-    /// <summary>Opens one Explorer window for each folder the files are in, with those files picked. Files that are gone are left out.</summary>
+    /// <summary>
+    /// Opens one Explorer window for each folder the files (or folders, such as PCSX2's folder card) are in, with those picked.
+    /// Ones that are gone are left out.
+    /// </summary>
     public static void ShowFiles(IEnumerable<string> paths)
     {
         ArgumentNullException.ThrowIfNull(paths);
         var folders = paths
-            .Where(File.Exists)
-            .Select(Path.GetFullPath)
+            .Where(Path.Exists)
+            .Select(path => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .GroupBy(path => Path.GetDirectoryName(path)!, StringComparer.OrdinalIgnoreCase);
         foreach (var folder in folders)
@@ -24,6 +27,45 @@ internal static class ShellFolder
                 Process.Start("explorer.exe", "/select,\"" + folder.First() + "\"")?.Dispose();
             }
         }
+    }
+
+    /// <summary>
+    /// <see cref="ShowFiles"/> off the caller's thread, files asked for included, which a drive asleep or a folder on a network
+    /// that is gone can hold up for long. False when none of the paths is there any more, with nothing opened.
+    /// <para>
+    /// The shell's calls need COM, started on their thread as a single-threaded apartment. Each call has a thread of its own for that,
+    /// made STA before it starts: .NET then starts COM on it before its first line and ends it after its last. The thread pool's
+    /// are MTA, so Task.Run won't do.
+    /// </para>
+    /// </summary>
+    public static Task<bool> ShowFilesAsync(IReadOnlyList<string> paths)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var there = paths.Any(Path.Exists);
+                if (there)
+                {
+                    ShowFiles(paths);
+                }
+
+                done.SetResult(there);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                done.SetException(ex);
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "Show in folder",
+        };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return done.Task;
     }
 
     private static bool Show(string folder, IReadOnlyList<string> files)

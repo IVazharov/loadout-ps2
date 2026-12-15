@@ -35,6 +35,12 @@ public sealed record SaveBackupRecord(
     /// owner's call 2): never offered to go back on a card, never counted among the newest 5 a new backup keeps, nor the first.
     /// </summary>
     public bool Incomplete { get; init; }
+
+    /// <summary>
+    /// True for a backup the user keeps for good (fix round 7b's group E, the fourth of the owner's extras): never deleted by
+    /// the trim, nor counted among the newest 5 it keeps, until the user stops keeping it or deletes it.
+    /// </summary>
+    public bool Kept { get; init; }
 }
 
 /// <summary>Why a whole card was backed up: its item on the tab adds " before formatting" and the like.</summary>
@@ -59,7 +65,11 @@ public enum WholeCardReason
 /// A backup of a whole card: its file (a <c>.ps2</c> with ECC, or a <c>.bin</c> as it was for a file that isn't a card), the
 /// card's name when it was made, its saves, why it was made, the card it came from, and the card job whose backup it was.
 /// </summary>
-public sealed record WholeCardRecord(string File, string CardName, DateTimeOffset Made, int Saves, WholeCardReason Reason, CardSource Source, long? JobId);
+public sealed record WholeCardRecord(string File, string CardName, DateTimeOffset Made, int Saves, WholeCardReason Reason, CardSource Source, long? JobId)
+{
+    /// <summary>True for the raw file of a card, a <c>.bin</c>, kept as it was: unless it reads as a card all the same, its saves can't be listed.</summary>
+    public bool IsRaw => Path.GetExtension(File).Equals(".bin", StringComparison.OrdinalIgnoreCase);
+}
 
 /// <summary>What a card job does.</summary>
 public enum CardJobKind
@@ -219,6 +229,9 @@ public sealed class SaveBackupStore
         // before it was kept, which then follows none.
         using var connection = SqliteFile.Open(_connectionString);
         SqliteFile.AddColumnIfMissing(connection, "whole_cards", "file_size", "INTEGER NULL");
+
+        // Whether the user keeps a save's backup for good; none of those recorded before it could be.
+        SqliteFile.AddColumnIfMissing(connection, "save_backups", "kept", "INTEGER NOT NULL DEFAULT 0");
     }
 
     /// <summary>
@@ -344,7 +357,7 @@ public sealed class SaveBackupStore
         using var connection = SqliteFile.Open(_connectionString);
         using var command = connection.CreateCommand();
         command.CommandText =
-            $"SELECT {BackupColumns}, content_hash IN (SELECT content_hash FROM incomplete_saves) FROM save_backups ORDER BY made DESC, rowid DESC;";
+            $"SELECT {BackupColumns}, content_hash IN (SELECT content_hash FROM incomplete_saves), kept FROM save_backups ORDER BY made DESC, rowid DESC;";
         using var reader = command.ExecuteReader();
         var backups = new List<SaveBackupRecord>();
         while (reader.Read())
@@ -365,6 +378,7 @@ public sealed class SaveBackupStore
                 Usable: true)
             {
                 Incomplete = reader.GetInt64(16) != 0,
+                Kept = reader.GetInt64(17) != 0,
             });
         }
 
@@ -425,15 +439,33 @@ public sealed class SaveBackupStore
         return Execute($"INSERT OR IGNORE INTO save_backups ({BackupColumns}) VALUES ({BackupValues});", parameters => BindBackup(parameters, backup)) == 1;
     }
 
+    /// <summary>Marks a backup as kept for good, or no more (<see cref="SaveBackupRecord.Kept"/>); false when no record names the file.</summary>
+    internal bool KeepBackup(string file, bool keep) => Execute(
+        "UPDATE save_backups SET kept = $kept WHERE file = $file;",
+        parameters =>
+        {
+            parameters.AddWithValue("$file", file);
+            parameters.AddWithValue("$kept", keep ? 1 : 0);
+        }) == 1;
+
+    /// <summary>
+    /// Removes the record of a backup the trim deletes, unless the user keeps it for good as the records say now, in one
+    /// statement, so a keep in another Loadout comes before it or finds no record. True when it was removed, and only then may
+    /// the file go.
+    /// </summary>
+    internal bool TrimBackup(string file) =>
+        Execute("DELETE FROM save_backups WHERE file = $file AND kept = 0;", parameters => parameters.AddWithValue("$file", file)) == 1;
+
     internal void RemoveBackup(string file) => Execute("DELETE FROM save_backups WHERE file = $file;", parameters => parameters.AddWithValue("$file", file));
 
     /// <summary>
     /// Points a save's backup, and a card job that names it, at the file's new place, in place of a record there already (a
-    /// file without one, recorded while this one was being looked for).
+    /// file without one, recorded while this one was being looked for). With no record at the old place, as when another
+    /// Loadout moved it a moment before, the one at the new place is that record, and stays.
     /// </summary>
     internal void MoveBackup(string from, string to) => Execute(
         """
-        DELETE FROM save_backups WHERE file = $to AND file <> $from;
+        DELETE FROM save_backups WHERE file = $to AND file <> $from AND EXISTS (SELECT 1 FROM save_backups WHERE file = $from);
         UPDATE save_backups SET file = $to WHERE file = $from;
         UPDATE card_jobs SET backup_file = $to WHERE backup_file = $from COLLATE NOCASE;
         """,
@@ -499,10 +531,10 @@ public sealed class SaveBackupStore
 
     internal void RemoveWholeCard(string file) => Execute("DELETE FROM whole_cards WHERE file = $file;", parameters => parameters.AddWithValue("$file", file));
 
-    /// <summary>Points a whole card's backup at the file's new place, in place of a record there already.</summary>
+    /// <summary>Points a whole card's backup at the file's new place, in place of a record there already, as <see cref="MoveBackup"/> does.</summary>
     internal void MoveWholeCard(string from, string to) => Execute(
         """
-        DELETE FROM whole_cards WHERE file = $to AND file <> $from;
+        DELETE FROM whole_cards WHERE file = $to AND file <> $from AND EXISTS (SELECT 1 FROM whole_cards WHERE file = $from);
         UPDATE whole_cards SET file = $to WHERE file = $from;
         """,
         parameters =>

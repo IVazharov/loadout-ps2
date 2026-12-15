@@ -1629,6 +1629,87 @@ public sealed class CardActionsTests : IDisposable
         Assert.Null(plan.Choice(0, false));
     }
 
+    [Fact]
+    public async Task RestoreAsksNothingWhenTheOnlyBackupThatDiffersMayBeIncomplete()
+    {
+        // The review of fix round 8's Minor 2: a memory card's save read for Restore… is the whole backup, and the other is
+        // marked: refused with its own reason, not a question whose every backup is off.
+        var backups = Backups();
+        var part = Save(Kh2Folder, Kh2, 184, seed: 9, saved: Mar2);
+        backups.MarkIncomplete(part);
+        backups.BackUp(part, Card1, Kh2);
+        var whole = Save(Kh2Folder, Kh2, 184, seed: 4, saved: Nov20);
+        backups.BackUp(whole, Card1, Kh2);
+        var (card, card1) = Card(Card1, CardKind.Ps2Slot, 3000, [whole]);
+
+        var plan = await CardActions.PlanRestoreAsync(backups, card1, Kh2Folder, Card1, Titles, null, CancellationToken.None);
+
+        Assert.Equal([Kh2Folder], card.Reads);
+        AssertRefused("The only other backup may be incomplete, so Loadout doesn't offer it.", plan.Refusal, plan.Question, plan.Choice(0, false));
+    }
+
+    [Fact]
+    public async Task CopyToAPcsx2CardSaysToLeaveItOutOfItsSlotsWhilePcsx2Runs()
+    {
+        // The review of fix round 8's Minor 3: while PCSX2 runs, a card that can take saves is in none of its slots, so the
+        // question says what the busy line does, never to leave PCSX2 closed.
+        const string Out = " Leave this card out of PCSX2's slots until Loadout says it's done.";
+        const string Closed = " Leave PCSX2 closed until Loadout says it's done.";
+        var kh2 = Save(Kh2Folder, Kh2, 184);
+        var (_, card1) = Card(Card1, CardKind.Ps2Slot, 3000, [kh2]);
+        var (_, card2) = Card(Card2, CardKind.Ps2Slot, 3000, []);
+        var (_, mcd) = Card(Mcd001, CardKind.Pcsx2File, 7422, [], where: "Not in a slot");
+        var (_, held) = Card(Mcd002, CardKind.Pcsx2File, 7422, [], where: "Slot 2", readOnly: CardTexts.Pcsx2Running);
+        Task<CopyPlan> Plan(CardTarget source, bool running) => CardActions.PlanCopyAsync(
+            new CopyFrom(source, null) { Pcsx2Running = running }, [Row(kh2, hashed: true)], [card1, card2, mcd, held], null, [], Titles, null, CancellationToken.None);
+        async Task<(string Copy, string Move)> Bodies(CardTarget source, CardTarget target, bool running)
+        {
+            var plan = await Plan(source, running);
+            var at = plan.Targets.ToList().FindIndex(each => each.Card == target.Card);
+            return (plan.Question.Show!(at, false).Body!, plan.Question.Show(at, true).Body!);
+        }
+
+        var runs = await Bodies(card1, mcd, running: true);
+        Assert.Equal("It stays on memory card 1 as well." + Out, runs.Copy);
+        Assert.EndsWith("until Loadout says it's done." + Out, runs.Move, StringComparison.Ordinal);
+        Assert.DoesNotContain(Closed, runs.Move, StringComparison.Ordinal);
+
+        // Closed: as before, the move alone says it.
+        var closed = await Bodies(card1, mcd, running: false);
+        Assert.Equal("It stays on memory card 1 as well.", closed.Copy);
+        Assert.EndsWith(Closed, closed.Move, StringComparison.Ordinal);
+
+        // A move from PCSX2's card changes it too; its copy to a memory card leaves it as it is.
+        runs = await Bodies(mcd, card2, running: true);
+        Assert.Equal("It stays on PCSX2's Mcd001 as well.", runs.Copy);
+        Assert.EndsWith(Out, runs.Move, StringComparison.Ordinal);
+
+        // A card in one of PCSX2's slots can't take the save: its note says why, so nothing more is asked of it.
+        Assert.Equal("It stays on memory card 1 as well.", (await Bodies(card1, held, running: true)).Copy);
+
+        // From Backups on this PC and a whole-card backup too; the question opens with the body of its first card.
+        var backups = Backups();
+        backups.BackUp(kh2, Card1, Kh2);
+        var plan = await CardActions.PlanCopyAsync(
+            new CopyFrom(null, backups) { Pcsx2Running = true }, [Row(kh2, hashed: true)], [mcd], null, [], Titles, null, CancellationToken.None);
+        Assert.Equal("Loadout copies its newest backup." + Out, plan.Question.Show!(0, false).Body);
+        Assert.Equal(plan.Question.Show(0, false).Body, plan.Question.Body);
+    }
+
+    [Fact]
+    public async Task AMoveOfASaveAlreadyOnPcsx2sCardSaysNothingOfItWhilePcsx2Runs()
+    {
+        // Only the source is written then: PCSX2's card has the save already.
+        var kh2 = Save(Kh2Folder, Kh2, 184);
+        var (_, card1) = Card(Card1, CardKind.Ps2Slot, 3000, [kh2]);
+        var (_, mcd) = Card(Mcd001, CardKind.Pcsx2File, 7422, [kh2], where: "Not in a slot");
+        var plan = await CardActions.PlanCopyAsync(
+            new CopyFrom(card1, null) { Pcsx2Running = true }, [Row(kh2, hashed: true)], [mcd], null, [], Titles, null, CancellationToken.None);
+
+        Assert.Equal("_Delete from memory card 1", plan.Question.Show!(0, true).Confirm);
+        Assert.DoesNotContain("PCSX2's slots", plan.Question.Show(0, true).Body!, StringComparison.Ordinal);
+    }
+
     private static void AssertRefused(string reason, string? refusal, CardQuestion question, CardChoice? choice)
     {
         Assert.Equal(reason, refusal);

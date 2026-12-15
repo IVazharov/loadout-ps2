@@ -163,17 +163,21 @@ public sealed class ImageFileCard(string path, CardSource source, CardKind kind,
             // A backup is never changed; PCSX2 holding the card passes, so the lasting reasons of the card itself come before
             // it. PCSX2 holds only a card its settings put in a slot (the owner's call 7).
             var first = readOnly ? CardTexts.WholeBackup : null;
-            var passing = Holds() ? CardTexts.Pcsx2Running : null;
+            var holds = Holds();
+            var passing = holds ? CardTexts.Pcsx2Running : null;
+            CardRead read;
             try
             {
-                return SteadyRead() is { } file
+                read = SteadyRead() is { } file
                     ? CardImage.Read(file, Kind, first, passing)
                     : CardImage.CantRead(CardTexts.Pcsx2WritingIt, first ?? passing) with { ForNow = true };
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                return CardImage.CantRead(ex.Message, first ?? passing);
+                read = CardImage.CantRead(ex.Message, first ?? passing);
             }
+
+            return read with { Pcsx2Holds = holds };
         }
     }
 

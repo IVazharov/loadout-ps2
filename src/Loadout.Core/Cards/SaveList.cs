@@ -1,8 +1,9 @@
+using Loadout.Bay;
 using Loadout.Core;
 
 namespace Loadout.Cards;
 
-/// <summary>What the save list sorts by: its Name, Size or Saved column.</summary>
+/// <summary>What the save list sorts by: its Name, Size, Saved or Folder column.</summary>
 public enum SaveSortKey
 {
     Name,
@@ -10,6 +11,9 @@ public enum SaveSortKey
     Size,
 
     Saved,
+
+    /// <summary>The folder's name, whose column shows once the user shows it.</summary>
+    Folder,
 }
 
 /// <summary>
@@ -35,6 +39,15 @@ public sealed record SaveListRow(
     DiscId? Disc,
     bool HasIcon)
 {
+    /// <summary>The save's folder name as SAVE DETAILS shows it (<see cref="BayWire.NameText"/>), which the Folder column holds.</summary>
+    public string FolderName => BayWire.NameText(Folder);
+
+    /// <summary>
+    /// Loadout's title for the save's disc ID, as line 2 and SAVE DETAILS show it, which the filter box finds the save by too;
+    /// null for none.
+    /// </summary>
+    public string? Game { get; init; }
+
     /// <summary>The card's save row; null on Backups on this PC.</summary>
     public SaveRow? Row { get; init; }
 
@@ -61,7 +74,8 @@ public static class SaveList
     /// it (<see cref="SaveNames.SecondLine"/>). On a card image (<paramref name="kind"/> not a memory card in the PS2), each
     /// row's tooltip lists its files with their sizes. A card read without facts locks nothing. Each row has a key of its own:
     /// its folder's name, and from the second entry of one name on (a card image can hold two), that name and how many came
-    /// before it, so such a card is listed as far as it reads.
+    /// before it, so such a card is listed as far as it reads; that entry's line 2 says why it can't be read
+    /// (<see cref="SaveRow.SharesName"/>).
     /// </summary>
     public static IReadOnlyList<SaveListRow> OfCard(CardRead read, CardKind kind, Func<DiscId, string?> titleOf)
     {
@@ -84,9 +98,10 @@ public static class SaveList
     /// <summary>
     /// The rows of Backups on this PC, one for each save and card it came from, by its newest backup: its title, line 2 where
     /// it came from and how many backups it has ("From memory card 1 · 5 backups"), in the LOCKED group when it is a part no
-    /// card takes (<see cref="CardRules.LeftOutOfBackup"/>).
+    /// card takes (<see cref="CardRules.LeftOutOfBackup"/>); <paramref name="titleOf"/> gives its game's title, which the filter
+    /// box finds it by.
     /// </summary>
-    public static IReadOnlyList<SaveListRow> OfBackups(IReadOnlyList<BackedUpSave> saves)
+    public static IReadOnlyList<SaveListRow> OfBackups(IReadOnlyList<BackedUpSave> saves, Func<DiscId, string?>? titleOf = null)
     {
         ArgumentNullException.ThrowIfNull(saves);
         return
@@ -108,13 +123,15 @@ public static class SaveList
                 true)
             {
                 Backup = save,
+                Game = titleOf is not null && (save.Newest.Disc ?? SaveNames.DiscIdOf(save.Folder)) is { } disc ? titleOf(disc) : null,
             }),
         ];
     }
 
     /// <summary>
     /// The rows sorted by <paramref name="key"/> inside each group, the saves first and the locked rows last: Name by line 1,
-    /// whatever its case; Size by the KB; Saved by when, a save without a time first; then by name and folder.
+    /// whatever its case; Size by the KB; Saved by when, a save without a time first; Folder by its name, whatever its case;
+    /// then by name and folder.
     /// </summary>
     public static IReadOnlyList<SaveListRow> Sorted(IEnumerable<SaveListRow> rows, SaveSortKey key, bool descending)
     {
@@ -128,10 +145,24 @@ public static class SaveList
             {
                 SaveSortKey.Size => descending ? group.OrderByDescending(row => row.Kb) : group.OrderBy(row => row.Kb),
                 SaveSortKey.Saved => descending ? group.OrderByDescending(row => row.Saved) : group.OrderBy(row => row.Saved),
+                SaveSortKey.Folder => descending ? group.OrderByDescending(row => row.FolderName, StringComparer.OrdinalIgnoreCase) : group.OrderBy(row => row.FolderName, StringComparer.OrdinalIgnoreCase),
                 _ => descending ? group.OrderByDescending(row => row.Name, StringComparer.OrdinalIgnoreCase) : group.OrderBy(row => row.Name, StringComparer.OrdinalIgnoreCase),
             };
             return sorted.ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase).ThenBy(row => row.Key, StringComparer.Ordinal);
         }
+    }
+
+    /// <summary>
+    /// Whether the filter box shows a row (fix round 7b's C1): every word of <paramref name="filter"/>, whatever its case, is a
+    /// part of its title (line 1, or its game's title), its folder's name as SAVE DETAILS shows it, or its game ID as the app
+    /// shows it ("SLUS-21005"), each word in any of them. No word shows every row.
+    /// </summary>
+    public static bool Matches(SaveListRow row, string? filter)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        var words = (filter ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        string?[] parts = [row.Name, row.Game, row.FolderName, row.Disc?.Canonical];
+        return words.All(word => parts.Any(part => part?.Contains(word, StringComparison.OrdinalIgnoreCase) == true));
     }
 
     /// <summary>
@@ -179,6 +210,9 @@ public static class SaveList
         (string? Text, bool Warn) line2 =
             locked ? (lockOf!.Line2, false)
             : row.HoldsFolder ? (CardTexts.HoldsFolderLine, true)
+
+            // It says itself that it can't be read.
+            : row.SharesName ? (row.Problem, true)
             : row.Problem is { } problem ? (CardTexts.CantBeReadBecause(problem), true)
             : !row.Files.Any(file => file.Name == IconSysName) ? (CardTexts.CorruptedData, true)
             : lockOf?.Kind == SaveLockKind.OtherTab ? (lockOf.Line2, false)
@@ -201,6 +235,7 @@ public static class SaveList
         {
             Row = row,
             Lock = lockOf,
+            Game = disc is { } game ? titleOf(game) : null,
         };
     }
 }

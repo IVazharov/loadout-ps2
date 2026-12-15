@@ -777,7 +777,7 @@ public partial class MainWindow : LoadoutWindow
     // the picked game's title, and Ctrl+S saves it; on PS2 Setup, Ctrl+Tab and Ctrl+Shift+Tab go round its three tabs, and
     // Ctrl+S is the shown tab's Save… while a read is shown (Memory cards has none). The Memory cards tab's save list is never
     // one of the page's lists, whose Ctrl+A takes every row: its Ctrl+A selects the saves only, never a locked row, and its
-    // Esc none.
+    // Esc none; Ctrl+F goes to its filter box.
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
@@ -803,6 +803,9 @@ public partial class MainWindow : LoadoutWindow
             case Key.A when ctrl && !typing && saves is { CanSelectSaves: true }:
                 saves.SelectAllSaves();
                 e.Handled = true;
+                break;
+            case Key.F when ctrl && page is SetupViewModel { TabContent: CardsTabViewModel }:
+                e.Handled = Descendants<MemoryCardsPanel>(PageHost).FirstOrDefault(panel => panel.IsVisible)?.FindSave() == true;
                 break;
             case Key.Escape when plain && !typing && list is { SelectedItems.Count: > 0 }:
                 list.UnselectAll();

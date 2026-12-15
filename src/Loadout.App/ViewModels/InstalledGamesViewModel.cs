@@ -51,9 +51,8 @@ public sealed class InstalledGamesViewModel : ObservableObject
     // stops; the selected game's settings read's own, which the next selection stops.
     private readonly List<CancellationTokenSource> _turnWaits = [];
 
-    // The wait whose "Waiting for Loadout Bay" line the status shows, if any: Status's setter skips a value-equal line, so
-    // two waits on the same holder can't be told apart by the status itself.
-    private CancellationTokenSource? _statusWait;
+    // Their "Waiting for Loadout Bay" lines in the status: which one shows, and what comes back as each wait ends.
+    private readonly WaitLines<PageStatus> _waitLines;
     private CancellationTokenSource? _settingsWait;
     private PageStatus _status;
     private string _summary = "";
@@ -83,6 +82,7 @@ public sealed class InstalledGamesViewModel : ObservableObject
         BayTurn turn)
     {
         _turn = turn ?? throw new ArgumentNullException(nameof(turn));
+        _waitLines = new WaitLines<PageStatus>(() => Status, status => Status = status);
         _choose = choose ?? throw new ArgumentNullException(nameof(choose));
         _useBay = useBay ?? throw new ArgumentNullException(nameof(useBay));
         _titles = titles ?? throw new ArgumentNullException(nameof(titles));
@@ -418,54 +418,39 @@ public sealed class InstalledGamesViewModel : ObservableObject
 
     /// <summary>
     /// Loadout Bay's turn (<see cref="BayTurn"/>) for one call or connection of this page, or of the check after its
-    /// Connect, to dispose right after it: at once while nothing else uses Loadout Bay; else the status says "Waiting for
-    /// Loadout Bay" and for what, with Cancel, and what it said before comes back once the wait ends. Two waits at once
-    /// (the check after Connect, and Remove…) never clear each other's line: the newest speaks, and a wait that ends puts
-    /// back what was shown only over its own line, which it owns (<c>_statusWait</c>) from when it shows it until another
-    /// wait shows its own; what it puts back is owned again by the wait that showed it, if that one still waits. The token
-    /// names only a wait that still waits. Null when Cancel stopped the wait.
+    /// Connect, to dispose right after it: at once while nothing else uses Loadout Bay; else Cancel shows, and once the wait
+    /// has lasted about a second (<see cref="TurnWait"/>) the status says "Waiting for Loadout Bay" and for what, and what it
+    /// said before comes back once the wait ends. Two waits at once
+    /// (the check after Connect, and Remove…) never clear each other's line, nor bring back the line of one that is over
+    /// (<see cref="WaitLines{T}"/>). Null when Cancel stopped the wait.
     /// </summary>
     public async Task<IDisposable?> TakeTurnAsync()
     {
         using var wait = new CancellationTokenSource();
-        var shown = Status;
-        var shownBy = _statusWait;
-        PageStatus? said = null;
-        var waiting = new Progress<BayUse?>(holder =>
-        {
-            if (holder is { } other)
+        var waiting = new TurnWait(
+            holder =>
             {
-                if (!_turnWaits.Contains(wait))
+                if (holder is null)
+                {
+                    _turnWaits.Remove(wait);
+                    _waitLines.Ended(wait);
+                }
+                else if (!_turnWaits.Contains(wait))
                 {
                     _turnWaits.Add(wait);
+                    _waitLines.Waits(wait);
                 }
 
-                if (ReferenceEquals(_turnWaits[^1], wait))
-                {
-                    said = PageStatus.WaitingFor(other, BayUse.InstalledGames);
-                    Status = said;
-                    _statusWait = wait;
-                }
-            }
-            else
+                OnPropertyChanged(nameof(IsSearching));
+            },
+            holder =>
             {
-                _turnWaits.Remove(wait);
-                if (ReferenceEquals(_statusWait, wait))
+                // Null once the wait has ended, which its line knows already.
+                if (holder is { } other)
                 {
-                    // Its line, unless the page said something else since: what it showed comes back, owned again by the
-                    // wait that showed it while that one still waits. The token never names a wait that has ended.
-                    var putBack = Status == said;
-                    if (putBack)
-                    {
-                        Status = shown;
-                    }
-
-                    _statusWait = putBack && shownBy is not null && _turnWaits.Contains(shownBy) ? shownBy : null;
+                    _waitLines.Says(wait, PageStatus.WaitingFor(other, BayUse.InstalledGames));
                 }
-            }
-
-            OnPropertyChanged(nameof(IsSearching));
-        });
+            });
         return await _turn.TakeOrNullAsync(BayUse.InstalledGames, waiting, wait.Token);
     }
 
@@ -1313,8 +1298,8 @@ public sealed class InstalledGamesViewModel : ObservableObject
         }
     }
 
-    // Reads the selected game's settings file, in Loadout Bay's turn: while it waits, its line says for what, and the next
-    // selection stops the wait. A read that a newer selection overtook is dropped.
+    // Reads the selected game's settings file, in Loadout Bay's turn: once it has waited about a second (TurnWait), its line
+    // says for what, and the next selection stops the wait. A read that a newer selection overtook is dropped.
     private async Task ReadSettingsAsync(DiscId discId)
     {
         var read = ++_settingsRead;
@@ -1323,7 +1308,7 @@ public sealed class InstalledGamesViewModel : ObservableObject
         IsReadingSettings = true;
         const string Reading = "Reading OPL's settings…";
         SetSettingsStatus(Reading, failed: false);
-        var waiting = new Progress<BayUse?>(holder =>
+        var waiting = new TurnWait(null, holder =>
         {
             if (read == _settingsRead)
             {

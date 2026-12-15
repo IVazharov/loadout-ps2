@@ -398,19 +398,27 @@ public static class Ps2CardReader
         var topFolders = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
         foreach (var folder in top.Where(entry => entry.IsFolder))
         {
-            var row = await RowAsync(bay, slot, folder, ct).ConfigureAwait(false);
+            // The second folder of one name is never asked for: Loadout Bay would list and read the first (CardImage.SharingName).
+            var row = topFolders.ContainsKey(folder.Name)
+                ? CardImage.SharingName(folder.Name, folder.Modified, CardTexts.SharesName)
+                : await RowAsync(bay, slot, folder, ct).ConfigureAwait(false);
             rows.Add(row);
             topFolders.TryAdd(row.Folder, [.. row.Files.Select(file => file.Name)]);
         }
 
         var facts = ps2 is null ? null : await FactsAsync(bay, slot, ps2, rows, topFolders, [.. top.Where(entry => !entry.IsFolder).Select(entry => entry.Name)], ct).ConfigureAwait(false);
+
+        // With two folders of one name the card is only read, as a card image is: Loadout Bay deletes by name, after which the name
+        // gives the second, whole save, which Loadout would take for what is left of the first, and delete as a half-done change.
         return new CardRead(
             CardState.Ready,
             look is { Kind: BayCardKind.Ps2 } ? look.FreeKb : null,
             null,
             rows,
             facts,
-            facts is { MultiInstall: true } && !CardRules.MultiInstallWritable ? CardTexts.MultiInstall : null,
+            rows.Exists(row => row.SharesName) ? CardTexts.FilesDontAddUp
+                : facts is { MultiInstall: true } && !CardRules.MultiInstallWritable ? CardTexts.MultiInstall
+                : null,
             null);
     }
 
@@ -633,9 +641,10 @@ public static class Ps2CardReader
     {
         var root = card.List(string.Empty);
         var rows = new List<SaveRow>();
+        var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var folder in root.Where(entry => entry.IsFolder))
         {
-            rows.Add(await OplRowAsync(card, folder, ct).ConfigureAwait(false));
+            rows.Add(names.Add(folder.Name) ? await OplRowAsync(card, folder, ct).ConfigureAwait(false) : CardImage.SharingName(folder, CardKind.OplOnHdd));
         }
 
         var topFolders = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);

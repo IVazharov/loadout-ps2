@@ -26,6 +26,8 @@
             </Style>
             <!-- A save's row: the save's folder name, and on a card image its files, as its tooltip. -->
             <Style x:Key="SaveRow" TargetType="ListViewItem" BasedOn="{StaticResource {x:Type ListViewItem}}">
+                <!-- About 40 px with Cover and Icon hidden, with a second line or without; their pictures make it taller. -->
+                <Setter Property="MinHeight" Value="40" />
                 <Setter Property="ToolTip" Value="{Binding Tooltip}" />
                 <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
                 <Setter Property="AutomationProperties.HelpText" Value="{Binding Line2}" />
@@ -88,11 +90,21 @@
                       Margin="0,6,16,0"
                       VerticalAlignment="Top"
                       Visibility="{Binding Details.ShowsIcon, Converter={StaticResource VisibleWhenTrue}}">
-                    <Image Source="{Binding Details.Background}" Opacity="{Binding Details.BackgroundOpacity}" Stretch="Fill" />
+                    <Image Source="{Binding Details.Background}"
+                           Opacity="{Binding Details.BackgroundOpacity}"
+                           Stretch="Fill"
+                           Visibility="{Binding Details.ShowsPicture, Converter={StaticResource VisibleWhenTrue}}" />
                     <Image Source="{Binding Details.Icon}"
                            Stretch="Uniform"
                            RenderOptions.BitmapScalingMode="HighQuality"
                            AutomationProperties.Name="{Binding Details.IconName}" />
+                    <!-- An icon that can't be drawn: the plain card icon, as in the list, never an empty square of its colours. -->
+                    <Path Width="48"
+                          Height="56"
+                          Stretch="Uniform"
+                          Fill="{DynamicResource AppLabel}"
+                          Data="{StaticResource IconCard}"
+                          Visibility="{Binding Details.ShowsPlainIcon, Converter={StaticResource VisibleWhenTrue}}" />
                 </Grid>
                 <!-- The lines, at the panel's full width beside the icon, each wrapped rather than cut; a rare one that wraps past
                      the panel's height scrolls rather than running under the buttons. -->
@@ -121,34 +133,44 @@
             </DockPanel>
         </Border>
         <Grid>
-            <!-- The save list: Cover, Icon, Name, Size, Saved, the LOCKED group last. Shift+F10 or the Menu key opens its
+            <!-- The save list: Cover, Icon, Name, Folder (hidden until the user shows it), Size, Saved, the LOCKED group last; the
+                 headers' right-click menu and the list's own Columns show and hide Cover, Icon and Folder. Shift+F10 or the Menu key opens its
                  right-click menu, Del is Delete…, Insert is Add from a file…, Ctrl+A selects the saves only (never added
                  to the window's lists, whose Ctrl+A takes every row), Ctrl+C copies the rows' text, and save files dropped
-                 from File Explorer are Add from a file… with them. -->
-            <ListView x:Name="SaveList"
-                      ItemsSource="{Binding Saves}"
-                      SelectionMode="Extended"
-                      AllowDrop="True"
-                      ItemContainerStyle="{StaticResource SaveRow}"
-                      AutomationProperties.Name="{Binding SaveListName}"
-                      c:TableColumns.Key="saves"
-                      c:TableColumns.Fill="name"
-                      VirtualizingPanel.IsVirtualizingWhenGrouping="True"
-                      Loaded="SaveList_Loaded"
-                      SelectionChanged="SaveList_SelectionChanged"
-                      PreviewKeyDown="SaveList_PreviewKeyDown"
-                      DragOver="SaveList_DragOver"
-                      Drop="SaveList_Drop">
-                <ListView.CommandBindings>
+                 from File Explorer are Add from a file… with them. Rows dragged out to File Explorer are .psu files there, from
+                 a card whose bytes are on this PC; a drag of Loadout's own is never dropped back on the list. -->
+            <c:SaveListView x:Name="SaveList"
+                            Style="{StaticResource {x:Type ListView}}"
+                            ItemsSource="{Binding Saves}"
+                            SelectionMode="Extended"
+                            AllowDrop="True"
+                            ItemContainerStyle="{StaticResource SaveRow}"
+                            AutomationProperties.Name="{Binding SaveListName}"
+                            c:TableColumns.Key="saves"
+                            c:TableColumns.Fill="name"
+                            VirtualizingPanel.IsVirtualizingWhenGrouping="True"
+                            Loaded="SaveList_Loaded"
+                            SelectionChanged="SaveList_SelectionChanged"
+                            PreviewKeyDown="SaveList_PreviewKeyDown"
+                            ContextMenuOpening="SaveList_ContextMenuOpening"
+                            PreviewMouseLeftButtonDown="SaveList_PreviewMouseLeftButtonDown"
+                            PreviewMouseMove="SaveList_PreviewMouseMove"
+                            PreviewMouseLeftButtonUp="SaveList_PreviewMouseLeftButtonUp"
+                            MouseLeave="SaveList_MouseLeave"
+                            DragOver="SaveList_DragOver"
+                            Drop="SaveList_Drop">
+                <c:SaveListView.CommandBindings>
                     <CommandBinding Command="ApplicationCommands.Copy" Executed="SaveList_OnCopy" />
-                </ListView.CommandBindings>
-                <ListView.ContextMenu>
+                </c:SaveListView.CommandBindings>
+                <c:SaveListView.ContextMenu>
                     <!-- Its items are the toolbar's own objects, on and off with the same reasons; each is its own header, as
                          the card list's menu items are. -->
                     <ContextMenu>
                         <MenuItem DataContext="{Binding BackUpItem}" Header="{Binding}" Style="{StaticResource CardMenuItem}" Visibility="{Binding IsShown, Converter={StaticResource VisibleWhenTrue}}" />
                         <MenuItem DataContext="{Binding CopyToItem}" Header="{Binding}" Style="{StaticResource CardMenuItem}" Visibility="{Binding IsShown, Converter={StaticResource VisibleWhenTrue}}" />
                         <MenuItem DataContext="{Binding RestoreItem}" Header="{Binding}" Style="{StaticResource CardMenuItem}" Visibility="{Binding IsShown, Converter={StaticResource VisibleWhenTrue}}" />
+                        <MenuItem DataContext="{Binding ExportItem}" Header="{Binding}" Style="{StaticResource CardMenuItem}" Visibility="{Binding IsShown, Converter={StaticResource VisibleWhenTrue}}" />
+                        <MenuItem DataContext="{Binding KeepBackupItem}" Header="{Binding}" Style="{StaticResource CardMenuItem}" Visibility="{Binding IsShown, Converter={StaticResource VisibleWhenTrue}}" />
                         <Separator Visibility="{Binding HasDeleteItem, Converter={StaticResource VisibleWhenTrue}}" />
                         <MenuItem DataContext="{Binding DeleteItem}"
                                   Header="{Binding}"
@@ -162,9 +184,10 @@
                                   Visibility="{Binding IsShown, Converter={StaticResource VisibleWhenTrue}}" />
                         <Separator />
                         <MenuItem Header="Select _all" InputGestureText="Ctrl+A" Click="SelectAllSaves_OnClick" />
+                        <MenuItem x:Name="ColumnsMenu" Header="{x:Static cards:CardTexts.ColumnsItem}" />
                     </ContextMenu>
-                </ListView.ContextMenu>
-                <ListView.GroupStyle>
+                </c:SaveListView.ContextMenu>
+                <c:SaveListView.GroupStyle>
                     <!-- The LOCKED group's heading, with its tooltip; the saves' own group has none. -->
                     <GroupStyle>
                         <GroupStyle.HeaderTemplate>
@@ -184,10 +207,10 @@
                             </DataTemplate>
                         </GroupStyle.HeaderTemplate>
                     </GroupStyle>
-                </ListView.GroupStyle>
-                <ListView.View>
+                </c:SaveListView.GroupStyle>
+                <c:SaveListView.View>
                     <GridView>
-                        <GridViewColumn Header="Cover" Width="56" c:TableColumns.Id="cover" c:TableColumns.Fixed="True">
+                        <GridViewColumn Header="Cover" Width="56" c:TableColumns.Id="cover" c:TableColumns.Fixed="True" c:TableColumns.Optional="True">
                             <GridViewColumn.CellTemplate>
                                 <DataTemplate>
                                     <!-- The game's cover; without one, the plain card icon; a locked row's lock, which says so. -->
@@ -214,15 +237,22 @@
                                 </DataTemplate>
                             </GridViewColumn.CellTemplate>
                         </GridViewColumn>
-                        <GridViewColumn Header="Icon" Width="56" c:TableColumns.Id="icon" c:TableColumns.Fixed="True">
+                        <GridViewColumn Header="Icon" Width="56" c:TableColumns.Id="icon" c:TableColumns.Fixed="True" c:TableColumns.Optional="True">
                             <GridViewColumn.CellTemplate>
                                 <DataTemplate>
-                                    <!-- The save's own icon, 40 x 40 on a transparent ground; an empty square until it is read. -->
+                                    <!-- The save's own icon, 40 x 40 on a transparent ground; an empty square until it is read; the
+                                         plain card icon for one that can't be drawn. -->
                                     <Grid Width="40" Height="40" HorizontalAlignment="Left">
                                         <Border Background="{DynamicResource AppDivider}" Visibility="{Binding ShowsIconSquare, Converter={StaticResource VisibleWhenTrue}}" />
                                         <Image AutomationProperties.Name="{Binding IconName}"
                                                Source="{Binding Icon}"
                                                Visibility="{Binding HasIcon, Converter={StaticResource VisibleWhenTrue}}" />
+                                        <Path Width="24"
+                                              Height="28"
+                                              Stretch="Uniform"
+                                              Fill="{DynamicResource AppLabel}"
+                                              Data="{StaticResource IconCard}"
+                                              Visibility="{Binding ShowsPlainIcon, Converter={StaticResource VisibleWhenTrue}}" />
                                     </Grid>
                                 </DataTemplate>
                             </GridViewColumn.CellTemplate>
@@ -241,6 +271,20 @@
                                                    Text="{Binding Line2, Mode=OneWay}"
                                                    Visibility="{Binding HasLine2, Converter={StaticResource VisibleWhenTrue}}" />
                                     </StackPanel>
+                                </DataTemplate>
+                            </GridViewColumn.CellTemplate>
+                        </GridViewColumn>
+                        <GridViewColumn Header="Folder"
+                                        local:GameColumnSort.SortPath="FolderName"
+                                        c:TableColumns.Id="folder"
+                                        c:TableColumns.Optional="True"
+                                        c:TableColumns.HiddenAtFirst="True"
+                                        c:TableColumns.MinWidth="96"
+                                        c:TableColumns.MaxAutoWidth="220"
+                                        c:TableColumns.MeasurePath="FolderName">
+                            <GridViewColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Style="{StaticResource Text.Cell}" TextTrimming="CharacterEllipsis" Text="{Binding FolderName, Mode=OneWay}" />
                                 </DataTemplate>
                             </GridViewColumn.CellTemplate>
                         </GridViewColumn>
@@ -271,16 +315,33 @@
                             </GridViewColumn.CellTemplate>
                         </GridViewColumn>
                     </GridView>
-                </ListView.View>
-            </ListView>
-            <!-- The list's text while it has no row: its empty text, or Reading…. -->
-            <TextBlock Margin="24,64,24,0"
-                       MaxWidth="440"
-                       VerticalAlignment="Top"
-                       IsHitTestVisible="False"
-                       Style="{StaticResource EmptyDetail}"
-                       Text="{Binding SaveListText}"
-                       Visibility="{Binding HasSaveListText, Converter={StaticResource VisibleWhenTrue}}" />
+                </c:SaveListView.View>
+            </c:SaveListView>
+            <!-- The list's text while it has no row: its empty text, Reading…, or that no save matches the filter box, with Show
+                 all under it, which clears the box and gives the keyboard to the list; that no save matches is told to a screen
+                 reader, as the keyboard is in the box. -->
+            <StackPanel Margin="24,64,24,0"
+                        MaxWidth="440"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Top"
+                        Visibility="{Binding HasSaveListText, Converter={StaticResource VisibleWhenTrue}}">
+                <TextBlock Margin="0"
+                           IsHitTestVisible="False"
+                           Style="{StaticResource EmptyDetail}"
+                           AutomationProperties.LiveSetting="Polite"
+                           Text="{Binding SaveListText, NotifyOnTargetUpdated=True}"
+                           TargetUpdated="SaveListText_TargetUpdated" />
+                <Button Margin="0,8,0,0"
+                        HorizontalAlignment="Center"
+                        Style="{StaticResource HeadingLink}"
+                        AutomationProperties.Name="{x:Static cards:CardTexts.ShowAllName}"
+                        ToolTip="{x:Static cards:CardTexts.ShowAllTip}"
+                        Command="{Binding ShowAllCommand}"
+                        Click="ShowAll_OnClick"
+                        Visibility="{Binding NoSaveMatches, Converter={StaticResource VisibleWhenTrue}}">
+                    <AccessText Style="{StaticResource HeadingLinkText}" Text="{x:Static cards:CardTexts.ShowAllLink}" />
+                </Button>
+            </StackPanel>
         </Grid>
     </DockPanel>
 </UserControl>

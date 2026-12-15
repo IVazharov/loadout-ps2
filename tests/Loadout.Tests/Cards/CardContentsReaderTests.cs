@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Loadout.Bay;
 using Loadout.Core;
 using Loadout.Vmc;
@@ -252,56 +251,6 @@ public sealed class CardContentsReaderTests : IDisposable
     };
 
     private IconCache Cache() => new(Path.Combine(_root, "icons"));
-
-    // A UI thread of its own: what is posted to it runs there, one after the other.
-    private sealed class OneThread : SynchronizationContext, IDisposable
-    {
-        private readonly BlockingCollection<(SendOrPostCallback Work, object? State)> _queue = [];
-        private readonly Thread _thread;
-
-        public OneThread()
-        {
-            _thread = new Thread(() =>
-            {
-                SetSynchronizationContext(this);
-                foreach (var (work, state) in _queue.GetConsumingEnumerable())
-                {
-                    work(state);
-                }
-            })
-            {
-                IsBackground = true,
-            };
-            _thread.Start();
-        }
-
-        public int ThreadId => _thread.ManagedThreadId;
-
-        public override void Post(SendOrPostCallback d, object? state) => _queue.Add((d, state));
-
-        // Runs work started on this thread, its awaits coming back to it.
-        public Task Run(Func<Task> work)
-        {
-            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            Post(
-                async _ =>
-                {
-                    try
-                    {
-                        await work();
-                        done.SetResult();
-                    }
-                    catch (Exception ex)
-                    {
-                        done.SetException(ex);
-                    }
-                },
-                null);
-            return done.Task;
-        }
-
-        public void Dispose() => _queue.CompleteAdding();
-    }
 
     private CardContentsReader Reader(FakeLoadoutBay bay, CardContentsWork work) =>
         new(_turn, ct => LoadoutBayClient.ConnectAsync(Host, bay.Port, ct), Cache(), work);

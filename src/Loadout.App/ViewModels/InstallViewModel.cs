@@ -1216,13 +1216,16 @@ public sealed class InstallViewModel : ObservableObject, IDisposable
     }
 
     // Loadout Bay's turn (BayTurn) for one call of the install, to dispose right after it: at once while nothing else uses
-    // Loadout Bay; else the status says "Waiting for Loadout Bay" and for what, Cancel stopping the install as ever, and
-    // what it said before comes back once the wait ends.
+    // Loadout Bay; else, once the wait has lasted about a second (TurnWait), the status says "Waiting for Loadout Bay" and
+    // for what, Cancel stopping the install as ever, and what it said before comes back once the wait ends.
     private async Task<IDisposable> TakeTurnAsync(CancellationToken cancellationToken)
     {
-        var shown = Status;
-        var waiting = new Progress<BayUse?>(holder =>
-            Status = holder is { } other ? PageStatus.WaitingFor(other, BayUse.Install) : shown);
+        PageStatus? shown = null;
+        var waiting = new TurnWait(null, holder =>
+        {
+            shown ??= Status;
+            Status = holder is { } other ? PageStatus.WaitingFor(other, BayUse.Install) : shown;
+        });
         return await _turn.TakeAsync(BayUse.Install, waiting, cancellationToken);
     }
 

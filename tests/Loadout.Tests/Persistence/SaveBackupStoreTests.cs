@@ -1,3 +1,5 @@
+using Microsoft.Data.Sqlite;
+
 namespace Loadout.Persistence;
 
 public sealed class SaveBackupStoreTests : IDisposable
@@ -26,6 +28,62 @@ public sealed class SaveBackupStoreTests : IDisposable
         Assert.Equal("192.168.1.50", Store().Answer("beef")?.Host);
         Assert.Null(Store().Answer("dead"));
         Assert.Throws<ArgumentException>(() => store.Seen(string.Empty, "192.168.77.2", Monday));
+    }
+
+    [Fact]
+    public async Task TwoLoadoutsOpeningAnOlderDatabaseAtOnceBothFindItsNewColumns()
+    {
+        // The first start after an update, twice at once: each finds a column missing, and only one can add it.
+        for (var round = 0; round < 40; round++)
+        {
+            var database = Path.Combine(_root, "older " + round + ".sqlite");
+            var connections = new SqliteConnectionStringBuilder { DataSource = database, Pooling = false }.ConnectionString;
+            using (var older = new SqliteConnection(connections))
+            {
+                older.Open();
+                SqliteFile.Execute(older, "CREATE TABLE save_backups (file TEXT NOT NULL PRIMARY KEY); CREATE TABLE whole_cards (file TEXT NOT NULL PRIMARY KEY);");
+            }
+
+            using var start = new Barrier(2);
+            var both = Enumerable.Range(0, 2).Select(_ => Task.Factory.StartNew(
+                () =>
+                {
+                    Assert.True(start.SignalAndWait(TimeSpan.FromSeconds(30)));
+                    return new SaveBackupStore(database);
+                },
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default)).ToArray();
+            await Task.WhenAll(both).WaitAsync(TimeSpan.FromSeconds(60));
+
+            using var connection = new SqliteConnection(connections);
+            connection.Open();
+            SqliteFile.Execute(connection, "INSERT INTO save_backups (file) VALUES ('a'); INSERT INTO whole_cards (file, file_size) VALUES ('a', 1);");
+            Assert.False(SqliteFile.AddColumnIfMissing(connection, "save_backups", "kept", "INTEGER NOT NULL DEFAULT 0"));
+
+            // What fails for another reason still does.
+            Assert.Throws<SqliteException>(() => SqliteFile.AddColumnIfMissing(connection, "none", "kept", "INTEGER NULL"));
+        }
+    }
+
+    [Fact]
+    public async Task AColumnAddedBetweenTheLookAndTheTryIsFoundThere()
+    {
+        // The same without chance: the other Loadout holds the database, so this one's look finds no column and its try waits;
+        // then the other adds the column and lets go.
+        var connections = new SqliteConnectionStringBuilder { DataSource = Path.Combine(_root, "older.sqlite"), Pooling = false }.ConnectionString;
+        using var other = SqliteFile.Open(connections);
+        SqliteFile.Execute(other, "CREATE TABLE save_backups (file TEXT NOT NULL PRIMARY KEY); BEGIN IMMEDIATE;");
+        var added = Task.Run(() =>
+        {
+            using var connection = SqliteFile.Open(connections);
+            return SqliteFile.AddColumnIfMissing(connection, "save_backups", "kept", "INTEGER NOT NULL DEFAULT 0");
+        });
+        await Task.Delay(500);
+        Assert.False(added.IsCompleted);
+        SqliteFile.Execute(other, "ALTER TABLE save_backups ADD COLUMN kept INTEGER NOT NULL DEFAULT 0; COMMIT;");
+
+        Assert.False(await added.WaitAsync(TimeSpan.FromSeconds(30)));
     }
 
     [Fact]

@@ -812,9 +812,9 @@ public sealed class Pcsx2FolderCard(string folder, CardSource source, Func<bool>
             var read = ReadScan(reason, out var held);
 
             // Tester H's H1: PCSX2 holds the card in its slot while it runs, sharing its files with none: it says so once.
-            return before is not null && (held || before.Held) ? CardImage.CantRead(CardTexts.Pcsx2UsingCard, reason) with { InUse = true }
+            return (before is not null && (held || before.Held) ? CardImage.CantRead(CardTexts.Pcsx2UsingCard, reason) with { InUse = true }
                 : Changed(before) ? CardImage.CantRead(CardTexts.Pcsx2WritingIt, reason) with { ForNow = true }
-                : read;
+                : read) with { Pcsx2Holds = running };
         }
     }
 

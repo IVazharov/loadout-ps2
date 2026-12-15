@@ -1,3 +1,4 @@
+using System.Globalization;
 using Loadout.Bay;
 using Loadout.Core;
 using Loadout.Persistence;
@@ -225,10 +226,10 @@ public static class AutoBackup
         CancellationToken wanted,
         CancellationToken cancel)
     {
-        // Each card's saves, from its read, one row a folder; the cards that couldn't be read or failed as a whole, each told
+        // Each card's saves, from its read, each with its key; the cards that couldn't be read or failed as a whole, each told
         // once after the saves, in the cards' order, with the saves they didn't reach. A card the run read itself and went
         // through in an earlier leg isn't read again: its saves count as done.
-        var listed = new List<(int At, ICard Card, IReadOnlyList<SaveRow> Rows)>();
+        var listed = new List<(int At, ICard Card, IReadOnlyList<(SaveRow Row, (CardSourceKind, string, string) Key)> Rows)>();
         var notRead = new List<(int At, string Sentence, int Saves)>();
         var whole = true;
         var gone = 0;
@@ -263,23 +264,23 @@ public static class AutoBackup
             }
             else if (read.State == CardState.Ready)
             {
-                listed.Add((at, card, [.. read.Saves.DistinctBy(row => row.Folder)]));
+                listed.Add((at, card, Keyed(card, read.Saves)));
             }
         }
 
         var of = gone + listed.Sum(each => each.Rows.Count);
-        var handled = gone + listed.Sum(each => each.Rows.Count(row => run.Done.Contains(Key(each.Card, row.Folder))));
+        var handled = gone + listed.Sum(each => each.Rows.Count(row => run.Done.Contains(row.Key)));
         foreach (var (at, card, rows) in listed)
         {
             var name = card.Source.SentenceName;
             var titles = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var row in rows.Where(row => !run.Done.Contains(Key(card, row.Folder))))
+            foreach (var (row, key) in rows.Where(row => !run.Done.Contains(row.Key)))
             {
                 if (CardFailure.WhyNot(row) is { } why)
                 {
                     // Only listed, never read: told as it is.
                     run.Failed.Add(new AutoBackupRun.Failure(Title(row, titleOf), name, why, OnPc: false));
-                    run.Done.Add(Key(card, row.Folder));
+                    run.Done.Add(key);
                     handled++;
                 }
                 else
@@ -415,6 +416,23 @@ public static class AutoBackup
     private static (CardSourceKind Kind, string Key) CardKey(ICard card) => (card.Source.Kind, card.Source.Key);
 
     private static (CardSourceKind Kind, string Key, string Folder) Key(ICard card, string folder) => (card.Source.Kind, card.Source.Key, folder);
+
+    // A card's rows, each with its key among the saves gone through: from the second folder of one name on (SaveRow.SharesName),
+    // which is only told, the name and how many came before it, with a character no folder's name has, so that telling it never
+    // marks the first as gone through.
+    private static List<(SaveRow Row, (CardSourceKind Kind, string Key, string Folder) Key)> Keyed(ICard card, IReadOnlyList<SaveRow> saves)
+    {
+        var before = new Dictionary<string, int>(StringComparer.Ordinal);
+        var rows = new List<(SaveRow Row, (CardSourceKind Kind, string Key, string Folder) Key)>();
+        foreach (var row in saves)
+        {
+            var count = before.GetValueOrDefault(row.Folder);
+            before[row.Folder] = count + 1;
+            rows.Add((row, Key(card, count == 0 ? row.Folder : string.Create(CultureInfo.InvariantCulture, $"{row.Folder}/{count}"))));
+        }
+
+        return rows;
+    }
 
     private static string Title(SaveRow row, Func<DiscId, string?> titleOf) => SaveNames.Title(row.Sys, row.Folder, titleOf);
 }

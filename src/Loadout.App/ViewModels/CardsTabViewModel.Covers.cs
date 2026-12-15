@@ -68,7 +68,7 @@ public sealed partial class CardsTabViewModel
                 }
 
                 _covers[disc.Canonical] = cover;
-                foreach (var item in Saves.Where(item => item.Row.Disc?.Canonical == disc.Canonical))
+                foreach (var item in _saveItems.Values.Where(item => item.Row.Disc?.Canonical == disc.Canonical))
                 {
                     item.ShowCover(cover);
                 }

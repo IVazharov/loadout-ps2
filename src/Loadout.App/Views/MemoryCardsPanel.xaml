@@ -63,7 +63,8 @@
                     </DataTrigger>
                 </Style.Triggers>
             </Style>
-            <!-- A card's row, with the existing selection style; its tooltip names the games sharing OPL's card. -->
+            <!-- A card's row, with the existing selection style; its tooltip names OPL's card's file and the games sharing it, and the full path
+                 of a card on this PC. -->
             <Style x:Key="CardRow" TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
                 <Setter Property="Padding" Value="12,4,6,4" />
                 <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
@@ -76,44 +77,6 @@
                 </Style.Triggers>
             </Style>
             <local:CardRowStyleSelector x:Key="CardRows" Heading="{StaticResource HeadingRow}" Card="{StaticResource CardRow}" />
-            <!-- A link of the card's heading: LinkButton's look (muted, AppText and underlined on hover, as the target bar's Change…
-                 and Eject), with the access key its label carries, which LinkButton's own text can't show: its content is the
-                 label's AccessText, presented as a button's is. The keyboard on it shows LinkButton's focus ring (FocusRail), which
-                 a click never leaves behind; pressed, it dims; off, it is AppDisabled, with why in its tooltip (the fix 6 review's M5). -->
-            <Style x:Key="HeadingLink" TargetType="Button" BasedOn="{StaticResource LinkButton}">
-                <Setter Property="Template">
-                    <Setter.Value>
-                        <ControlTemplate TargetType="Button">
-                            <Border x:Name="Area" Background="Transparent">
-                                <ContentPresenter RecognizesAccessKey="True" TextElement.FontSize="13" />
-                            </Border>
-                            <ControlTemplate.Triggers>
-                                <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter Property="Foreground" Value="{DynamicResource AppText}" />
-                                </Trigger>
-                                <Trigger Property="IsPressed" Value="True">
-                                    <Setter TargetName="Area" Property="Opacity" Value="0.7" />
-                                </Trigger>
-                                <Trigger Property="IsEnabled" Value="False">
-                                    <Setter Property="Foreground" Value="{DynamicResource AppDisabled}" />
-                                </Trigger>
-                            </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                    </Setter.Value>
-                </Setter>
-            </Style>
-            <!-- The heading link's label, underlined only while the mouse is over its button and it is on. -->
-            <Style x:Key="HeadingLinkText" TargetType="AccessText">
-                <Style.Triggers>
-                    <MultiDataTrigger>
-                        <MultiDataTrigger.Conditions>
-                            <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=Button}}" Value="True" />
-                            <Condition Binding="{Binding IsEnabled, RelativeSource={RelativeSource AncestorType=Button}}" Value="True" />
-                        </MultiDataTrigger.Conditions>
-                        <Setter Property="TextDecorations" Value="Underline" />
-                    </MultiDataTrigger>
-                </Style.Triggers>
-            </Style>
             <!-- A heading: Text.Label in AppLabel, and the chevron of a group that folds. -->
             <DataTemplate DataType="{x:Type local:CardGroup}">
                 <DockPanel>
@@ -160,7 +123,7 @@
             </DataTemplate>
             <!-- A toolbar button: plain, disabled and never hidden; while it is off, why in its tooltip. -->
             <DataTemplate x:Key="ToolbarButton">
-                <Button Margin="0,0,8,0"
+                <Button Margin="0,0,8,8"
                         AutomationProperties.Name="{Binding Name}"
                         ToolTip="{Binding Tooltip}"
                         ToolTipService.ShowOnDisabled="True"
@@ -290,15 +253,23 @@
                                Visibility="{Binding HasHeadingNote, Converter={StaticResource VisibleWhenTrue}}" />
                 </StackPanel>
             </DockPanel>
-            <!-- The toolbar: plain buttons, disabled and never hidden; Add from a file… at the right on a card; after the buttons,
-                 muted, the selection's count, which goes to a line of its own under them rather than being cut; and under the
-                 toolbar, at its full width, why a button is off, in AppWarn when the whole card can't be changed (the UX
-                 review's Top 5: never cut, and never a reason M12's line under the heading says already). -->
+            <!-- The toolbar: plain buttons, disabled and never hidden; Add from a file… at the right on a card; the filter box,
+                 Find a save, at its right end while the list holds saves (Ctrl+F; Esc clears it, then goes to the list), 96 to
+                 180 px wide; after the buttons, muted, the selection's count, where there is room (SAVE DETAILS says it too). Where
+                 they don't fit on one row, the box, then Add from a file… too, go to the right end of a second row, so no button
+                 is ever cut, and nothing moves as saves are selected (ToolbarPanel). Under the toolbar, at its full width, why a button is off, in AppWarn when the whole card can't be
+                 changed (the UX review's Top 5: never cut, and never a reason M12's line under the heading says already). -->
             <StackPanel DockPanel.Dock="Top" Margin="0,12,0,0" Visibility="{Binding ShowsSaves, Converter={StaticResource VisibleWhenTrue}}">
-                <DockPanel>
-                    <Button DockPanel.Dock="Right"
-                            Margin="12,0,0,0"
-                            VerticalAlignment="Top"
+                <c:ToolbarPanel>
+                    <!-- Each button's 8 px below are its row's gap when they wrap, taken back here. -->
+                    <ItemsControl Margin="0,0,0,-8" Focusable="False" ItemsSource="{Binding ToolbarLeft}" ItemTemplate="{StaticResource ToolbarButton}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                    </ItemsControl>
+                    <Button VerticalAlignment="Top"
                             DataContext="{Binding AddItem}"
                             AutomationProperties.Name="{Binding Name}"
                             ToolTip="{Binding Tooltip}"
@@ -308,23 +279,23 @@
                             Visibility="{Binding IsShown, Converter={StaticResource VisibleWhenTrue}}">
                         <AccessText Text="{Binding Label}" />
                     </Button>
-                    <WrapPanel>
-                        <ItemsControl Focusable="False" ItemsSource="{Binding ToolbarLeft}" ItemTemplate="{StaticResource ToolbarButton}">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate>
-                                    <StackPanel Orientation="Horizontal" />
-                                </ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                        </ItemsControl>
-                        <TextBlock MinHeight="32"
-                                   Margin="4,0,0,0"
-                                   VerticalAlignment="Center"
-                                   Style="{StaticResource Text.Detail}"
-                                   Foreground="{DynamicResource AppMuted}"
-                                   Text="{Binding ToolbarCount}"
-                                   Visibility="{Binding HasToolbarCount, Converter={StaticResource VisibleWhenTrue}}" />
-                    </WrapPanel>
-                </DockPanel>
+                    <TextBox x:Name="FilterBox"
+                             Height="32"
+                             MinWidth="96"
+                             MaxWidth="180"
+                             VerticalAlignment="Top"
+                             c:TextHint.Text="{x:Static cards:CardTexts.FindSave}"
+                             AutomationProperties.Name="{x:Static cards:CardTexts.FindSave}"
+                             ToolTip="{x:Static cards:CardTexts.FindSaveTip}"
+                             Text="{Binding SaveFilter, UpdateSourceTrigger=PropertyChanged}"
+                             PreviewKeyDown="FilterBox_OnPreviewKeyDown"
+                             Visibility="{Binding OffersSaveFilter, Converter={StaticResource VisibleWhenTrue}}" />
+                    <TextBlock VerticalAlignment="Center"
+                               Style="{StaticResource Text.Detail}"
+                               Foreground="{DynamicResource AppMuted}"
+                               Text="{Binding ToolbarCount}"
+                               Visibility="{Binding HasToolbarCount, Converter={StaticResource VisibleWhenTrue}}" />
+                </c:ToolbarPanel>
                 <TextBlock Margin="0,6,0,0"
                            TextWrapping="Wrap"
                            Text="{Binding ToolbarReason}"
@@ -426,7 +397,7 @@
                     </StackPanel>
                 </c:ChamferBorder>
                 <!-- The save list and SAVE DETAILS. -->
-                <local:SaveListPanel Margin="0,12,0,0" Visibility="{Binding ShowsSaves, Converter={StaticResource VisibleWhenTrue}}" />
+                <local:SaveListPanel x:Name="SavesPanel" Margin="0,12,0,0" Visibility="{Binding ShowsSaves, Converter={StaticResource VisibleWhenTrue}}" />
             </Grid>
         </DockPanel>
     </Grid>

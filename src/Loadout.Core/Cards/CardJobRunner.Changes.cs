@@ -178,6 +178,9 @@ public sealed partial class CardJobRunner
         var kind = card.Card.Kind;
         var row = card.Read.Saves.FirstOrDefault(each => each.Folder == record.Folder);
         var title = row is null ? record.Title : Title(row);
+
+        // No trim takes the backup while this runs: the save on the card, backed up first, may push it out, and the write fail.
+        using var used = _backups.Use((record.Folder, record.ContentHash));
         SaveContent save;
         try
         {

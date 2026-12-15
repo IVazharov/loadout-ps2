@@ -29,7 +29,7 @@ public sealed partial class CardsTabViewModel
     private bool _pcAgain;
     private CancellationTokenSource? _driveStop;
 
-    // The background read of the drives' cards, and for each drive taken out the read that was stopped then, which the
+    // The background read of the drives' cards, and for each drive taken out the reads that were stopped then, which the
     // drive's put-right waits for if it is plugged in again; each read goes on only once the one it replaced has ended, so
     // the last one ends after all those before it.
     private readonly Dictionary<string, Task> _stoppedReads = new(StringComparer.Ordinal);
@@ -67,8 +67,8 @@ public sealed partial class CardsTabViewModel
             _putRights.Remove(key);
             _drives.Remove(key);
             _stoppedReads[key] = _iconCard is { } shown && shown.StartsWith(CardList.DriveGroup(key) + "|", StringComparison.Ordinal)
-                ? Task.WhenAll(_driveLoop, StopIconsAsync())
-                : _driveLoop;
+                ? Task.WhenAll(_driveLoop, StopIconsAsync(), _dragReads)
+                : Task.WhenAll(_driveLoop, _dragReads);
         }
 
         if (removed.Count > 0)
@@ -456,7 +456,7 @@ public sealed partial class CardsTabViewModel
     {
         public IReadOnlyList<CardJobRecord> Open { get; init; } = [];
 
-        public DriveShown Shown() => new(Drive.Key, Drive.Letter, Drive.Name, CardList.DriveCardsOf(Drive.Key, Files, Reads, Open), Games);
+        public DriveShown Shown() => new(Drive.Key, Drive.Letter, Drive.Name, CardList.DriveCardsOf(Drive.Key, Files, Reads, Open), Games) { Root = Drive.Root };
 
         // The cards only an open record names.
         public IEnumerable<string> MissingNames() => CardList.DriveCardsOf(Drive.Key, Files, Reads, Open).Where(card => card.Missing).Select(card => card.Name);

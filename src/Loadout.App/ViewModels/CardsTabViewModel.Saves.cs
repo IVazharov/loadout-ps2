@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Windows.Input;
 using System.Windows.Media;
 using Loadout.Cards;
 using Loadout.Core;
@@ -9,7 +10,8 @@ namespace Loadout.App;
 
 /// <summary>
 /// The Memory cards tab's save list, toolbar and SAVE DETAILS (Core's <see cref="SaveList"/> and <see cref="SavePane"/>): the
-/// selected card's saves, the LOCKED group last, sorted for the session; the toolbar's buttons and the list's right-click
+/// selected card's saves, the LOCKED group last, sorted for the session, and of them those the filter box lets show, the rows
+/// selected always among them (<see cref="ShownSaves"/>); the toolbar's buttons and the list's right-click
 /// menu with each one's state and reason (they run as CardsTabViewModel.Actions.cs says); and SAVE DETAILS for the
 /// selection, with the save's backups. Their icons are CardsTabViewModel.Icons.cs's, their covers CardsTabViewModel.Covers.cs's.
 /// </summary>
@@ -20,12 +22,17 @@ public sealed partial class CardsTabViewModel
     private static readonly CardCommand[] ToolbarCommands =
         [CardCommand.BackUp, CardCommand.CopyTo, CardCommand.Restore, CardCommand.Delete, CardCommand.AddFromFile, CardCommand.DeleteBackups];
 
+    // The extras of the list's right-click menu, which have no button (SavePaneView.MenuOnly).
+    private static readonly CardCommand[] MenuCommands = [CardCommand.Export, CardCommand.KeepBackup];
+
     private readonly Dictionary<CardCommand, CardCommandItem> _saveCommands = [];
 
-    // The rows of the card shown, by key, kept while it stays shown; and the rows selected.
+    // The rows of the card shown, by key, kept while it stays shown, those the filter hides too; and Core's list of them: what
+    // the filter box lets show, and what is selected, which is never a row it hides.
     private readonly Dictionary<string, SaveItem> _saveItems = new(StringComparer.Ordinal);
+    private readonly ShownSaves _shownSaves = new();
     private string? _savesCard;
-    private IReadOnlyList<SaveItem> _selectedSaves = [];
+    private RelayCommand? _showAll;
 
     // Backups on this PC's saves as this PC's read found them (null before).
     private IReadOnlyList<BackedUpSave>? _backupSaves;
@@ -83,6 +90,32 @@ public sealed partial class CardsTabViewModel
 
     public bool HasSaveListText => _saveListText is not null;
 
+    /// <summary>The filter box, "Find a save": the list shows the saves it finds (<see cref="SaveList.Matches"/>).</summary>
+    public string SaveFilter
+    {
+        get => _shownSaves.Filter;
+        set
+        {
+            if (!string.Equals(value ?? string.Empty, _shownSaves.Filter, StringComparison.Ordinal))
+            {
+                _shownSaves.FilterBy(value ?? string.Empty);
+                ShowRows();
+            }
+        }
+    }
+
+    /// <summary>True while the filter box shows: the card's list holds saves.</summary>
+    public bool OffersSaveFilter => _shownSaves.OffersFilter;
+
+    /// <summary>True when the filter hides every save of the card: "_Show all" shows under the list's text, and clears it.</summary>
+    public bool NoSaveMatches => _shownSaves.NothingMatches;
+
+    /// <summary>The empty list's "_Show all": no filter.</summary>
+    public ICommand ShowAllCommand => _showAll ??= new RelayCommand(() => SaveFilter = string.Empty);
+
+    /// <summary>What Ctrl+A and the menu's Select all select: the rows shown but the locked ones (<see cref="ShownSaves.Selectable"/>).</summary>
+    public IReadOnlyList<SaveItem> SelectableSaves => [.. _shownSaves.Selectable.Select(row => _saveItems.GetValueOrDefault(row.Key)).OfType<SaveItem>()];
+
     /// <summary>The toolbar's middle: "2 selected · 596 KB", or why a button is off; null for nothing.</summary>
     public string? ToolbarMiddle
     {
@@ -134,6 +167,12 @@ public sealed partial class CardsTabViewModel
     /// <summary>The save list's menu's Delete backups…, the toolbar's on Backups on this PC.</summary>
     public CardCommandItem DeleteBackupsItem => SaveCommand(CardCommand.DeleteBackups);
 
+    /// <summary>The save list's menu's Export…, which has no button.</summary>
+    public CardCommandItem ExportItem => SaveCommand(CardCommand.Export);
+
+    /// <summary>The save list's menu's Keep a backup…, with one save selected that has backups.</summary>
+    public CardCommandItem KeepBackupItem => SaveCommand(CardCommand.KeepBackup);
+
     /// <summary>SAVE DETAILS' Show the backups.</summary>
     public CardCommandItem ShowTheBackupsItem => SaveCommand(CardCommand.ShowTheBackups);
 
@@ -148,7 +187,9 @@ public sealed partial class CardsTabViewModel
     public void SelectSaves(IReadOnlyList<SaveItem> selected)
     {
         ArgumentNullException.ThrowIfNull(selected);
-        _selectedSaves = selected;
+
+        // A row of the card shown before, still in the list for a moment, is none of this card's, whatever its key.
+        _shownSaves.Select(selected.Where(item => ReferenceEquals(_saveItems.GetValueOrDefault(item.Key), item)).Select(item => item.Key));
         ShowSavePane();
     }
 
@@ -188,6 +229,7 @@ public sealed partial class CardsTabViewModel
         }
 
         var rows = card is null ? [] : RowsOf(card);
+        _shownSaves.Show(card?.Key, rows, reading: card is not null && IsBeingRead(card));
         var items = new List<SaveItem>();
         var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in rows)
@@ -216,7 +258,6 @@ public sealed partial class CardsTabViewModel
             _saveItems.Remove(gone);
         }
 
-        Saves.Show(items);
         if (card is not null)
         {
             foreach (var item in items)
@@ -230,16 +271,32 @@ public sealed partial class CardsTabViewModel
         }
 
         SaveListName = card is null ? string.Empty : SaveList.ListName(card.Kind, SentenceOf(card), card.Name);
-        SaveListText = card is null || items.Count > 0 ? null
-            : (card.Kind == CardItemKind.Backups ? _backupSaves is null : card.Read is null && !IsMissing(card)) ? CardTexts.Reading
+        ShowRows();
+    }
+
+    // The rows the filter box lets show, in the list, with its text while it shows none and the box as it is now; then the
+    // toolbar and SAVE DETAILS, as a row hidden has left the selection.
+    private void ShowRows()
+    {
+        var card = _selectedCard;
+        Saves.Show([.. _shownSaves.Shown.Select(row => _saveItems.GetValueOrDefault(row.Key)).OfType<SaveItem>()]);
+        SaveListText = card is null || _shownSaves.Shown.Count > 0 ? null
+            : _shownSaves.NothingMatches ? CardTexts.NoSaveMatches(_shownSaves.Filter)
+            : IsBeingRead(card) ? CardTexts.Reading
             : SaveList.EmptyText(card.Kind, SentenceOf(card), IsMissing(card), WritesTo(card));
+        OnPropertyChanged(nameof(SaveFilter));
+        OnPropertyChanged(nameof(OffersSaveFilter));
+        OnPropertyChanged(nameof(NoSaveMatches));
         ShowSavePane();
     }
+
+    // True while a card's saves aren't known yet, the first time or as it is read again: its list says "Reading…".
+    private bool IsBeingRead(CardItem card) => card.Kind == CardItemKind.Backups ? _backupSaves is null : card.Read is null && !IsMissing(card);
 
     // The rows of a card: its saves as read, Backups on this PC's saves, none before they are read.
     private IReadOnlyList<SaveListRow> RowsOf(CardItem card) => card switch
     {
-        { Kind: CardItemKind.Backups } => _folderProblem is null && _backupSaves is { } saves ? SaveList.OfBackups(saves) : [],
+        { Kind: CardItemKind.Backups } => _folderProblem is null && _backupSaves is { } saves ? SaveList.OfBackups(saves, _services.TitleOf) : [],
         { Read: { State: CardState.Ready } read, Card: { } source } => SaveList.OfCard(read, source.Kind, _services.TitleOf),
         _ => [],
     };
@@ -253,8 +310,7 @@ public sealed partial class CardsTabViewModel
         }
 
         var card = _selectedCard;
-        var selected = Saves.Where(item => _selectedSaves.Contains(item)).ToList();
-        var rows = selected.Select(item => item.Row).ToList();
+        var rows = SelectedRows();
         var view = SavePane.Of(new SavePaneInput
         {
             Kind = card?.Kind ?? CardItemKind.ThePs2,
@@ -271,8 +327,8 @@ public sealed partial class CardsTabViewModel
 
         // Each command shown or not once, so a button the keyboard is on never goes and comes back.
         ShowsSaves = view.Toolbar.Layout != SaveToolbarLayout.None;
-        var shown = view.Toolbar.Left.Concat(view.Toolbar.Right is { } right ? [right] : []).ToDictionary(state => state.Command);
-        foreach (var command in ToolbarCommands)
+        var shown = view.Toolbar.Left.Concat(view.Toolbar.Right is { } right ? [right] : []).Concat(view.MenuOnly).ToDictionary(state => state.Command);
+        foreach (var command in ToolbarCommands.Concat(MenuCommands))
         {
             var item = SaveCommand(command);
             if (shown.TryGetValue(command, out var state))
@@ -301,7 +357,8 @@ public sealed partial class CardsTabViewModel
         }
 
         Details.Update(view.Details, _background);
-        Details.ShowIcon(card is not null && view.Details.Kind is SaveDetailsKind.One or SaveDetailsKind.Locked && selected is [var single] ? DetailsIcon(card, single.Row) : null);
+        var alone = card is not null && view.Details.Kind is SaveDetailsKind.One or SaveDetailsKind.Locked && rows is [var only] ? only : null;
+        Details.ShowIcon(alone is null ? null : DetailsIcon(card!, alone), alone is not null && _saveItems.GetValueOrDefault(alone.Key) is { ShowsPlainIcon: true });
     }
 
     // The command's one object, made the first time it is asked for.

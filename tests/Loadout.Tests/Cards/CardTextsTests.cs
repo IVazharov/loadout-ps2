@@ -1,4 +1,4 @@
-﻿using System.Text;
+using System.Text;
 using Loadout.Bay;
 using Loadout.Persistence;
 using Loadout.Setup;
@@ -832,7 +832,7 @@ public sealed class CardTextsTests
         Assert.Equal(
             (
                 "Back up this PS2's saves at each Connect?",
-                @"Each time Loadout connects to this PS2, it copies the saves that are new or changed since their last backup to this PC, from its memory cards and OPL's game cards on its hard disk. It only reads them. The newest 5 backups of each save, and its first, are kept in Documents\PS2 Saves. The first time can take a few minutes; Loadout works as usual meanwhile. Settings can change this later.",
+                @"Each time Loadout connects to this PS2, it copies the saves that are new or changed since their last backup to this PC, from its memory cards and OPL's game cards on its hard disk. It only reads them. The newest 5 backups of each save, its first, and those you keep for good, are kept in Documents\PS2 Saves. The first time can take a few minutes; Loadout works as usual meanwhile. Settings can change this later.",
                 CardQuestionKind.Question,
                 false,
                 false,
@@ -863,7 +863,7 @@ public sealed class CardTextsTests
 
         // Settings' rows.
         Assert.Equal(("Saves backups", "Automatic backups"), (CardTexts.SavesBackupsRow, CardTexts.AutoBackupsRow));
-        Assert.Equal("Where Loadout keeps backups of memory card saves: the newest 5 and the first of each save, and whole cards until you delete them.", CardTexts.SavesBackupsNote);
+        Assert.Equal("Where Loadout keeps backups of memory card saves: the newest 5 and the first of each save, those you keep for good, and whole cards until you delete them.", CardTexts.SavesBackupsNote);
         Assert.Equal(("Change the saves backups folder", "Choose where Loadout keeps saves"), (CardTexts.ChangeSavesFolderName, CardTexts.SavesFolderDialogTitle));
         Assert.Equal(
             (
@@ -877,7 +877,7 @@ public sealed class CardTextsTests
             Parts(CardTexts.MoveBackupsQuestion(34, 13_002_342, @"%USERPROFILE%\Documents\PS2 Saves")));
         Assert.Equal("Back up the PS2's saves at each Connect", CardTexts.AutoBackupBox);
         Assert.Equal(
-            "Loadout backs up a save when it's new or has changed since its last backup, from the PS2's memory cards and OPL's game cards on its hard disk, and keeps the newest 5 backups of each, and its first. It only reads the cards, and it waits while you install games or change the PS2.",
+            "Loadout backs up a save when it's new or has changed since its last backup, from the PS2's memory cards and OPL's game cards on its hard disk, and keeps the newest 5 backups of each, its first, and those you keep for good. It only reads the cards, and it waits while you install games or change the PS2.",
             CardTexts.AutoBackupInfo);
         Assert.Equal("For the PS2 at 192.168.77.2.", CardTexts.AutoBackupFor("192.168.77.2"));
         Assert.Equal("Loadout asks the first time it connects to a PS2.", CardTexts.AutoBackupFor(null));
@@ -1264,6 +1264,14 @@ public sealed class CardTextsTests
         // OPL's card is named by its game; its file in the heading's tooltip, over the games that share it (the UX review).
         Assert.Equal("SLUS_210.05_0.bin", CardTexts.OplCardTip("SLUS_210.05_0", sharedTip: null));
         Assert.Equal("SLUS_210.05_0.bin\nKingdom Hearts II and Kingdom Hearts II: Final Mix+ use it.", CardTexts.OplCardTip("SLUS_210.05_0", "Kingdom Hearts II and Kingdom Hearts II: Final Mix+ use it."));
+
+        // The full path of a card on this PC, a line under what its tooltip says (fix round 7b's B2), and one that is gone.
+        Assert.Equal("SLUS_210.05_0.bin\nX:\\VMC\\SLUS_210.05_0.bin", CardTexts.TipWithPath("SLUS_210.05_0.bin", @"X:\VMC\SLUS_210.05_0.bin"));
+        Assert.Equal(@"C:\PCSX2\memcards\Mcd001.ps2", CardTexts.TipWithPath(null, @"C:\PCSX2\memcards\Mcd001.ps2"));
+        Assert.Equal("SLUS_210.05_0.bin", CardTexts.TipWithPath("SLUS_210.05_0.bin", null));
+        Assert.Null(CardTexts.TipWithPath(null, null));
+        Assert.Equal(new CardNews(CardNewsKind.Warn, "Mcd001.ps2 isn't there any more", string.Empty), CardTexts.NotThereAnyMore(@"C:\PCSX2\memcards\Mcd001.ps2"));
+        Assert.Equal("Mcd002 isn't there any more", CardTexts.NotThereAnyMore(@"C:\PCSX2\memcards\Mcd002\").Headline);
 
         // A card with no saves leaves the count to its empty list (the UX review).
         Assert.Equal("3,412 KB free of 8,000 KB", CardTexts.HeadingLine(null, 0, 3412, 8000));

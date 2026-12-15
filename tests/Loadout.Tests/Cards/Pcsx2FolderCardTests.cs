@@ -643,13 +643,14 @@ public sealed class Pcsx2FolderCardTests : IDisposable
         var read = await card.ReadAsync(None);
 
         Assert.Equal((CardState.CantRead, true, CardTexts.Pcsx2WritingIt, CardTexts.Pcsx2Running), (read.State, read.ForNow, read.Problem, read.ReadOnlyReason));
+        Assert.True(read.Pcsx2Holds);
         Assert.Equal(new SaveRead(DataSystem, null, CardTexts.Pcsx2WritingIt), Assert.Single(await ReadSavesAsync(card, DataSystem)));
         Assert.Equal(CardTexts.Pcsx2WritingIt, (await Assert.ThrowsAsync<IOException>(() => card.ReadWholeAsPs2Async(null, None))).Message);
         Assert.Equal(3, between);
 
         // Not in a slot, or with PCSX2 closed: read once.
         var notInSlot = await Card(() => true, betweenReads: Save).ReadAsync(None);
-        Assert.Equal((CardState.Ready, false), (notInSlot.State, notInSlot.ForNow));
+        Assert.Equal((CardState.Ready, false, false), (notInSlot.State, notInSlot.ForNow, notInSlot.Pcsx2Holds));
         Assert.Equal(CardState.Ready, (await Card(inSlot: true, betweenReads: Save).ReadAsync(None)).State);
         Assert.Equal(3, between);
     }
@@ -671,7 +672,7 @@ public sealed class Pcsx2FolderCardTests : IDisposable
             var read = await card.ReadAsync(None);
 
             Assert.Equal((CardState.CantRead, true, false), (read.State, read.InUse, read.ForNow));
-            Assert.Equal((CardTexts.Pcsx2UsingCard, CardTexts.Pcsx2Running), (read.Problem, read.ReadOnlyReason));
+            Assert.Equal((CardTexts.Pcsx2UsingCard, CardTexts.Pcsx2Running, true), (read.Problem, read.ReadOnlyReason, read.Pcsx2Holds));
             Assert.Empty(read.Saves);
             Assert.Equal(new SaveRead(DataSystem, null, CardTexts.Pcsx2UsingCard), Assert.Single(await ReadSavesAsync(card, DataSystem)));
             Assert.Equal(CardTexts.Pcsx2UsingCard, (await Assert.ThrowsAsync<IOException>(() => card.ReadWholeAsPs2Async(null, None))).Message);
@@ -691,6 +692,7 @@ public sealed class Pcsx2FolderCardTests : IDisposable
         // Once PCSX2 lets the files go, the card in its slot reads while PCSX2 runs, only read.
         var free = await Card(() => true, inSlot: true).ReadAsync(None);
         Assert.Equal((CardState.Ready, false, 2, CardTexts.Pcsx2Running), (free.State, free.InUse, free.Saves.Count, free.ReadOnlyReason));
+        Assert.True(free.Pcsx2Holds);
     }
 
     [Fact]

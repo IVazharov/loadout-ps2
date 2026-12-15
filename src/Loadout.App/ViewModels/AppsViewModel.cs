@@ -589,18 +589,24 @@ public sealed partial class AppsViewModel : ObservableObject, IDisposable
     }
 
     // Loadout Bay's turn (BayTurn) for one connection or call of the page, to dispose right after it: at once while nothing
-    // else uses Loadout Bay; else the status says "Waiting for Loadout Bay" and for what, with Cancel, which stops the wait
-    // (an OperationCanceledException, as the action's own Cancel), and what it said before comes back once the wait ends.
+    // else uses Loadout Bay; else Cancel stops the wait (an OperationCanceledException, as the action's own Cancel), from its
+    // first moment, and once it has lasted about a second (TurnWait) the status says "Waiting for Loadout Bay" and for what,
+    // until the wait ends and what it said before comes back.
     private async Task<IDisposable> TakeTurnAsync(CancellationToken cancellationToken)
     {
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var shown = Status;
-        var waiting = new Progress<BayUse?>(holder =>
-        {
-            _turnWait = holder is null ? null : wait;
-            Status = holder is { } other ? PageStatus.WaitingFor(other, BayUse.Apps) : shown;
-            OnPropertyChanged(nameof(CanCancel));
-        });
+        PageStatus? shown = null;
+        var waiting = new TurnWait(
+            holder =>
+            {
+                _turnWait = holder is null ? null : wait;
+                OnPropertyChanged(nameof(CanCancel));
+            },
+            holder =>
+            {
+                shown ??= Status;
+                Status = holder is { } other ? PageStatus.WaitingFor(other, BayUse.Apps) : shown;
+            });
         return await _turn.TakeAsync(BayUse.Apps, waiting, wait.Token);
     }
 

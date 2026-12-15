@@ -58,6 +58,9 @@ public sealed partial class CardJobRunner
 
         // For a move, the saves already on the target are deleted at the source too, while they are the same there.
         var alike = moving ? choice.AlreadyThere.Where(row => WhyNot(row) is null && !chosen.Any(other => other.Folder == row.Folder)).ToList() : [];
+        // No trim takes the backup picked while this runs, as in Restore…: its own card may be the target. The newest of a save
+        // is among the newest 5 also once the save it replaces is backed up.
+        using var used = choice.Backup is { } picked ? _backups.Use((picked.Folder, picked.ContentHash)) : null;
         Dictionary<string, SaveRead> reads;
         if (source is null)
         {
@@ -243,6 +246,8 @@ public sealed partial class CardJobRunner
             }
         }
 
+        // A file chosen may be a backup of Loadout's own: no trim takes it while this runs, as in Restore….
+        using var used = _backups.Use([.. saves.Select(each => (each.Save.Folder, each.Save.ContentHash))]);
         var plan = await WritesAsync(to, saves, [], CardWork.Add, leftOut, run).ConfigureAwait(false);
         if (plan.News is not null)
         {

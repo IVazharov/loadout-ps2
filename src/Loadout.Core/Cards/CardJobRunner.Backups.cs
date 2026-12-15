@@ -154,6 +154,21 @@ public sealed partial class CardJobRunner
         return CardTexts.BackupsDeleted([.. choice.Saves.Select(save => save.Title)], choice.Saves.Sum(save => save.Count));
     }
 
+    // Keep a backup…: the mark on its record, and nothing else; no file is written or deleted.
+    private CardNews KeepBackup(KeepBackupChoice choice)
+    {
+        try
+        {
+            return _backups.Keep(choice.Backup, choice.Keep)
+                ? CardTexts.BackupKept(choice.Title, choice.Backup.Saved, choice.Keep)
+                : CardTexts.BackupNotKept(CardTexts.BackupChanged);
+        }
+        catch (SaveBackupException ex)
+        {
+            return CardTexts.BackupNotKept(ex.Message);
+        }
+    }
+
     // Delete this backup…: a whole card's backup, for good.
     private CardNews DeleteWholeCard(DeleteWholeCardChoice choice)
     {

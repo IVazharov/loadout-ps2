@@ -71,6 +71,39 @@ public sealed class SavePaneTests
     }
 
     [Fact]
+    public void RestoreIsOffWhenTheOnlyBackupThatDiffersMayBeIncomplete()
+    {
+        // The review of fix round 8's Minor 2: a whole save copied over the part a cut copy left, whose backup is marked: no
+        // dead end, and a reason of its own, as a backup does differ.
+        const string Why = "The only other backup may be incomplete, so Loadout doesn't offer it.";
+        var read = Ready();
+        var hashed = Rows(read with { Saves = [.. read.Saves.Select(save => save with { ContentHash = save.Folder == Kh2 ? "whole" : null })] })[1];
+        var part = Backup(Kh2, "part", Saved.AddDays(-1)) with { Incomplete = true };
+        var whole = Backup(Kh2, "whole", Saved, bytes: 1_000) with { IsFirst = true };
+
+        foreach (var backups in new SaveBackupRecord[][] { [part], [whole, part] })
+        {
+            var view = SavePane.Of(Card(read, [hashed], backups));
+            Assert.Equal((false, Why), Restore(view.Toolbar));
+            Assert.False(view.Details.ShowsRestore);
+        }
+
+        // Two of them.
+        Assert.Equal(
+            (false, "The other backups may be incomplete, so Loadout doesn't offer them."),
+            Restore(SavePane.Of(Card(read, [hashed], [whole, part, Backup(Kh2, "part 2", Saved.AddDays(-2)) with { Incomplete = true }])).Toolbar));
+
+        // The part itself is the save on the card: no backup differs, as before.
+        var onCard = Rows(read with { Saves = [.. read.Saves.Select(save => save with { ContentHash = save.Folder == Kh2 ? "part" : null })] })[1];
+        Assert.Equal((false, CardTexts.RestoreNoneDiffers), Restore(SavePane.Of(Card(read, [onCard], [part])).Toolbar));
+
+        // A whole backup that differs keeps it on, also on a memory card, whose save has no hash; a marked one alone doesn't.
+        Assert.True(Restore(SavePane.Of(Card(read, [hashed], [part, Backup(Kh2, "older", Saved.AddDays(-3))])).Toolbar).IsEnabled);
+        Assert.True(Restore(SavePane.Of(Card(read, [Rows(read)[1]], [part, whole])).Toolbar).IsEnabled);
+        Assert.Equal((false, Why), Restore(SavePane.Of(Card(read, [Rows(read)[1]], [part])).Toolbar));
+    }
+
+    [Fact]
     public void SeveralSelectedShowTheirCountAndKbAndRestoreWantsOne()
     {
         var read = Ready();
@@ -144,7 +177,7 @@ public sealed class SavePaneTests
     {
         // The UX review's Top 5: M12's line under the heading says it, so the toolbar's middle doesn't again; the buttons keep
         // it as their tooltips. A count is told apart from a reason, which shows on a line of its own.
-        var read = Ready() with { ReadOnlyReason = CardTexts.Pcsx2Running };
+        var read = Ready() with { ReadOnlyReason = CardTexts.Pcsx2Running, Pcsx2Holds = true };
         var input = Card(read, [Rows(read)[1]]) with { Kind = CardItemKind.Pcsx2, Card = new FakeCard(Slot1 with { Kind = CardSourceKind.Pcsx2 }, CardKind.Pcsx2File) };
 
         var view = SavePane.Of(input);
@@ -153,6 +186,14 @@ public sealed class SavePaneTests
         Assert.Equal((false, CardTexts.Pcsx2Running), State(view.Toolbar, CardCommand.Delete));
         var two = SavePane.Of(input with { Selected = [Rows(read)[1], Rows(read)[2]] });
         Assert.Equal(("2 selected · 596 KB", false), (two.Toolbar.Middle, two.Toolbar.MiddleIsReason));
+
+        // A lasting reason comes first in the read's reason: the toolbar says it, as it stays once PCSX2 is closed; a read that
+        // gives no reason but that PCSX2 holds the card keeps every change off all the same (the review of fix round 8's M4).
+        var lasting = SavePane.Of(input with { Read = read with { ReadOnlyReason = CardTexts.FilesDontAddUp } });
+        Assert.Equal((CardTexts.FilesDontAddUp, true), (lasting.Toolbar.Middle, lasting.Toolbar.MiddleIsWarn));
+        var held = SavePane.Of(input with { Read = read with { ReadOnlyReason = null } });
+        Assert.Equal((false, CardTexts.Pcsx2Running), State(held.Toolbar, CardCommand.Delete));
+        Assert.Equal((false, CardTexts.Pcsx2Running), (held.Toolbar.Right!.IsEnabled, held.Toolbar.Right.Reason));
     }
 
     [Fact]
@@ -208,11 +249,96 @@ public sealed class SavePaneTests
         Assert.Equal((false, CardTexts.RestoreSourceUnknown), State(fromUnknown, CardCommand.Restore));
         Assert.Equal(CardTexts.RestoreSourceUnknown, fromUnknown.Middle);
 
+        // A save with no whole backup: its question would have nothing to choose.
+        var part = SaveList.OfBackups([new BackedUpSave(Kh2, "KINGDOM HEARTS II", Slot1, Backup(Kh2, "part", Saved) with { Incomplete = true }, 1)])[0];
+        var parts = SaveList.OfBackups([new BackedUpSave(Kh2, "KINGDOM HEARTS II", Slot1, Backup(Kh2, "part", Saved) with { Incomplete = true }, 2)])[0];
+        Assert.Equal((false, "The only other backup may be incomplete, so Loadout doesn't offer it."), State(SavePane.Of(Backups(part)).Toolbar, CardCommand.Restore));
+        Assert.Equal((false, "The other backups may be incomplete, so Loadout doesn't offer them."), State(SavePane.Of(Backups(parts)).Toolbar, CardCommand.Restore));
+        Assert.True(State(SavePane.Of(Backups(part)).Toolbar, CardCommand.DeleteBackups).IsEnabled);
+
+        // Nor does SAVE DETAILS offer it.
+        Assert.False(SavePane.Of(Backups(part)).Details.ShowsRestore);
+        Assert.True(SavePane.Of(Backups(known)).Details.ShowsRestore);
+
         var two = SavePane.Of(Backups(known, unknown)).Toolbar;
         Assert.Equal("2 selected", two.Middle);
         Assert.Equal((false, CardTexts.RestoreOneSave), State(two, CardCommand.Restore));
         Assert.True(State(two, CardCommand.DeleteBackups).IsEnabled);
     }
+
+    [Fact]
+    public void ExportIsInTheMenuOfEveryListOnWheneverBackUpIs()
+    {
+        // Fix round 7b's D1 and D2: no button of the toolbar; on and off as Back up is, with its reasons, a locked row and a
+        // save that can't be read alike (the job names what it leaves out).
+        const string Tip = "Saves each selected save as a .psu file where you choose, to keep or to share. It isn't a backup: Backups on this PC doesn't list it.";
+        var read = Ready();
+        var on = new CardCommandState(CardCommand.Export, "_Export…", Tip, true, null);
+        Assert.Equal(on, Export(SavePane.Of(Card(read, [Rows(read)[1]]))));
+        Assert.DoesNotContain(SavePane.Of(Card(read, [Rows(read)[1]])).Toolbar.Left, button => button.Command == CardCommand.Export);
+
+        SavePaneInput[] inputs =
+        [
+            Card(read), Card(read, [Rows(read)[0]]), Card(read, [Rows(read)[1], Rows(read)[3]]), Card(read, [Rows(read)[1]]) with { SavesFolderProblem = "No folder." },
+            Card(read, [Rows(read)[1]]) with { Busy = CardTexts.WaitForPage }, Card(read with { ReadOnlyReason = CardTexts.Pcsx2Running, Pcsx2Holds = true }, [Rows(read)[1]]),
+            new SavePaneInput { Kind = CardItemKind.MemoryCard, Card = new FakeCard(Slot1, CardKind.Ps2Slot) },
+            new SavePaneInput { Kind = CardItemKind.OplOnHdd, Card = new FakeCard(Slot1, CardKind.OplOnHdd), Missing = true },
+        ];
+        foreach (var view in inputs.Select(SavePane.Of))
+        {
+            var backUp = view.Toolbar.Left.Single(button => button.Command == CardCommand.BackUp);
+            Assert.Equal((backUp.IsEnabled, backUp.Reason), (Export(view).IsEnabled, Export(view).Reason));
+        }
+
+        // Backups on this PC and a whole-card backup have no Back up: on with a selection, also a locked part, off while a job runs.
+        var whole = new SavePaneInput { Kind = CardItemKind.WholeCard, Card = new FakeCard(Slot1, CardKind.WholeBackup), Read = read with { ReadOnlyReason = CardTexts.WholeBackup }, TitleOf = Titles };
+        foreach (var (none, some) in new[]
+                 {
+                     (Backups(), Backups(BackupRow(Kh2, "KINGDOM HEARTS II", Slot1), BackupRow(Fmcb, "Free McBoot", Slot1))), (whole, whole with { Selected = [Rows(read)[0], Rows(read)[1]] }),
+                 })
+        {
+            Assert.Equal(on with { IsEnabled = false }, Export(SavePane.Of(none)));
+            Assert.Equal(on, Export(SavePane.Of(some)));
+            Assert.Equal((false, CardTexts.WaitForPage), (Export(SavePane.Of(some with { Busy = CardTexts.WaitForPage })).IsEnabled, Export(SavePane.Of(some with { Busy = CardTexts.WaitForPage })).Reason));
+        }
+
+        // No list, no menu: the saves folder that can't be opened, and a card that isn't ready.
+        Assert.Empty(SavePane.Of(Backups() with { SavesFolderProblem = "No folder." }).MenuOnly);
+        Assert.Empty(SavePane.Of(Card(new CardRead(CardState.NoCard, null, null, [], null, null, null))).MenuOnly);
+    }
+
+    [Fact]
+    public void KeepABackupIsInTheMenuOfOneSaveThatHasBackups()
+    {
+        // Fix round 7b's E1: on a card, the save's own backups from that card; off with why while none can be kept for good.
+        static CardCommandState? Keep(SavePaneView view) => view.MenuOnly.SingleOrDefault(item => item.Command == CardCommand.KeepBackup);
+        var read = Ready();
+        var first = Backup(Kh2, "first", Saved.AddDays(-9)) with { IsFirst = true };
+        var other = Backup(Kh2, "other", Saved.AddDays(-1));
+        var on = new CardCommandState(CardCommand.KeepBackup, "_Keep a backup…", "Chooses a backup of this save that Loadout never deletes by itself, or lets one go again.", true, null);
+        Assert.Equal(on, Keep(SavePane.Of(Card(read, [Rows(read)[1]], [other, first]))));
+        Assert.Equal(on, Keep(SavePane.Of(Card(read, [Rows(read)[1]], [other with { Kept = true }, first]))));
+        Assert.Equal(on with { IsEnabled = false, Reason = "The oldest backup is always kept." }, Keep(SavePane.Of(Card(read, [Rows(read)[1]], [first]))));
+        Assert.Equal((false, "This backup may be incomplete."), Keep(SavePane.Of(Card(read, [Rows(read)[1]], [other with { Incomplete = true }]))) is { } part ? (part.IsEnabled, part.Reason) : default);
+        Assert.Equal((false, CardTexts.WaitForPage), Keep(SavePane.Of(Card(read, [Rows(read)[1]], [other, first]) with { Busy = CardTexts.WaitForPage })) is { } busy ? (busy.IsEnabled, busy.Reason) : default);
+
+        // Not there without backups, while they are read, with several saves or none, nor on a whole-card backup.
+        Assert.Null(Keep(SavePane.Of(Card(read, [Rows(read)[1]], []))));
+        Assert.Null(Keep(SavePane.Of(Card(read, [Rows(read)[1]], null))));
+        Assert.Null(Keep(SavePane.Of(Card(read, [Rows(read)[1], Rows(read)[2]], [other, first]))));
+        Assert.Null(Keep(SavePane.Of(Card(read))));
+        Assert.Null(Keep(SavePane.Of(Card(read, [Rows(read)[1]], [other, first]) with { Kind = CardItemKind.WholeCard, Card = new FakeCard(Slot1, CardKind.WholeBackup) })));
+
+        // Backups on this PC: one save selected, by what its listing found.
+        var row = BackupRow(Kh2, "KINGDOM HEARTS II", Slot1, 4);
+        Assert.Equal(on, Keep(SavePane.Of(Backups(row))));
+        var alone = row with { Backup = row.Backup! with { KeepOff = CardTexts.KeepOldest } };
+        Assert.Equal((false, CardTexts.KeepOldest), Keep(SavePane.Of(Backups(alone))) is { } off ? (off.IsEnabled, off.Reason) : default);
+        Assert.Null(Keep(SavePane.Of(Backups(row, BackupRow(Ffx, "FFX", Slot1)))));
+        Assert.Null(Keep(SavePane.Of(Backups())));
+    }
+
+    private static CardCommandState Export(SavePaneView view) => view.MenuOnly.Single(item => item.Command == CardCommand.Export);
 
     [Fact]
     public void ALockedPartOnBackupsOnThisPcGoesOnNoCard()

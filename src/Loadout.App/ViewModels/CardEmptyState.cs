@@ -5,7 +5,7 @@ namespace Loadout.App;
 /// <summary>
 /// The empty state of the selected card's side (Core's <see cref="CardEmpty"/>, Appendix A's M1 to M9 and M20; M23 is the save
 /// list's empty text): its title, its detail, and its buttons: Connect and Find Bay (M1), Update Loadout Bay (M3), the card's
-/// Format… (M7), as its right-click menu has it, or Back up the whole card (M9), as its right-click menu has it, Read it again
+/// Format… (M7), Back up the whole card (M9) or Show in folder (a raw whole-card backup), as its right-click menu has it, Read it again
 /// (a PCSX2 card read as PCSX2 was saving to it, the UX review's UX-006), and Settings (M20).
 /// It stays the same object, so the keyboard stays on its button while the list is read again.
 /// </summary>
@@ -68,7 +68,7 @@ public sealed class CardEmptyState : ObservableObject
     /// <summary>M20's Settings.</summary>
     public bool ShowsSettings => _kind == CardEmptyKind.NoSavesFolder;
 
-    /// <summary>M7's Format… (the card's menu item) or M9's Back up the whole card (its heading's link), with its state; null for none.</summary>
+    /// <summary>M7's Format…, M9's Back up the whole card or a raw whole-card backup's Show in folder, the card's menu item, with its state; null for none.</summary>
     public CardCommandItem? Action
     {
         get => _action;

@@ -59,7 +59,7 @@ public sealed partial class CardsTabViewModel
         private set => SetField(ref _headingLineIsWarn, value);
     }
 
-    /// <summary>The heading's tooltip: a multi-install's, or the games that share OPL's card; null for none.</summary>
+    /// <summary>The heading's tooltip: a multi-install's, or the card's in the list (its file, the games that share it, its full path); null for none.</summary>
     public string? HeadingTip
     {
         get => _headingTip;
@@ -132,12 +132,13 @@ public sealed partial class CardsTabViewModel
         HeadingNote = view?.Note;
         SyncList(Links, Commands(_links, view?.Links ?? []));
         SyncList(CardMenu, Commands(_items, view?.Menu ?? []));
-        // M7's Format… and M9's Back up the whole card are the menu's items, with their access keys: M9 has no heading link
-        // of it (the UX review's UX-012).
+        // M7's Format…, M9's Back up the whole card and a raw whole-card backup's Show in folder are the menu's items, with
+        // their access keys: M9 and that backup have no heading link of theirs (the UX review's UX-012).
         var action = view?.Empty?.Kind switch
         {
             CardEmptyKind.NotFormatted => _items.GetValueOrDefault(CardCommand.Format),
             CardEmptyKind.CantReadImage => _items.GetValueOrDefault(CardCommand.BackUpWholeCard),
+            CardEmptyKind.RawBackup => _items.GetValueOrDefault(CardCommand.ShowInFolder),
             _ => null,
         };
         EmptyState.Update(view?.Empty, action, keyed: true);
@@ -186,7 +187,8 @@ public sealed partial class CardsTabViewModel
             CardName = card.CardName,
             Missing = IsMissing(card),
             Drive = drive is null ? null : drive.Name + " (" + drive.Letter + ")",
-            SharedTip = card.Tip,
+            RowTip = card.Tip,
+            Path = card.Path,
             SlotText = pcsx2?.SlotText,
             FileName = pcsx2 is not null ? System.IO.Path.GetFileName(pcsx2.Path) : card.CardName is { } name ? name + ".bin" : null,
             Totals = _totals,
@@ -205,9 +207,9 @@ public sealed partial class CardsTabViewModel
 
     // Ejects the selected card's drive, as the target bar's Eject does; how it went in PS2 Setup's status, as this tab's news
     // (the eject logs its own line). The tab's own reads of the drives' cards and of their icons stop first and are waited
-    // for, as Windows refuses a drive a program still reads (M-2), and so is a read of this PC already running, which could
-    // still be listing that drive (C17-13); unless the drive went, its cards are read again. The drive's group goes once
-    // Windows lets it go.
+    // for, as Windows refuses a drive a program still reads (M-2), and so are a read of this PC already running, which could
+    // still be listing that drive (C17-13), and the read of a drag let go; unless the drive went, its cards are read again. The
+    // drive's group goes once Windows lets it go.
     private async Task EjectAsync()
     {
         if (_eject is not { } eject || _selectedCard is not { Kind: CardItemKind.OplOnDrive } card || DriveOf(card.Key) is not { } drive)
@@ -222,7 +224,7 @@ public sealed partial class CardsTabViewModel
         {
             _driveStop?.Cancel();
             _driveStop = null;
-            await Task.WhenAll(_driveLoop, StopIconsAsync(), _pcRead).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+            await Task.WhenAll(_driveLoop, StopIconsAsync(), _pcRead, _dragReads).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
             ended = await eject.EjectAsync(drive);
         }
         finally

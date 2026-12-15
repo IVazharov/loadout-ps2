@@ -800,6 +800,29 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     {
         ArgumentNullException.ThrowIfNull(status);
         _log.AddOnce(status.LogLine);
+        KeepCardNews(status);
+    }
+
+    /// <summary>
+    /// The Memory cards tab's news that was held while the page ran something (Core's <see cref="Loadout.Cards.HeldNews"/>, in
+    /// the log since), once the page has told how that ended: after that tab's own news there is (<see cref="CardNewsThere"/>)
+    /// when that came meanwhile (<paramref name="after"/>), else in its place; and shown as news that came by itself is
+    /// (<see cref="ShowCardNews"/>): never over a warning or an error of the page's own, such as that Loadout Bay couldn't be
+    /// reached, nor over a save cut short.
+    /// </summary>
+    internal void ShowHeldNews(Loadout.Cards.CardNews held, bool after)
+    {
+        ArgumentNullException.ThrowIfNull(held);
+        KeepCardNews(after && _news[CardsIndex] is { } there && there.Headline != held.Headline
+            ? there with { Detail = Loadout.Cards.CardTexts.AfterNews(there.Detail, held) }
+            : PageStatus.Of(held));
+    }
+
+    /// <summary>The Memory cards tab's own news there is now; null for none.</summary>
+    internal PageStatus? CardNewsThere => _news[CardsIndex];
+
+    private void KeepCardNews(PageStatus status)
+    {
         _news[CardsIndex] = status;
         _cardNewsKept = true;
         _cardNewsSeen = false;
@@ -1974,29 +1997,38 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
         }
     }
 
-    // The page's side of a wait for Loadout Bay's turn: the status says "Waiting for Loadout Bay" and for what, and what it
-    // said before comes back once the wait ends; with cancel, Cancel shows meanwhile and stops the wait through stop,
-    // linked to cancellationToken (the paths dialog's check stops with its dialog instead). The caller disposes stop once
-    // the wait is over.
+    // The page's side of a wait for Loadout Bay's turn: once it has lasted about a second (TurnWait), the status says "Waiting
+    // for Loadout Bay" and for what, and what it said before comes back once the wait ends; with cancel, Cancel shows from the
+    // wait's first moment and stops it through stop, linked to cancellationToken (the paths dialog's check stops with its
+    // dialog instead). The caller disposes stop once the wait is over.
     private (IProgress<BayUse?> Waiting, CancellationTokenSource Stop) Waiting(bool cancel, CancellationToken cancellationToken)
     {
         var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var shown = Status;
-        var shownOwner = _owner;
-        var waiting = new Progress<BayUse?>(holder =>
-        {
-            _turnWait = holder is null || !cancel ? null : stop;
-            Status = holder is { } other ? PageStatus.WaitingFor(other, BayUse.Setup) : shown;
-
-            // What was shown comes back as it was, still whoever's it was; a busy line only while it is still true (H5).
-            _owner = holder is null ? shownOwner : NoOwner;
-            if (holder is null)
+        PageStatus? shown = null;
+        var shownOwner = NoOwner;
+        var waiting = new TurnWait(
+            holder =>
             {
-                BayBusyChanged();
-            }
+                _turnWait = holder is null || !cancel ? null : stop;
+                OnPropertyChanged(nameof(CanCancel));
+            },
+            holder =>
+            {
+                if (shown is null)
+                {
+                    shown = Status;
+                    shownOwner = _owner;
+                }
 
-            OnPropertyChanged(nameof(CanCancel));
-        });
+                Status = holder is { } other ? PageStatus.WaitingFor(other, BayUse.Setup) : shown;
+
+                // What was shown comes back as it was, still whoever's it was; a busy line only while it is still true (H5).
+                _owner = holder is null ? shownOwner : NoOwner;
+                if (holder is null)
+                {
+                    BayBusyChanged();
+                }
+            });
         return (waiting, stop);
     }
 

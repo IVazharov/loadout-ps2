@@ -30,6 +30,11 @@ public sealed partial class CardsTabViewModel
     // list's, made larger. It is looked for once the list's is there, as both are drawn together.
     private ImageSource? DetailsIcon(CardItem card, SaveListRow row)
     {
+        if (!row.HasIcon)
+        {
+            return null;
+        }
+
         var key = IconKey(card, row);
         if (_detailsIcons.TryGetValue(key, out var found))
         {
@@ -86,6 +91,14 @@ public sealed partial class CardsTabViewModel
     // A row's icon as it is known: the still read, none, or the square until it is read.
     private void ShowIcon(CardItem card, SaveItem item)
     {
+        // One with no icon of its own never shows another's under its key, as the second save of one folder name would the
+        // first's (SaveRow.SharesName).
+        if (!item.Row.HasIcon)
+        {
+            item.ShowIcon(null);
+            return;
+        }
+
         var key = IconKey(card, item.Row);
         if (_iconImages.TryGetValue(key, out var image))
         {
@@ -314,17 +327,18 @@ public sealed partial class CardsTabViewModel
         }
     }
 
-    // The icons of the rows shown, as they are known now, those still to read read, and SAVE DETAILS'.
+    // The icons of the card's rows, the ones the filter box hides too, as they are known now, those still to read read, and SAVE
+    // DETAILS'.
     private void ShowIcons()
     {
         if (_selectedCard is { } card)
         {
-            foreach (var item in Saves)
+            foreach (var item in _saveItems.Values)
             {
                 ShowIcon(card, item);
             }
 
-            ReadIcons(card, [.. Saves]);
+            ReadIcons(card, [.. _saveItems.Values]);
         }
 
         ShowSavePane();

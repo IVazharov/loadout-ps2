@@ -24,7 +24,7 @@ public enum CardNewsLinkKind
     /// <summary>After a format: selects the whole-card backup made first ("Open the backup").</summary>
     OpenBackup,
 
-    /// <summary>After a whole-card backup: File Explorer at its file ("Show in folder").</summary>
+    /// <summary>After a whole-card backup or an export: File Explorer at its file or files ("Show in folder").</summary>
     ShowInFolder,
 }
 
@@ -39,6 +39,9 @@ public sealed record CardNewsLink(CardNewsLinkKind Kind, string Label)
     public string? Folder { get; init; }
 
     public string? File { get; init; }
+
+    /// <summary>After an export, every file it wrote, <see cref="File"/> the first; empty for the others.</summary>
+    public IReadOnlyList<string> Files { get; init; } = [];
 }
 
 /// <summary>

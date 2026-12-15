@@ -36,6 +36,8 @@ public sealed class AutoBackupSessionTests : IDisposable
 
     private readonly BayTurn _turn = new();
 
+    private readonly OneThread _ui = new();
+
     private readonly OperationLog _log = new();
 
     private readonly List<CardQuestion> _asked = [];
@@ -63,7 +65,11 @@ public sealed class AutoBackupSessionTests : IDisposable
         _backups = new SaveBackups(_store, _jobs, () => Path.Combine(_root, "PS2 Saves"), _ => null, _clock);
     }
 
-    public void Dispose() => TempDirectory.Delete(_root);
+    public void Dispose()
+    {
+        _ui.Dispose();
+        TempDirectory.Delete(_root);
+    }
 
     [Fact]
     public async Task AConnectNotesThePs2AsksOnceAndBacksUpItsSavesOnYes()
@@ -71,7 +77,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         using var bay = Bay(Save(First, "Loadout test 1"), Save(Second, "Loadout test 2"));
         using var session = Session(bay);
 
-        await session.ConnectedAsync(Host, null, []).WaitAsync(Limit);
+        await ConnectedAsync(session, Host, null, []).WaitAsync(Limit);
 
         var key = Key(bay);
         Assert.Equal((key, Host), (_store.LastConnected()?.ConsoleKey, _store.LastConnected()?.Host));
@@ -98,7 +104,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         // Another Connect in the same run of Loadout Bay, with the same cards: not asked again, and nothing read.
         var reads = bay.PathReads.Count;
         var told = Told().Count;
-        await session.ConnectedAsync(Host, null, []).WaitAsync(Limit);
+        await ConnectedAsync(session, Host, null, []).WaitAsync(Limit);
         Assert.Single(_asked);
         Assert.Equal(reads, bay.PathReads.Count);
         Assert.Equal(told, Told().Count);
@@ -111,7 +117,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         using var bay = Bay(Save(First, "Loadout test 1"));
         using var session = Session(bay);
 
-        await session.ConnectedAsync(Host, null, []).WaitAsync(Limit);
+        await ConnectedAsync(session, Host, null, []).WaitAsync(Limit);
 
         Assert.Single(_asked);
         Assert.False(_store.Answer(Key(bay))?.AutoBackup);
@@ -120,7 +126,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         Assert.Contains(CardTexts.AutoBackupOff, _log.Recent);
 
         var requests = bay.PathRequests.Count;
-        await session.ConnectedAsync(Host, null, []).WaitAsync(Limit);
+        await ConnectedAsync(session, Host, null, []).WaitAsync(Limit);
         Assert.Single(_asked);
         Assert.Equal(requests, bay.PathRequests.Count);
     }
@@ -132,7 +138,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         using var bay = Bay(Save(First, "Loadout test 1"));
         using var session = Session(bay);
 
-        var connect = session.ConnectedAsync(Host, null, []);
+        var connect = ConnectedAsync(session, Host, null, []);
         await Task.Delay(300);
 
         Assert.False(connect.IsCompleted);
@@ -152,7 +158,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         using var bay = Bay(Save(First, "Loadout test 1"));
         using var session = Session(bay);
 
-        var connect = session.ConnectedAsync(Host, null, []);
+        var connect = ConnectedAsync(session, Host, null, []);
         await Task.Delay(300);
         _installing = true;
         _canAsk = true;
@@ -170,7 +176,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         keyless.ConsoleInfo = keyless.ConsoleInfo.Replace("console_id=" + ConsoleId + "\n", string.Empty, StringComparison.Ordinal);
         using var session = Session(keyless);
 
-        await session.ConnectedAsync(Host, null, []).WaitAsync(Limit);
+        await ConnectedAsync(session, Host, null, []).WaitAsync(Limit);
 
         Assert.Empty(_asked);
         Assert.Null(_store.LastConnected());
@@ -178,13 +184,13 @@ public sealed class AutoBackupSessionTests : IDisposable
 
         // The page's read gave the console's setup, with no key: nothing is sent at all.
         var commands = keyless.Commands.Count;
-        await session.ConnectedAsync(Host, BayConsoleInfo.Parse(keyless.ConsoleInfo), []).WaitAsync(Limit);
+        await ConnectedAsync(session, Host, BayConsoleInfo.Parse(keyless.ConsoleInfo), []).WaitAsync(Limit);
         Assert.Equal(commands, keyless.Commands.Count);
 
         // A PS2 whose memory cards hold no save, and that has no OPL card: noted, not asked.
         using var empty = Bay();
         using var other = Session(empty);
-        await other.ConnectedAsync(Host, null, []).WaitAsync(Limit);
+        await ConnectedAsync(other, Host, null, []).WaitAsync(Limit);
         Assert.Empty(_asked);
         Assert.Equal(Key(empty), _store.LastConnected()?.ConsoleKey);
         Assert.Null(_store.Answer(Key(empty))?.AutoBackup);
@@ -197,7 +203,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         using var bay = Bay(Save(First, "Loadout test 1"));
         using var session = Session(bay);
 
-        var connect = session.ConnectedAsync(Host, null, []);
+        var connect = ConnectedAsync(session, Host, null, []);
         await Task.Delay(300);
 
         Assert.False(connect.IsCompleted);
@@ -217,7 +223,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         using var bay = Bay(Save(First, "Loadout test 1"));
         using var session = Session(bay);
 
-        var connect = session.ConnectedAsync(Host, BayConsoleInfo.Parse(bay.ConsoleInfo), []);
+        var connect = ConnectedAsync(session, Host, BayConsoleInfo.Parse(bay.ConsoleInfo), []);
 
         Assert.Equal((Key(bay), Host), (_store.LastConnected()?.ConsoleKey, _store.LastConnected()?.Host));
         Assert.Equal(1, _noted);
@@ -234,7 +240,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         using var session = Session(bay);
         var page = await _turn.TakeAsync(BayUse.Install, CancellationToken.None);
 
-        var connect = session.ConnectedAsync(Host, BayConsoleInfo.Parse(bay.ConsoleInfo), []);
+        var connect = ConnectedAsync(session, Host, BayConsoleInfo.Parse(bay.ConsoleInfo), []);
         _installing = true;
         page.Dispose();
         await Task.Delay(300);
@@ -254,7 +260,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         bay.Cards[0] = new FakeCard().WithSave(Save(First, "Loadout test 1"));
         using var session = Session(bay);
 
-        await session.ConnectedAsync(Host, null, []).WaitAsync(Limit);
+        await ConnectedAsync(session, Host, null, []).WaitAsync(Limit);
 
         Assert.Equal(Key(bay), _store.LastConnected()?.ConsoleKey);
         Assert.Empty(_asked);
@@ -271,7 +277,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         gone.Dispose();
         using (var session = Session(port))
         {
-            await session.ConnectedAsync(Host, null, []).WaitAsync(Limit);
+            await ConnectedAsync(session, Host, null, []).WaitAsync(Limit);
         }
 
         Assert.Empty(Told());
@@ -282,7 +288,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         var key = AnsweredYes(bay);
         using var running = Session(bay);
         var page = TakeTurnAt(bay, "mc0:/" + First + "/data.bin");
-        var connect = running.ConnectedAsync(Host, null, []);
+        var connect = ConnectedAsync(running, Host, null, []);
         using (await TakenAsync(() => page.Task))
         {
             bay.Dispose();
@@ -304,7 +310,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         Assert.True(DiscId.TryParse("SLUS-21005", out var kh2));
         using var session = Session(bay);
 
-        await session.ConnectedAsync(Host, null, [new CardGame(kh2, "Kingdom Hearts II", OplCard)]).WaitAsync(Limit);
+        await ConnectedAsync(session, Host, null, [new CardGame(kh2, "Kingdom Hearts II", OplCard)]).WaitAsync(Limit);
 
         Assert.Single(_asked);
         Assert.Equal(3, _backups.AllSaves().Count);
@@ -319,7 +325,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         using var bay = Bay(Save(First, "Loadout test 1"));
         using var session = Session(bay);
 
-        await session.ConnectedAsync(Host, null, []).WaitAsync(Limit);
+        await ConnectedAsync(session, Host, null, []).WaitAsync(Limit);
 
         Assert.Empty(_asked);
         Assert.True(_store.Answer(Key(bay))?.AutoBackup);
@@ -339,7 +345,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         using var session = Session(bay);
         var page = TakeTurnAt(bay, "mc0:/" + First + "/data.bin");
 
-        var connect = session.ConnectedAsync(Host, null, []);
+        var connect = ConnectedAsync(session, Host, null, []);
         int icons, data;
         using (var hold = await TakenAsync(() => page.Task))
         {
@@ -375,7 +381,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         using var session = Session(bay);
         var page = TakeTurnAt(bay, "mc0:/" + First + "/data.bin");
 
-        var connect = session.ConnectedAsync(Host, null, []);
+        var connect = ConnectedAsync(session, Host, null, []);
         using (await TakenAsync(() => page.Task))
         {
             bay.ConsoleInfo = bay.ConsoleInfo.Replace(ConsoleId, "FEDCBA9876543210", StringComparison.Ordinal);
@@ -399,7 +405,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         session.EndedWithoutNews += (_, _) => Interlocked.Increment(ref quiet);
         var page = TakeTurnAt(bay, "mc0:/" + First + "/data.bin");
 
-        var connect = session.ConnectedAsync(Host, null, []);
+        var connect = ConnectedAsync(session, Host, null, []);
         using (await TakenAsync(() => page.Task))
         {
             _store.SetAnswer(key, false);
@@ -422,12 +428,12 @@ public sealed class AutoBackupSessionTests : IDisposable
         var seen = new List<int>();
         session.BackupsChanged += (_, _) => seen.Add(_backups.AllSaves().Count);
 
-        await session.ConnectedAsync(Host, null, []).WaitAsync(Limit);
+        await ConnectedAsync(session, Host, null, []).WaitAsync(Limit);
 
         Assert.Equal([2], seen);
 
         // A Connect that runs nothing says nothing.
-        await session.ConnectedAsync(Host, null, []).WaitAsync(Limit);
+        await ConnectedAsync(session, Host, null, []).WaitAsync(Limit);
         Assert.Equal([2], seen);
 
         // A run stopped after its first save: that one is read.
@@ -442,7 +448,7 @@ public sealed class AutoBackupSessionTests : IDisposable
                 stopped.Cancel();
             }
         };
-        await stopped.ConnectedAsync(Host, null, []).WaitAsync(Limit);
+        await ConnectedAsync(stopped, Host, null, []).WaitAsync(Limit);
         Assert.Equal(CardTexts.AutoBackupStopped(), Ended()[^1]);
         Assert.Equal([2, 3], seen);
     }
@@ -458,7 +464,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         _backups.BackUp(kh2, CardSource.OfSlot(key, 0), null);
         using var session = Session(bay);
 
-        await session.ConnectedAsync(Host, null, []).WaitAsync(Limit);
+        await ConnectedAsync(session, Host, null, []).WaitAsync(Limit);
 
         Assert.Equal(CardTexts.AutoBackedUp(1, _clock.Now, since: null), Ended()[^1]);
         Assert.Equal(2, _backups.Totals().Backups);
@@ -483,7 +489,7 @@ public sealed class AutoBackupSessionTests : IDisposable
             }
         };
 
-        await session.ConnectedAsync(Host, null, []).WaitAsync(Limit);
+        await ConnectedAsync(session, Host, null, []).WaitAsync(Limit);
 
         Assert.Equal(CardTexts.AutoBackupStopped(), Ended()[^1]);
         Assert.False(session.IsRunning);
@@ -494,7 +500,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         // The next Connect, to the same PS2 (the fake ends with the connection the Cancel cut).
         using var again = Bay(Save(First, "Loadout test 1"), Save(Second, "Loadout test 2"));
         using var next = Session(again);
-        await next.ConnectedAsync(Host, null, []).WaitAsync(Limit);
+        await ConnectedAsync(next, Host, null, []).WaitAsync(Limit);
         Assert.Equal([Second, First], _backups.AllSaves().Select(save => save.Folder).Order());
         Assert.NotNull(_store.Answer(key)?.LastRun);
         Assert.Equal(CardTexts.AutoBackedUp(1, _clock.Now, since: null), Ended()[^1]);
@@ -514,7 +520,7 @@ public sealed class AutoBackupSessionTests : IDisposable
             }
         };
 
-        await session.ConnectedAsync(Host, null, []).WaitAsync(Limit);
+        await ConnectedAsync(session, Host, null, []).WaitAsync(Limit);
 
         Assert.DoesNotContain(CardTexts.AutoBackupStopped(), Told());
         Assert.Empty(Ended());
@@ -522,7 +528,7 @@ public sealed class AutoBackupSessionTests : IDisposable
         Assert.Null(_store.Answer(key)?.LastRun);
 
         var commands = bay.Commands.Count;
-        await session.ConnectedAsync(Host, null, []).WaitAsync(Limit);
+        await ConnectedAsync(session, Host, null, []).WaitAsync(Limit);
         Assert.Equal(commands, bay.Commands.Count);
     }
 
@@ -533,8 +539,8 @@ public sealed class AutoBackupSessionTests : IDisposable
         using var session = Session(bay);
         var page = await _turn.TakeAsync(BayUse.InstalledGames, CancellationToken.None);
 
-        var first = session.ConnectedAsync(Host, null, []);
-        var second = session.ConnectedAsync(Host, null, []);
+        var first = ConnectedAsync(session, Host, null, []);
+        var second = ConnectedAsync(session, Host, null, []);
 
         Assert.True(second.IsCompletedSuccessfully);
         Assert.False(first.IsCompleted);
@@ -553,8 +559,8 @@ public sealed class AutoBackupSessionTests : IDisposable
         using var session = Session(host => host == "ps2-b" ? other.Port : one.Port);
         var page = await _turn.TakeAsync(BayUse.InstalledGames, CancellationToken.None);
 
-        var first = session.ConnectedAsync("ps2-a", null, []);
-        var second = session.ConnectedAsync("ps2-b", BayConsoleInfo.Parse(other.ConsoleInfo), []);
+        var first = ConnectedAsync(session, "ps2-a", null, []);
+        var second = ConnectedAsync(session, "ps2-b", BayConsoleInfo.Parse(other.ConsoleInfo), []);
 
         // Noted at once, as the page read it, and not covered by the other address's work.
         Assert.Equal((Key(other), "ps2-b"), (_store.LastConnected()?.ConsoleKey, _store.LastConnected()?.Host));
@@ -667,6 +673,17 @@ public sealed class AutoBackupSessionTests : IDisposable
         _store.Seen(key, Host, _clock.Now);
         _store.SetAnswer(key, true);
         return key;
+    }
+
+    // A Connect as the App makes it, from its one UI thread: what the run tells comes there in order, its busy lines before its
+    // end. On the tests' thread pool, a busy PC could run a busy line after that end, when the session drops it. Back once the
+    // call has returned there, with the Connect's own task.
+    private Task ConnectedAsync(AutoBackupSession session, string host, BayConsoleInfo? info, IReadOnlyList<CardGame> games)
+    {
+        var connect = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ui.Post(_ => connect.SetResult(session.ConnectedAsync(host, info, games)), null);
+        Assert.True(connect.Task.Wait(Limit));
+        return connect.Task.Result;
     }
 
     private AutoBackupSession Session(FakeLoadoutBay bay) => Session(_ => bay.Port);

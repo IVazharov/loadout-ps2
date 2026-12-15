@@ -210,6 +210,28 @@ public sealed class ImageFileCardTests : IDisposable
         File.WriteAllBytes(CardFile, Damaged(Saves, damage));
 
         Assert.Equal(reason, (await Card(() => true).ReadAsync(None)).ReadOnlyReason);
+
+        // PCSX2 holding it is a fact of the read beside that reason (the review of fix round 8's Minor 4).
+        var held = await Card(() => true, inSlot: true).ReadAsync(None);
+        Assert.Equal((reason, true), (held.ReadOnlyReason, held.Pcsx2Holds));
+        Assert.False((await Card(() => true).ReadAsync(None)).Pcsx2Holds);
+        Assert.False((await Card(() => false, inSlot: true).ReadAsync(None)).Pcsx2Holds);
+    }
+
+    [Fact]
+    public async Task EveryReadOfACardPcsx2HoldsSaysItDoes()
+    {
+        // A card that isn't formatted, a file that isn't a card, and one that isn't there.
+        File.WriteAllBytes(CardFile, [.. Enumerable.Repeat((byte)0xFF, Saves.Length)]);
+        var card = Card(() => true, inSlot: true);
+        var read = await card.ReadAsync(None);
+        Assert.Equal((CardState.NotFormatted, true), (read.State, read.Pcsx2Holds));
+        File.WriteAllBytes(CardFile, [1, 2, 3]);
+        read = await card.ReadAsync(None);
+        Assert.Equal((CardState.CantRead, true), (read.State, read.Pcsx2Holds));
+        File.Delete(CardFile);
+        read = await card.ReadAsync(None);
+        Assert.Equal((CardState.CantRead, true), (read.State, read.Pcsx2Holds));
     }
 
     [Fact]

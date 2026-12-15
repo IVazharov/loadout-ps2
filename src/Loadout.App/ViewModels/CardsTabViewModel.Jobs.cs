@@ -24,6 +24,9 @@ public sealed partial class CardsTabViewModel
     private CardJobRunner? _runner;
     private CardJob? _job;
 
+    // News that isn't the running job's, until it ends (Show in folder's, a drag's).
+    private readonly HeldNews _held = new();
+
     // The drives whose cut writes are being put right now, as they were plugged in (C17-11).
     private readonly HashSet<string> _puttingRight = new(StringComparer.Ordinal);
 
@@ -87,7 +90,7 @@ public sealed partial class CardsTabViewModel
         }
 
         var job = new CardJob(stop) { UsesBay = usesBay, Key = key, Cancels = cancels };
-        job.Waiting = new Progress<BayUse?>(holder => Waited(job, holder));
+        job.Waiting = new TurnWait(holder => Waits(job, holder), holder => Waited(job, holder));
         _job = job;
         _setup.CardJobCanStop(cancels);
         _setup.CardJobKindChanged();
@@ -116,12 +119,32 @@ public sealed partial class CardsTabViewModel
     private async Task<CardNews?> RunAsync(CardJob job, CardChoice choice, CardCancelKind kind, CardTarget? writes)
     {
         job.Kind = kind;
-        job.StopAsk = writes is null ? null : CardTexts.StopQuestion(writes.Card.Source.SentenceName, kind);
         _setup.CardJobKindChanged();
         var context = SynchronizationContext.Current;
         var progress = Progress(job);
+
+        // A drag let go may still read a card's file, which the run may have to write. Nothing is changed yet, so Cancel shows for
+        // the wait, also for a job that takes none once it runs.
+        if (!_dragReads.IsCompleted)
+        {
+            _setup.CardJobCanStop(true);
+            try
+            {
+                await _dragReads.WaitAsync(job.Token);
+            }
+            finally
+            {
+                _setup.CardJobCanStop(job.Cancels && job.Last?.NoStop is null);
+            }
+        }
+
+        // Closing Loadout asks from here on alone: while the job waited for a drag's read, no write had begun.
+        job.StopAsk = writes is null ? null : CardTexts.StopQuestion(writes.Card.Source.SentenceName, kind);
         var news = await Task.Run(() => Runner.RunAsync(choice, question => OnUi(context, () => AskDuring(job, question)), progress, job.Token));
         job.Logged = true;
+
+        // A save it put on the card shown is never hidden by the filter box: the result is seen (fix round 7b's C5).
+        _shownSaves.Written(job.Key, ShownSaves.WrittenBy(choice));
         return news;
     }
 
@@ -148,8 +171,53 @@ public sealed partial class CardsTabViewModel
         return chosen;
     }
 
-    // The job ended: its news (logged here unless the runner logged it), the page idle again, closing free to finish, and
-    // its line in the list gone; a read of this PC the automatic backup asked for meanwhile runs now (H3).
+    // News that isn't a job's, in the page's status. While the page runs something, a card job or another tab's save, it waits
+    // for its end and is only logged now: that one's line, which may say to leave the card in the PS2, stays (Core's HeldNews).
+    private void Tell(CardNews news)
+    {
+        if (_held.Tell(news, runs: !_setup.IsIdle, there: _setup.CardNewsThere) is { } now)
+        {
+            _setup.Show(this, PageStatus.Of(now));
+        }
+        else
+        {
+            _services.Log.Add(PageStatus.Of(news).LogLine);
+        }
+    }
+
+    // What the page ran ended, a read, another tab's save or a card job that had no news (one with news has shown what was held
+    // itself, End): the news held shows, but only once the page has told how that went, as this runs inside its end; and by the
+    // page's rule, never over a failure told meanwhile, such as that Loadout Bay couldn't be reached.
+    private void ShowHeld()
+    {
+        if (!_held.Any || !_setup.IsIdle)
+        {
+            return;
+        }
+
+        if (SynchronizationContext.Current is { } ui)
+        {
+            ui.Post(_ => Show(), null);
+        }
+        else
+        {
+            Show();
+        }
+
+        void Show()
+        {
+            // Something else began right after it: the news waits for that one's end too.
+            var after = _held.JoinsAfter(_setup.CardNewsThere);
+            if (!_disposed && _setup.IsIdle && _held.Rest() is { } held)
+            {
+                _setup.ShowHeldNews(held, after);
+            }
+        }
+    }
+
+    // The job ended: its news (logged here unless the runner logged it), with what was held for its end after it (ShowHeld shows
+    // that where it has none), the page idle again, closing free to finish, and its line in the list gone; a read of this PC the
+    // automatic backup asked for meanwhile runs now (H3).
     private void End(CardJob job, CardNews? news)
     {
         if (!ReferenceEquals(_job, job))
@@ -160,7 +228,7 @@ public sealed partial class CardsTabViewModel
         _services.Activity(null);
         if (news is not null)
         {
-            _setup.Show(this, PageStatus.Of(news), log: !job.Logged);
+            _setup.Show(this, PageStatus.Of(_held.Ended(news)), log: !job.Logged);
         }
 
         _job = null;
@@ -233,8 +301,18 @@ public sealed partial class CardsTabViewModel
         }
     }
 
-    // The job waits for Loadout Bay's turn: the status says for what, Cancel shows, as nothing is sent yet (F5); once it has
-    // the turn, its busy line and Cancel come back as they were.
+    // The job waits for Loadout Bay's turn: Cancel shows at once, as nothing is sent yet (F5), and is as it was once the job has
+    // the turn.
+    private void Waits(CardJob job, BayUse? holder)
+    {
+        if (ReferenceEquals(_job, job))
+        {
+            job.WaitingForTurn = holder is not null;
+            _setup.CardJobCanStop(job.Cancels && (holder is not null || job.Last?.NoStop is null));
+        }
+    }
+
+    // Once the wait has lasted about a second (TurnWait), the status says for what; then the job's busy line comes back.
     private void Waited(CardJob job, BayUse? holder)
     {
         if (!ReferenceEquals(_job, job))
@@ -242,8 +320,6 @@ public sealed partial class CardsTabViewModel
             return;
         }
 
-        job.WaitingForTurn = holder is not null;
-        _setup.CardJobCanStop(job.Cancels && (holder is not null || job.Last?.NoStop is null));
         if ((holder is { } other ? PageStatus.WaitingFor(other, BayUse.CardJob) : job.Last is { } last ? PageStatus.Of(last) : null) is { } shown)
         {
             _setup.Show(this, shown);

@@ -143,11 +143,18 @@ public static partial class CardActions
             ? null
             : new CardCheck(CardTexts.DeleteAfterBox(selected.Count, source.Card.Source.SentenceName), off is null, off);
 
-        // A move's body says once what both its cards need (UX-025), the target's too, so its note doesn't.
-        string Body(bool moving, CardTarget? to = null) =>
-            source is null ? (versions.Count > 0 ? CardTexts.CopyChosenBackupBody : CardTexts.CopyFromBackupsBody(selected.Count))
-            : source.Card.Kind == CardKind.WholeBackup ? CardTexts.CopyFromWholeBody(selected.Count)
-            : CardTexts.CopyBody(selected.Count, source.Card.Source.SentenceName, source.Card.Kind, moving, to?.Card.Source.SentenceName, to?.Card.Kind);
+        // A move's body says once what both its cards need (UX-025), the target's too, so its note doesn't. While PCSX2 runs, a
+        // copy to its card says to leave that card out of its slots, as the busy line does, a move's body too; a PCSX2 card
+        // that can't take the saves says why in its note alone (the review of fix round 8's M3).
+        string Body(bool moving, CardTarget? to = null)
+        {
+            var toPcsx2 = to?.Card.Kind is CardKind.Pcsx2File or CardKind.Pcsx2Folder;
+            var running = from.Pcsx2Running && !(toPcsx2 && to?.CantTake is not null);
+            var body = source is null ? (versions.Count > 0 ? CardTexts.CopyChosenBackupBody : CardTexts.CopyFromBackupsBody(selected.Count))
+                : source.Card.Kind == CardKind.WholeBackup ? CardTexts.CopyFromWholeBody(selected.Count)
+                : CardTexts.CopyBody(selected.Count, source.Card.Source.SentenceName, source.Card.Kind, moving, to?.Card.Source.SentenceName, to?.Card.Kind, running);
+            return !moving && running && toPcsx2 ? body + " " + CardTexts.LeaveOutOfPcsx2Slots : body;
+        }
 
         // The owner's call 3: on another game's OPL card, that the saves' game won't see them there, and how it gets its own;
         // only where Loadout knows which games use the card (an installed game's settings name it).
@@ -244,7 +251,7 @@ public static partial class CardActions
 
         var first = Default(picked, discs, lastCopiedTo, installed);
         var shown = Show(firstVersion, first, false);
-        var question = CardTexts.CopyQuestion(titles, Body(false)) with
+        var question = CardTexts.CopyQuestion(titles, shown.Body ?? Body(false)) with
         {
             Confirm = shown.Confirm,
             Kind = shown.Kind,

@@ -126,6 +126,34 @@ public sealed class RestorePlan
 }
 
 /// <summary>
+/// Keep a backup…'s plan (fix round 7b's group E): its question, with the picker "Backup" over <see cref="Backups"/>, and the
+/// choice of one, kept for good or no more; or, refused (<see cref="Refusal"/>), a message (OK only) saying why.
+/// </summary>
+public sealed class KeepPlan
+{
+    private readonly Func<int, CardChoice?> _choice;
+
+    internal KeepPlan(CardQuestion question, IReadOnlyList<SaveBackupRecord> backups, Func<int, CardChoice?> choice, string? refusal = null)
+    {
+        Question = question;
+        Backups = backups;
+        _choice = choice;
+        Refusal = refusal;
+    }
+
+    public CardQuestion Question { get; }
+
+    /// <summary>The save's backups, newest first and its first last, as the picker lists them.</summary>
+    public IReadOnlyList<SaveBackupRecord> Backups { get; }
+
+    /// <summary>Why none of them can be kept for good, the message's body; null when one can, or is.</summary>
+    public string? Refusal { get; }
+
+    /// <summary>The backup picked kept for good, or no more when it is now; null when it can't be (the oldest, or one that may be incomplete).</summary>
+    public CardChoice? Choice(int option, bool box) => _choice(option);
+}
+
+/// <summary>
 /// Format…'s plan: the refusal shown at the control (no question then), or the question and the choice of the format.
 /// </summary>
 public sealed class FormatPlan

@@ -25,8 +25,8 @@ public enum TableSort
 /// <summary>
 /// Sizes a GridView's columns to their data, not to the rows on screen: each column fits its widest
 /// value between a minimum and an auto maximum, the fill column takes the rest of the viewport, and
-/// a column the user sized keeps its width. The order and the user's widths are kept between runs
-/// under <c>table.&lt;Key&gt;</c> in <see cref="Store"/>.
+/// a column the user sized keeps its width. The order, the user's widths and the columns the user showed
+/// or hid are kept between runs under <c>table.&lt;Key&gt;</c> in <see cref="Store"/>.
 /// </summary>
 public static class TableColumns
 {
@@ -81,6 +81,14 @@ public static class TableColumns
     public static readonly DependencyProperty FixedProperty = DependencyProperty.RegisterAttached(
         "Fixed", typeof(bool), typeof(TableColumns));
 
+    /// <summary>The header's menu, and the list's own menu's Columns, show and hide the column; the others always show.</summary>
+    public static readonly DependencyProperty OptionalProperty = DependencyProperty.RegisterAttached(
+        "Optional", typeof(bool), typeof(TableColumns));
+
+    /// <summary>An <see cref="OptionalProperty"/> column that is hidden until the user shows it.</summary>
+    public static readonly DependencyProperty HiddenAtFirstProperty = DependencyProperty.RegisterAttached(
+        "HiddenAtFirst", typeof(bool), typeof(TableColumns));
+
     public static readonly DependencyProperty SortDirectionProperty = DependencyProperty.RegisterAttached(
         "SortDirection", typeof(TableSort), typeof(TableColumns), new PropertyMetadata(TableSort.None));
 
@@ -132,6 +140,29 @@ public static class TableColumns
     public static bool GetFixed(GridViewColumn column) => (bool)column.GetValue(FixedProperty);
 
     public static void SetFixed(GridViewColumn column, bool value) => column.SetValue(FixedProperty, value);
+
+    public static bool GetOptional(GridViewColumn column) => (bool)column.GetValue(OptionalProperty);
+
+    public static void SetOptional(GridViewColumn column, bool value) => column.SetValue(OptionalProperty, value);
+
+    public static bool GetHiddenAtFirst(GridViewColumn column) => (bool)column.GetValue(HiddenAtFirstProperty);
+
+    public static void SetHiddenAtFirst(GridViewColumn column, bool value) => column.SetValue(HiddenAtFirstProperty, value);
+
+    /// <summary>
+    /// Fills a menu item of the list's own right-click menu with the check items of its <see cref="OptionalProperty"/>
+    /// columns, as the header's menu has them, so the keyboard reaches them too. Called as the menu opens.
+    /// </summary>
+    public static void FillColumnsMenu(ListView list, MenuItem menu)
+    {
+        ArgumentNullException.ThrowIfNull(list);
+        ArgumentNullException.ThrowIfNull(menu);
+        menu.Items.Clear();
+        foreach (var item in (list.GetValue(TableProperty) as Table)?.ColumnItems() ?? [])
+        {
+            menu.Items.Add(item);
+        }
+    }
 
     public static TableSort GetSortDirection(GridViewColumn column) => (TableSort)column.GetValue(SortDirectionProperty);
 
@@ -271,9 +302,15 @@ public static class TableColumns
         // The list's own menu for its rows, from its XAML: shown on the rows and the empty space; the columns' menu is the headers'.
         private ContextMenu? _rowMenu;
         private readonly MenuItem _sortBy = new() { Header = "Sort by" };
+
+        // Under the check items of the columns that can be hidden, which come first in the headers' menu; none without any.
+        private readonly Separator _columnsEnd = new() { Visibility = Visibility.Collapsed };
         private readonly MenuItem _fitColumn = new() { Header = "Size column to fit" };
         private GridView? _view;
         private List<GridViewColumn>? _defaultOrder;
+
+        // Every column in its place, the hidden ones too; the view holds those shown.
+        private List<GridViewColumn> _order = [];
         private ScrollViewer? _scroller;
         private Window? _window;
         private GridViewColumn? _menuColumn;
@@ -283,6 +320,9 @@ public static class TableColumns
         private DateTime _lastFit;
         private bool _fitting;
         private bool _restoring;
+
+        // True once the columns were first laid out as kept, or as the XAML has them at first.
+        private bool _laid;
 
         public Table(ListView list)
         {
@@ -302,6 +342,7 @@ public static class TableColumns
             fitAll.Click += (_, _) => FitAll();
             var reset = new MenuItem { Header = "Reset columns" };
             reset.Click += (_, _) => Reset();
+            _menu.Items.Add(_columnsEnd);
             _menu.Items.Add(_sortBy);
             _menu.Items.Add(new Separator());
             _menu.Items.Add(_fitColumn);
@@ -321,12 +362,17 @@ public static class TableColumns
             }
 
             _view = view;
-            _defaultOrder ??= [.. view.Columns];
+            if (_defaultOrder is null)
+            {
+                _defaultOrder = [.. view.Columns];
+                _order = [.. _defaultOrder];
+            }
+
             _list.ApplyTemplate();
             _scroller = Descendant<ScrollViewer>(_list);
             _window = Window.GetWindow(_list);
             MakeProbes();
-            foreach (var column in view.Columns)
+            foreach (var column in _order)
             {
                 _states[column] = new ColumnState { Min = MinOf(column) };
                 WidthDescriptor.AddValueChanged(column, OnWidthChanged);
@@ -368,7 +414,7 @@ public static class TableColumns
             Flush();
             _fitTimer.Stop();
             _pending = null;
-            foreach (var column in _view.Columns)
+            foreach (var column in _order)
             {
                 WidthDescriptor.RemoveValueChanged(column, OnWidthChanged);
             }
@@ -451,9 +497,96 @@ public static class TableColumns
 
         private void OnColumnsChanged(object? sender, NotifyCollectionChangedEventArgs e)
         {
-            if (e.Action == NotifyCollectionChangedAction.Move && !_restoring)
+            if (e.Action == NotifyCollectionChangedAction.Move && !_restoring && _view is not null)
             {
+                // The user dragged a header: the hidden columns keep their places among the others.
+                _order = [.. TableLayout.WithHidden(Ids(_order), Ids(_view.Columns)).Select(ById)];
                 ScheduleSave();
+            }
+        }
+
+        // Each column by its id, its place in the XAML for one without.
+        private string IdOf(GridViewColumn column) => GetId(column) ?? "#" + _defaultOrder!.IndexOf(column).ToString(CultureInfo.InvariantCulture);
+
+        private List<string> Ids(IEnumerable<GridViewColumn> columns) => [.. columns.Select(IdOf)];
+
+        private GridViewColumn ById(string id) => _order.First(column => string.Equals(IdOf(column), id, StringComparison.Ordinal));
+
+        /// <summary>The check items that show and hide the optional columns, in their order in the XAML: Cover, Icon, Folder.</summary>
+        public List<MenuItem> ColumnItems()
+        {
+            if (_view is null || _defaultOrder is null)
+            {
+                return [];
+            }
+
+            var items = new List<MenuItem>();
+            foreach (var column in _defaultOrder.Where(GetOptional))
+            {
+                var item = new MenuItem { Header = column.Header as string, IsCheckable = true, IsChecked = _view.Columns.Contains(column) };
+                item.Click += (_, _) => ShowColumn(column, item.IsChecked);
+                items.Add(item);
+            }
+
+            return items;
+        }
+
+        // Shows or hides a column, kept as the order and the widths are.
+        private void ShowColumn(GridViewColumn column, bool show)
+        {
+            if (_view is null || show == _view.Columns.Contains(column))
+            {
+                return;
+            }
+
+            Lay([.. _order.Where(each => each == column ? show : _view.Columns.Contains(each))]);
+            SortByOneShown();
+            Fit(FitMode.Exact);
+            ScheduleSave();
+        }
+
+        // Rows sorted by a column hidden now are sorted by the first one shown that has a sort, so a header always says how.
+        private void SortByOneShown()
+        {
+            if (_order.FirstOrDefault(column => !_view!.Columns.Contains(column) && GetSortDirection(column) != TableSort.None) is not { } hidden)
+            {
+                return;
+            }
+
+            SetSortDirection(hidden, TableSort.None);
+            if (_view!.Columns.FirstOrDefault(column => GameColumnSort.PathOf(column) is not null) is { } sorted)
+            {
+                GameColumnSort.Sort(_list, sorted);
+            }
+        }
+
+        // The view's columns made these, in this order, each already there staying the same.
+        private void Lay(List<GridViewColumn> columns)
+        {
+            _restoring = true;
+            try
+            {
+                foreach (var gone in _view!.Columns.Where(column => !columns.Contains(column)).ToList())
+                {
+                    _view.Columns.Remove(gone);
+                }
+
+                for (var i = 0; i < columns.Count; i++)
+                {
+                    var at = _view.Columns.IndexOf(columns[i]);
+                    if (at < 0)
+                    {
+                        _view.Columns.Insert(i, columns[i]);
+                    }
+                    else if (at != i)
+                    {
+                        _view.Columns.Move(at, i);
+                    }
+                }
+            }
+            finally
+            {
+                _restoring = false;
             }
         }
 
@@ -508,6 +641,18 @@ public static class TableColumns
                 return;
             }
 
+            while (!ReferenceEquals(_menu.Items[0], _columnsEnd))
+            {
+                _menu.Items.RemoveAt(0);
+            }
+
+            var columns = ColumnItems();
+            for (var i = 0; i < columns.Count; i++)
+            {
+                _menu.Items.Insert(i, columns[i]);
+            }
+
+            _columnsEnd.Visibility = columns.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             _menuColumn = header?.Column;
             _fitColumn.Visibility = _menuColumn is null || GetFixed(_menuColumn) ? Visibility.Collapsed : Visibility.Visible;
             _sortBy.Items.Clear();
@@ -554,23 +699,9 @@ public static class TableColumns
                 return;
             }
 
-            _restoring = true;
-            try
-            {
-                for (var i = 0; i < _defaultOrder.Count; i++)
-                {
-                    var at = _view.Columns.IndexOf(_defaultOrder[i]);
-                    if (at >= 0 && at != i)
-                    {
-                        _view.Columns.Move(at, i);
-                    }
-                }
-            }
-            finally
-            {
-                _restoring = false;
-            }
-
+            _order = [.. _defaultOrder];
+            Lay([.. _order.Where(column => !GetHiddenAtFirst(column))]);
+            SortByOneShown();
             foreach (var state in _states.Values)
             {
                 state.UserSized = false;
@@ -746,40 +877,40 @@ public static class TableColumns
         // The saved order is applied and the saved widths become user-sized, before the first fit.
         private void Restore()
         {
-            if (_view is null || _defaultOrder is null || Store is null)
+            if (_view is null || _defaultOrder is null)
             {
                 return;
             }
 
-            TableLayout? layout;
+            TableLayout? layout = null;
             try
             {
-                layout = TableLayout.Parse(Store.Get(StoreKey));
+                layout = TableLayout.Parse(Store?.Get(StoreKey));
             }
             catch (Exception)
             {
-                return;
+                // As none kept.
             }
 
+            // No layout kept: the order stays as it is, and a column hidden at first is hidden, unless shown since.
             if (layout is null)
             {
+                if (!_laid)
+                {
+                    Lay([.. _order.Where(column => !GetHiddenAtFirst(column))]);
+                }
+
+                _laid = true;
                 return;
             }
 
-            var byId = _view.Columns.Where(column => GetId(column) is not null).ToDictionary(column => GetId(column)!, StringComparer.Ordinal);
-            var order = layout.Arrange(_defaultOrder.Select(GetId).OfType<string>().ToList());
+            _laid = true;
+            _order = [.. layout.Arrange(Ids(_defaultOrder)).Select(ById)];
+            Lay([.. _order.Where(column => !GetOptional(column) || layout.Shows(IdOf(column), atFirst: !GetHiddenAtFirst(column)))]);
+            var byId = _order.ToDictionary(IdOf, StringComparer.Ordinal);
             _restoring = true;
             try
             {
-                for (var i = 0; i < order.Count; i++)
-                {
-                    var at = _view.Columns.IndexOf(byId[order[i]]);
-                    if (at >= 0 && at != i)
-                    {
-                        _view.Columns.Move(at, i);
-                    }
-                }
-
                 foreach (var (id, width) in layout.Widths)
                 {
                     if (byId.TryGetValue(id, out var column) && !GetFixed(column))
@@ -819,10 +950,16 @@ public static class TableColumns
             }
 
             var layout = new TableLayout(
-                _view.Columns.Select(GetId).OfType<string>().ToList(),
-                _view.Columns
+                _order.Select(GetId).OfType<string>().ToList(),
+                _order
                     .Where(column => GetId(column) is not null && _states.TryGetValue(column, out var state) && state.UserSized)
-                    .ToDictionary(column => GetId(column)!, column => Math.Round(column.ActualWidth, 2), StringComparer.Ordinal));
+                    .ToDictionary(column => GetId(column)!, column => Math.Round(_view.Columns.Contains(column) ? column.ActualWidth : column.Width, 2), StringComparer.Ordinal))
+            {
+                // Only those not as the XAML has them at first, so a table whose columns can't be hidden keeps none.
+                Shown = _order
+                    .Where(column => GetId(column) is not null && GetOptional(column) && _view.Columns.Contains(column) == GetHiddenAtFirst(column))
+                    .ToDictionary(column => GetId(column)!, _view.Columns.Contains, StringComparer.Ordinal),
+            };
             try
             {
                 Store.Set(StoreKey, layout.ToJson());

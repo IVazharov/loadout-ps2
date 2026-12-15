@@ -38,7 +38,7 @@ public sealed class DriveCard(DriveTarget drive, string cardName, CardSource sou
 
     private const string CardFileExtension = ".bin";
 
-    private readonly string _path = Path.Combine(drive.Root, "VMC", cardName + ".bin");
+    private readonly string _path = FileOn(drive.Root, cardName);
 
     public CardSource Source { get; } = source;
 
@@ -58,6 +58,14 @@ public sealed class DriveCard(DriveTarget drive, string cardName, CardSource sou
 
     /// <summary>Called once the change's card is open, right before it is read: tests make the drive go there (J6).</summary>
     internal Action? BeforeReadAll { get; set; }
+
+    /// <summary>The full path of the card <paramref name="cardName"/>'s file on the drive at <paramref name="root"/>: <c>VMC\&lt;name&gt;.bin</c>.</summary>
+    public static string FileOn(string root, string cardName)
+    {
+        ArgumentNullException.ThrowIfNull(root);
+        ArgumentNullException.ThrowIfNull(cardName);
+        return Path.Combine(root, "VMC", cardName + CardFileExtension);
+    }
 
     /// <summary>
     /// The cards in the <c>VMC</c> folder at <paramref name="root"/>, a drive's: each <c>.bin</c> file's name without it, its

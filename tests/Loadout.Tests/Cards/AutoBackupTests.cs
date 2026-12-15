@@ -235,6 +235,13 @@ public sealed class AutoBackupTests : IDisposable
                 "1 save couldn't be backed up",
                 "FINAL FANTASY X on memory card 1: Loadout Bay couldn't read it. The others are. 1 save may be incomplete, so it's kept apart."),
             end.News);
+
+        // The review of fix round 8's Minor 1: with no other save on the card, no news says that others are backed up.
+        var alone = new FakeCard(Card1);
+        alone.Saves.Add(part);
+        end = await RunAsync(new AutoBackupRun(Key, "849100002", "sign1", "sign2"), alone);
+        Assert.Equal((CardNewsKind.Info, "1 save may be incomplete, so it's kept apart"), (end.News!.Kind, end.News.Headline));
+        Assert.StartsWith("Nothing new or changed since ", end.News.Detail, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -708,7 +715,7 @@ public sealed class AutoBackupTests : IDisposable
 
         Assert.Equal("Back up this PS2's saves at each Connect?", question.Title);
         Assert.Equal(
-            "Each time Loadout connects to this PS2, it copies the saves that are new or changed since their last backup to this PC, from its memory cards and OPL's game cards on its hard disk. It only reads them. The newest 5 backups of each save, and its first, are kept in Documents\\PS2 Saves. The first time can take a few minutes; Loadout works as usual meanwhile. Settings can change this later.",
+            "Each time Loadout connects to this PS2, it copies the saves that are new or changed since their last backup to this PC, from its memory cards and OPL's game cards on its hard disk. It only reads them. The newest 5 backups of each save, its first, and those you keep for good, are kept in Documents\\PS2 Saves. The first time can take a few minutes; Loadout works as usual meanwhile. Settings can change this later.",
             question.Body);
         Assert.Equal((CardQuestionKind.Question, false), (question.Kind, question.Destructive));
 

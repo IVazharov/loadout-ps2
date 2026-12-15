@@ -18,13 +18,13 @@ public static class CardBay
 
     /// <summary>
     /// Whether <paramref name="command"/> pressed on <paramref name="card"/> (null for Backups on this PC) starts a job that
-    /// needs Loadout Bay: Back up, Back up the whole card, Copy to… (by its source), Restore…, Delete…, Add from a file… and
+    /// needs Loadout Bay: Back up, Back up the whole card, Export…, Copy to… (by its source), Restore…, Delete…, Add from a file… and
     /// Format… when the card does; never Delete backups…, Delete this backup…, the ways out of a change that didn't finish,
     /// which change only this PC, nor what opens File Explorer or ejects a drive.
     /// </summary>
     public static bool AtPress(CardCommand command, CardTarget? card) => command switch
     {
-        CardCommand.BackUp or CardCommand.BackUpWholeCard or CardCommand.CopyTo or CardCommand.Restore
+        CardCommand.BackUp or CardCommand.BackUpWholeCard or CardCommand.Export or CardCommand.CopyTo or CardCommand.Restore
             or CardCommand.Delete or CardCommand.AddFromFile or CardCommand.Format => Needs(card),
         _ => false,
     };
@@ -52,6 +52,7 @@ public static class CardBay
         {
             BackUpChoice backUp => Needs(backUp.From),
             BackUpWholeChoice whole => Needs(whole.Card),
+            ExportChoice export => Needs(export.From),
             CopyChoice copy => Needs(copy.From.Card) || Needs(copy.To),
             AddChoice add => Needs(add.To),
             DeleteChoice delete => Needs(delete.On),

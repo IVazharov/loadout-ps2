@@ -33,9 +33,9 @@ public sealed partial class CardsTabViewModel
                 OpenFolder();
                 break;
             case CardCommand.ShowInFolder:
-                if (_selectedCard?.WholeCard is { } whole)
+                if (_selectedCard?.Path is { } path)
                 {
-                    ShellFolder.ShowFiles([whole.File]);
+                    ShowInFolder(path);
                 }
 
                 break;
@@ -62,6 +62,9 @@ public sealed partial class CardsTabViewModel
                 case CardCommand.BackUpWholeCard:
                     await BackUpWholeAsync();
                     break;
+                case CardCommand.Export:
+                    await ExportAsync();
+                    break;
                 case CardCommand.CopyTo:
                     await CopyToAsync();
                     break;
@@ -82,6 +85,9 @@ public sealed partial class CardsTabViewModel
                     break;
                 case CardCommand.DeleteThisBackup:
                     await DeleteThisBackupAsync();
+                    break;
+                case CardCommand.KeepBackup:
+                    await KeepBackupAsync();
                     break;
                 case CardCommand.WayOut:
                     await WayOutAsync();
@@ -119,6 +125,159 @@ public sealed partial class CardsTabViewModel
         await LiveAsync(job, CardWork.BackUp, card.Read.Saves.Count, card, () => RunAsync(job, new BackUpWholeChoice(card), CardCancelKind.BackUpWholeCard, null));
     }
 
+    // Export…: the saves selected, of any card, a whole-card backup or Backups on this PC, as .psu files: one to the file named
+    // in the Save As dialog, several to a folder picked once; a job that only reads the card, as Back up does.
+    private async Task ExportAsync()
+    {
+        if (_selectedCard is not { } item)
+        {
+            return;
+        }
+
+        var fromBackups = item.Kind == CardItemKind.Backups;
+        var from = fromBackups ? null : TargetOf(item);
+        var selected = SelectedRows();
+        List<BackedUpSave> backedUp = fromBackups ? [.. selected.Select(row => row.Backup).OfType<BackedUpSave>()] : [];
+        List<SaveRow> rows = fromBackups ? [] : [.. selected.Select(row => row.Row).OfType<SaveRow>()];
+        var count = rows.Count + backedUp.Count;
+        if (count == 0 || (from is null && !fromBackups) || Begin(CardBay.AtPress(CardCommand.Export, from), null) is not { } job)
+        {
+            return;
+        }
+
+        await LiveAsync(job, CardWork.Export, count, from, async () =>
+        {
+            _setup.CardJobAsks();
+            if (PickExport(selected) is not { } to)
+            {
+                return null;
+            }
+
+            // A drive the files go to is written meanwhile, so its Eject is off.
+            if (_services.Drives().FirstOrDefault(drive => to.Path.StartsWith(drive.Root, StringComparison.OrdinalIgnoreCase)) is { } drive && job.Drives.Add(drive.Key))
+            {
+                _services.WritesChanged();
+            }
+
+            return await RunAsync(job, new ExportChoice(from, rows, to) { BackedUp = backedUp }, CardCancelKind.Export, null);
+        });
+    }
+
+    // Where Export… writes: one save's Save As dialog, offering the name its backup gets, or the folder dialog for several;
+    // null for Cancel.
+    private static ExportPlace? PickExport(List<SaveListRow> rows)
+    {
+        var title = CardTexts.ExportDialogTitle([.. rows.Select(row => row.Name)]);
+        if (rows is [var one])
+        {
+            var file = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = title,
+                Filter = CardTexts.ExportFilter,
+                DefaultExt = SaveExport.Extension,
+                AddExtension = true,
+                OverwritePrompt = true,
+                FileName = SaveExport.StemOf(one.Folder, one.Saved, TimeZoneInfo.Local) + SaveExport.Extension,
+            };
+            return file.ShowDialog() == true ? new ExportPlace(file.FileName, IsFolder: false) : null;
+        }
+
+        var folder = new Microsoft.Win32.OpenFolderDialog { Title = title };
+        return folder.ShowDialog() == true ? new ExportPlace(folder.FolderName, IsFolder: true) : null;
+    }
+
+    // --- Saves dragged out to File Explorer (fix round 7b's D7; Core's SaveDrag) ---
+
+    // The reads of drags, also of one let go, which reads on until it can stop: a job's run (RunAsync), Eject and a put-right
+    // wait for them, so none finds a card's file open or its drive still read.
+    private Task _dragReads = Task.CompletedTask;
+
+    /// <summary>
+    /// True while a drag may start on the card shown at all, before its rows are looked at: their bytes are on this PC, the page
+    /// runs nothing, and the card's drive isn't being ejected, which no read may hold up.
+    /// </summary>
+    public bool OffersDrag => _setup.IsIdle && _selectedCard is { } card && SaveDrag.CanDrag(card.Kind) && (_ejecting is null || DriveOf(card.Key)?.Key != _ejecting);
+
+    /// <summary>
+    /// True when a drag of the rows selected may start: their bytes are on this PC, one of them reads whole, and no job runs (as
+    /// Export… is on). Never from the PS2's cards.
+    /// </summary>
+    public bool CanDragSaves => ExportItem.IsEnabled && _selectedCard is { } card && SaveDrag.Rows(card.Kind, SelectedRows()).Count > 0;
+
+    /// <summary>The files of a drag of the rows selected, written off the UI thread, ready to be dropped, with what they leave out; none when no save could be, or the mouse was let go (<paramref name="letGo"/>).</summary>
+    public Task<DraggedSaves> DragFilesAsync(CancellationToken letGo)
+    {
+        var files = MakeDragFilesAsync(letGo);
+        _dragReads = _dragReads.IsCompleted ? files : Task.WhenAll(_dragReads, files);
+        return files;
+    }
+
+    private async Task<DraggedSaves> MakeDragFilesAsync(CancellationToken letGo)
+    {
+        if (_selectedCard is not { } card)
+        {
+            return DraggedSaves.None;
+        }
+
+        var selected = SelectedRows();
+        var rows = SaveDrag.Rows(card.Kind, selected);
+        var source = card.Card;
+        try
+        {
+            return await Task.Run(
+                async () =>
+                {
+                    var files = await _drag.WriteAsync(source, rows, letGo).ConfigureAwait(false);
+                    var leftOut = DragLeftOut.Of(selected, rows, files, _services.Backups.IsIncomplete, TimeZoneInfo.Local);
+                    return new DraggedSaves(files, leftOut.Count == 0 ? null : CardTexts.LeftOutOfDrag(leftOut));
+                },
+                letGo);
+        }
+        catch (OperationCanceledException) when (letGo.IsCancellationRequested)
+        {
+            return DraggedSaves.None;
+        }
+        catch (Exception ex) when (CardFailure.Is(ex))
+        {
+            _services.Log.Add("Loadout couldn't get the saves ready to be dragged out: " + ex.Message);
+            return DraggedSaves.None;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Unexpected(ex);
+            return DraggedSaves.None;
+        }
+    }
+
+    /// <summary>
+    /// The drag of these saves is over: dropped nowhere, their files go at once; dropped, File Explorer still copies them, so
+    /// they go later. The news says what it left out once the others were dropped, or when none could be dragged; nothing for a
+    /// drag given up, which took nothing anywhere.
+    /// </summary>
+    public void DragEnded(DraggedSaves saves, bool dropped)
+    {
+        ArgumentNullException.ThrowIfNull(saves);
+        if (saves.LeftOut is { } leftOut && (dropped || saves.Files.Count == 0))
+        {
+            Tell(leftOut);
+        }
+
+        if (saves.Files.Count == 0)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            SaveDrag.Ended(saves.Files, dropped);
+            if (dropped)
+            {
+                await Task.Delay(SaveDrag.Keep + TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+                _drag.Clean();
+            }
+        });
+    }
+
     // Copy to…: from the card shown or from Backups on this PC (the newest backup of each, or for one save the backup picked),
     // to any card but the source, planned behind its busy line, then its pickers and box; a move deletes the saves at the
     // source once copied. While
@@ -148,12 +307,14 @@ public sealed partial class CardsTabViewModel
             return;
         }
 
-        await LiveAsync(job, CardWork.Copy, rows.Count, source, async () =>
+        // The backups it may copy stay on this PC from before the plan lists them until the job is over, whatever is backed up
+        // beside it while the question is open.
+        await LiveAsync(job, CardWork.Copy, rows.Count, source, () => CardJobLife.HoldingAsync(() => fromBackups ? _services.Backups.UseToCopy(backedUp) : null, async () =>
         {
             // One save of Backups on this PC gets a "Backup" picker over its backups (the owner's call 1); from a whole-card
             // backup, a save known to be incomplete isn't copied (M2).
             var plan = await CardActions.PlanCopyAsync(
-                new CopyFrom(source, fromBackups ? _services.Backups : null) { BackedUp = backedUp, IsIncomplete = _services.Backups.IsIncomplete },
+                new CopyFrom(source, fromBackups ? _services.Backups : null) { BackedUp = backedUp, IsIncomplete = _services.Backups.IsIncomplete, Pcsx2Running = Pcsx2Cards.IsRunning() },
                 rows,
                 [.. targets.Select(target => target.Target)],
                 _lastCopiedTo,
@@ -188,7 +349,7 @@ public sealed partial class CardsTabViewModel
             var news = await RunAsync(job, choice, CardCancelKind.Copy, choice.To);
             _lastCopiedTo = choice.To.Card.Source;
             return news;
-        });
+        }));
     }
 
     // Restore…: one save of the card shown, or of Backups on this PC back to the card it came from (off with the note when
@@ -239,7 +400,8 @@ public sealed partial class CardsTabViewModel
             return;
         }
 
-        await LiveAsync(job, CardWork.Restore, 1, restore.Card, async () =>
+        // The save's backups stay on this PC from before the plan lists them until the job is over, as in Copy to….
+        await LiveAsync(job, CardWork.Restore, 1, restore.Card, () => CardJobLife.HoldingAsync(() => _services.Backups.UseAllOf(restore.Folder, restore.Source), async () =>
         {
             var card = await ReadToRestoreAsync(restore.Card, restore.Key, job);
             var progress = Progress(job);
@@ -271,7 +433,7 @@ public sealed partial class CardsTabViewModel
 
             AddDrive(job, restore.Key);
             return await RunAsync(job, choice, CardCancelKind.Restore, choice.Card);
-        });
+        }));
     }
 
     // F12: the card Restore… goes back to, read now when the background read hasn't come to it yet (OPL's card on the PS2, a
@@ -344,16 +506,22 @@ public sealed partial class CardsTabViewModel
                 return null;
             }
 
-            var reads = await Task.Run(() => files.Select(file => (Path.GetFileName(file), SaveFileReader.ReadFile(file))).ToList(), job.Stop.Token);
-            var plan = await CardActions.PlanAddAsync(to, reads, _services.TitleOf, Progress(job), job.Stop.Token);
-            _setup.CardJobAsks();
-            if (plan.Choice(0, false) is not AddChoice choice)
-            {
-                _setup.Confirm(CardQuestions.ToQuestion(plan.Question));
-                return null;
-            }
+            var reads = await Task.Run(() => files.Select(file => (Path.GetFileName(file), Read: SaveFileReader.ReadFile(file))).ToList(), job.Stop.Token);
 
-            return _setup.Confirm(CardQuestions.ToQuestion(plan.Question)) ? await RunAsync(job, choice, CardCancelKind.Add, to) : null;
+            // A file chosen may be a backup of the saves folder itself, which stays there as Restore…'s do.
+            var saves = reads.Select(each => each.Read.Save).OfType<SaveContent>().ToList();
+            return await CardJobLife.HoldingAsync(() => _services.Backups.Use([.. saves.Select(save => (save.Folder, save.ContentHash))]), async () =>
+            {
+                var plan = await CardActions.PlanAddAsync(to, reads, _services.TitleOf, Progress(job), job.Stop.Token);
+                _setup.CardJobAsks();
+                if (plan.Choice(0, false) is not AddChoice choice)
+                {
+                    _setup.Confirm(CardQuestions.ToQuestion(plan.Question));
+                    return null;
+                }
+
+                return _setup.Confirm(CardQuestions.ToQuestion(plan.Question)) ? await RunAsync(job, choice, CardCancelKind.Add, to) : null;
+            });
         });
     }
 
@@ -398,6 +566,32 @@ public sealed partial class CardsTabViewModel
         });
     }
 
+    // Keep a backup…: which backup of the save selected stays for good, or no more, asked with Restore…'s picker over them; the
+    // backups read off the UI thread. It marks a record and changes no file or card, so no Cancel.
+    private async Task KeepBackupAsync()
+    {
+        if (_selectedCard is not { } item || SelectedRows() is not [var one] || (one.Backup?.Source ?? item.Card?.Source) is not { } source
+            || Begin(false, null, cancels: false) is not { } job)
+        {
+            return;
+        }
+
+        await LiveAsync(job, CardWork.BackUp, 1, null, async () =>
+        {
+            var plan = await Task.Run(() => CardActions.PlanKeep(_services.Backups, one.Folder, source, one.Name));
+            _setup.CardJobAsks();
+            if (plan.Refusal is not null)
+            {
+                _setup.Confirm(CardQuestions.ToQuestion(plan.Question));
+                return null;
+            }
+
+            return _setup.Answer(CardQuestions.ToQuestion(plan.Question)) is { } answer && plan.Choice(answer.Option, false) is KeepBackupChoice choice
+                ? await RunAsync(job, choice, CardCancelKind.Reading, null)
+                : null;
+        });
+    }
+
     // Delete this backup…: the whole-card backup shown, for good, after its Destructive question. No Cancel.
     private async Task DeleteThisBackupAsync()
     {
@@ -424,6 +618,21 @@ public sealed partial class CardsTabViewModel
         }
     }
 
+    // Show in folder: File Explorer at a card's file or folder, a whole-card backup, or the files an export wrote, selected; a
+    // read, so whatever runs.
+    // One that is gone says so in the page's news and opens nothing, and this PC is read again, so the list drops it. The file
+    // is asked for, and File Explorer opened, off the UI thread: a drive asleep or a network folder that is gone holds up nothing.
+    private void ShowInFolder(params IReadOnlyList<string> paths) => _ = SafelyAsync(ShowInFolderAsync(paths));
+
+    private async Task ShowInFolderAsync(IReadOnlyList<string> paths)
+    {
+        if (!await ShellFolder.ShowFilesAsync(paths) && !_disposed)
+        {
+            Tell(CardTexts.NotThereAnyMore(paths[0]));
+            BackupsChanged();
+        }
+    }
+
     // Show the backups: File Explorer at the save's backups, the newest selected.
     private void ShowTheBackups()
     {
@@ -435,7 +644,7 @@ public sealed partial class CardsTabViewModel
         var newest = one.Backup is { } save ? save.Newest.File : BackupsOf(item, one.Folder)?.MaxBy(backup => backup.Made)?.File;
         if (newest is not null)
         {
-            ShellFolder.ShowFiles([newest]);
+            _ = SafelyAsync(ShellFolder.ShowFilesAsync([newest]));
         }
     }
 
@@ -472,8 +681,9 @@ public sealed partial class CardsTabViewModel
         return [.. games.Where(game => string.Equals(game.NamedCard, item.CardName, StringComparison.OrdinalIgnoreCase)).Select(game => game.Id)];
     }
 
-    // The rows selected, in the list's order.
-    private List<SaveListRow> SelectedRows() => [.. Saves.Where(item => _selectedSaves.Contains(item)).Select(item => item.Row)];
+    // The rows selected, in the list's order: always among those shown, so no action ever takes a save the filter box hides
+    // (Core's ShownSaves).
+    private List<SaveListRow> SelectedRows() => Saves.InOrder(_shownSaves.Selected);
 
     // The saves selected of a card.
     private List<SaveRow> SelectedSaves() => [.. SelectedRows().Select(row => row.Row).OfType<SaveRow>()];
@@ -495,4 +705,14 @@ public sealed partial class CardsTabViewModel
         };
         return dialog.ShowDialog() == true ? dialog.FileNames : null;
     }
+}
+
+/// <summary>
+/// The saves of a drag out of the list: their files, ready to be dropped, and the news of those selected that gave none
+/// (<see cref="CardTexts.LeftOutOfDrag"/>), or null.
+/// </summary>
+public sealed record DraggedSaves(IReadOnlyList<string> Files, CardNews? LeftOut)
+{
+    /// <summary>No drag: it was let go, or the card couldn't be read.</summary>
+    public static DraggedSaves None { get; } = new([], null);
 }

@@ -32,6 +32,13 @@ public sealed record CopyFrom(CardTarget? Card, SaveBackups? Backups)
     /// from a whole-card backup, such a save is never copied (the review of task 18's fix round 7a's M2); null knows none.
     /// </summary>
     public Func<string, bool>? IsIncomplete { get; init; }
+
+    /// <summary>
+    /// Whether PCSX2 runs as the copy is planned (<see cref="Pcsx2Cards.IsRunning"/>): a PCSX2 card that can take saves then is in
+    /// none of its slots, so the question says to leave it out of them, as the job's busy line does, never to leave PCSX2
+    /// closed (the review of task 18's fix round 8's M3).
+    /// </summary>
+    public bool Pcsx2Running { get; init; }
 }
 
 /// <summary>What the user chose, for the card job runner to do.</summary>
@@ -42,6 +49,16 @@ public sealed record BackUpChoice(CardTarget From, IReadOnlyList<SaveRow> Saves)
 
 /// <summary>Back up the whole card.</summary>
 public sealed record BackUpWholeChoice(CardTarget Card) : CardChoice;
+
+/// <summary>
+/// Export… (fix round 7b's group D): the saves of a card (a whole-card backup too), or, with <paramref name="From"/> null,
+/// those of Backups on this PC (<see cref="BackedUp"/>), written as <c>.psu</c> files at <paramref name="To"/>.
+/// </summary>
+public sealed record ExportChoice(CardTarget? From, IReadOnlyList<SaveRow> Saves, ExportPlace To) : CardChoice
+{
+    /// <summary>From Backups on this PC, the saves selected, each by its newest whole backup (<see cref="BackedUpSave.Newest"/>).</summary>
+    public IReadOnlyList<BackedUpSave> BackedUp { get; init; } = [];
+}
 
 /// <summary>
 /// Copy to…: the saves to write on <paramref name="To"/> (those already there, the same, and those left out aren't among
@@ -99,6 +116,9 @@ public sealed record FormatChoice(CardTarget Card, FormatVerdict Verdict) : Card
 
 /// <summary>Delete backups…: every backup of these saves on this PC, for good.</summary>
 public sealed record DeleteBackupsChoice(IReadOnlyList<BackedUpSave> Saves) : CardChoice;
+
+/// <summary>Keep a backup…: a backup of the save titled <paramref name="Title"/> kept for good, or no more when <paramref name="Keep"/> is false.</summary>
+public sealed record KeepBackupChoice(SaveBackupRecord Backup, string Title, bool Keep) : CardChoice;
 
 /// <summary>Delete this backup…: a whole card's backup, for good.</summary>
 public sealed record DeleteWholeCardChoice(WholeCardRecord Backup) : CardChoice;

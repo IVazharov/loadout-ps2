@@ -65,7 +65,7 @@ public static partial class CardActions
             read.InUse || read.ForNow ? (CardTexts.Pcsx2UsingIt, CardTexts.Pcsx2Running)
             : read.State != CardState.Ready || read.Facts is null ? (CardTexts.NotReadyWhy(read.State), CardTexts.NotReady(sentence, read.State, read.Problem))
             : UnknownPs2(card) ? (CardTexts.OnlyReadWhy, CardTexts.UnknownPs2(sentence))
-            : read.ReadOnlyReason is { } reason ? (
+            : OnlyReadReason(read) is { } reason ? (
                 reason == CardTexts.Pcsx2Running ? CardTexts.Pcsx2RunningWhy : CardTexts.OnlyReadWhy,
                 reason == CardTexts.MultiInstall ? CardTexts.MultiInstallOn(sentence) : reason)
             : null;
@@ -393,10 +393,13 @@ public static partial class CardActions
         // the save for first), never beside the room's or the card's reason.
         var told = list.Select((backup, index) => asOnCard[index] && (sure || (!unknown && off is null && backup.Usable && needed[index] <= frees[index]))).ToList();
 
-        // G6: the save read for Restore… is the one a backup holds, and no other may go back: as the toolbar says it.
-        if (sure && !unknown && off is null && !could.Contains(true) && asOnCard.Contains(true))
+        // G6: the save read for Restore… is the one a backup holds, and no other may go back: as the toolbar says it, with its
+        // own reason when the others are of a save known to be incomplete (the review of fix round 8's M2).
+        var marked = list.Where((backup, index) => could[index] && backup.Incomplete).Count();
+        if (sure && !unknown && off is null && !mayGo.Contains(true) && (marked > 0 || asOnCard.Contains(true)))
         {
-            return new RestorePlan(CardTexts.Refused(asked.Title.TrimEnd('?'), CardTexts.RestoreNoneDiffers), list, _ => null, CardTexts.RestoreNoneDiffers);
+            var none = marked > 0 ? CardTexts.RestoreOnlyIncomplete(marked) : CardTexts.RestoreNoneDiffers;
+            return new RestorePlan(CardTexts.Refused(asked.Title.TrimEnd('?'), none), list, _ => null, none);
         }
 
         if (mayGo.Contains(true) && !mayGo.Select((may, index) => may && needed[index] <= frees[index]).Contains(true))
@@ -500,6 +503,7 @@ public static partial class CardActions
     /// <summary>
     /// Delete backups…'s question: the saves' backups, all of them, and which saves <paramref name="onItsCard"/> finds no
     /// longer on their cards, so these are their only copies; one such save's own backups say whether it is "its only copy".
+    /// The backups kept for good, which go too, are said first.
     /// </summary>
     public static CardQuestion QuestionFor(DeleteBackupsChoice choice, Func<BackedUpSave, bool> onItsCard)
     {
@@ -510,7 +514,8 @@ public static partial class CardActions
             [.. choice.Saves.Select(save => save.Title)],
             choice.Saves.Sum(save => save.Count),
             [.. gone.Select(save => save.Title)],
-            gone is [var one] ? one.Count : null);
+            gone is [var one] ? one.Count : null,
+            choice.Saves.Sum(save => save.Kept));
     }
 
     /// <summary>Delete this backup…'s question, by the file's name, the card it came from and why it was made.</summary>
@@ -564,7 +569,7 @@ public static partial class CardActions
             return locked;
         }
 
-        return card.Read.ReadOnlyReason
+        return OnlyReadReason(card.Read)
             ?? (UnknownPs2(card.Card) ? CardTexts.UnknownPs2("this card") : null)
             ?? (savesFolderProblem is null ? null : CardTexts.NoSavesFolder)
             ?? locked
@@ -784,6 +789,10 @@ public static partial class CardActions
         CardSourceKind.Pcsx2 => CardKind.Pcsx2File,
         _ => CardKind.WholeBackup,
     };
+
+    // Why a card read can't be changed now: the read's reason, its lasting ones first, or, for a card PCSX2 holds that gives
+    // none, M12's (the review of fix round 8's M4).
+    private static string? OnlyReadReason(CardRead read) => read.ReadOnlyReason ?? (read.Pcsx2Holds ? CardTexts.Pcsx2Running : null);
 
     // A card's own name in Format…'s body: OPL's card's file name ("SLUS_210.05_0"), PCSX2's ("Mcd001").
     private static string CardName(CardSource source) =>

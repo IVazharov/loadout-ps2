@@ -110,7 +110,15 @@ public sealed record SavePaneInput
 }
 
 /// <summary>The toolbar and SAVE DETAILS of the card selected.</summary>
-public sealed record SavePaneView(SaveToolbarView Toolbar, SaveDetailsView Details);
+public sealed record SavePaneView(SaveToolbarView Toolbar, SaveDetailsView Details)
+{
+    /// <summary>
+    /// The items of the save list's right-click menu that have no button in the toolbar, as they are extras (fix round 7b's
+    /// groups D and E): Export…, and with one save selected that has backups, Keep a backup…, each with whether it is on and
+    /// why not.
+    /// </summary>
+    public IReadOnlyList<CardCommandState> MenuOnly { get; init; } = [];
+}
 
 /// <summary>
 /// The selected card's toolbar and SAVE DETAILS (the spec's "Toolbar and SAVE DETAILS"): plain buttons, disabled and never
@@ -135,14 +143,43 @@ public static class SavePane
     public static SavePaneView Of(SavePaneInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        return input.Kind switch
+
+        // Backups of this card under its folder's name are of the other save of that name.
+        if (input.Selected is [{ Row.SharesName: true }])
         {
-            CardItemKind.Backups => new(BackupsToolbar(input), BackupsDetails(input)),
+            input = input with { Backups = [] };
+        }
+
+        var view = input.Kind switch
+        {
+            CardItemKind.Backups => new SavePaneView(BackupsToolbar(input), BackupsDetails(input)),
             CardItemKind.MemoryCard or CardItemKind.OplOnHdd or CardItemKind.OplOnDrive or CardItemKind.Pcsx2 or CardItemKind.WholeCard
                 when input.Card is not null && input.Read is not { State: not CardState.Ready } => new(CardToolbar(input), CardDetails(input)),
             _ => new(NoToolbar, NoneSelected),
         };
+        return view.Toolbar.Layout == SaveToolbarLayout.None ? view : view with { MenuOnly = [Export(input, view.Toolbar), .. Keep(input)] };
     }
+
+    // Keep a backup…, in the list's right-click menu alone: with one save of Backups on this PC selected, or one of a card that
+    // has backups from that card; off while a job runs, and with why when none of them can be kept for good.
+    private static CardCommandState[] Keep(SavePaneInput input)
+    {
+        var (has, off) = input.Selected switch
+        {
+            [{ Backup: { } save }] => (true, save.KeepOff),
+            [{ Row: not null }] when input.Kind != CardItemKind.WholeCard && input.Card is { } card && input.Backups is { Count: > 0 } backups => (true, CardActions.KeepOff(backups, card.Source)),
+            _ => (false, null),
+        };
+        return has ? [Button(CardCommand.KeepBackup, false, input.Busy ?? off)] : [];
+    }
+
+    // Export…, in the list's right-click menu alone: on and off as Back up is, with its reason, as it reads the card the same
+    // way; on a list without Back up (Backups on this PC, a whole-card backup), on with a selection while no job runs.
+    private static CardCommandState Export(SavePaneInput input, SaveToolbarView toolbar) =>
+        toolbar.Left.FirstOrDefault(button => button.Command == CardCommand.BackUp) is { } backUp
+            ? backUp with { Command = CardCommand.Export, Label = CardTexts.ExportItem, Tip = CardTexts.ExportTip }
+            : input.Kind == CardItemKind.WholeCard && input.Read is null ? Off(CardCommand.Export, CardTexts.Reading)
+            : Button(CardCommand.Export, input.Selected.Count == 0, input.Busy);
 
     // Any card's toolbar, or a whole-card backup's.
     private static SaveToolbarView CardToolbar(SavePaneInput input)
@@ -182,10 +219,11 @@ public static class SavePane
         var restore = busy ?? wholeCard ?? locked
             ?? (selected.Count > 1 ? CardTexts.RestoreOneSave
             : none || input.Backups is null || Differs(selected[0], input.Backups) ? null
+            : OnlyIncomplete(selected[0], input.Backups) is > 0 and var marked ? CardTexts.RestoreOnlyIncomplete(marked)
             : CardTexts.RestoreNoneDiffers);
 
         // M12's line under PCSX2's card's heading says it already: the middle leaves it out, the buttons keep it (Top 5).
-        var shown = input.Kind == CardItemKind.Pcsx2 && middle == CardTexts.Pcsx2Running ? null : middle;
+        var shown = read.Pcsx2Holds && middle == CardTexts.Pcsx2Running ? null : middle;
         return new SaveToolbarView(
             layout,
             [
@@ -217,6 +255,9 @@ public static class SavePane
         var restore = busy ?? locked
             ?? (saves.Count > 1 ? CardTexts.RestoreOneSave
             : saves is [{ Source.Kind: CardSourceKind.Unknown }] ? CardTexts.RestoreSourceUnknown
+
+            // An incomplete backup stands for a save only when it has no whole one.
+            : saves is [{ Newest.Incomplete: true } part] ? CardTexts.RestoreOnlyIncomplete(part.Count)
             : null);
         return new SaveToolbarView(
             SaveToolbarLayout.Backups,
@@ -240,9 +281,9 @@ public static class SavePane
                 var (title, title2) = row.Sys is { Line1.Length: > 0 } sys ? (sys.Line1, sys.Line2.Length > 0 ? sys.Line2 : null) : (one.Name, (string?)null);
 
                 // "Back up makes one" only where it is so: not on a whole-card backup, nor while the saves folder can't be
-                // used (M20); a locked row too, as Back up works on it (the review of fix round 7a's I2). A newest backup of a
-                // save known to be incomplete says so (I1).
-                var canBackUp = input.Kind != CardItemKind.WholeCard && input.SavesFolderProblem is null;
+                // used (M20), nor for the second save of one folder name, which Loadout can't read; a locked row too, as Back up
+                // works on it (the review of fix round 7a's I2). A newest backup of a save known to be incomplete says so (I1).
+                var canBackUp = input.Kind != CardItemKind.WholeCard && input.SavesFolderProblem is null && !row.SharesName;
                 var newest = input.Backups?.MaxBy(backup => backup.Made);
                 var backups = input.Backups is { } list
                     ? CardTexts.DetailsBackups(list.Count, newest?.Saved, canBackUp, newest?.Incomplete == true)
@@ -287,7 +328,7 @@ public static class SavePane
                     one.IsLocked && CardRules.LeftOutOfBackup(save.Folder) is { } leftOut ? CardTexts.LeftOutReason(leftOut) : null,
                     null,
                     true,
-                    !one.IsLocked && save.Source.Kind != CardSourceKind.Unknown);
+                    !one.IsLocked && save.Source.Kind != CardSourceKind.Unknown && !save.Newest.Incomplete);
             default:
                 return new SaveDetailsView(
                     SaveDetailsKind.Several,
@@ -301,11 +342,16 @@ public static class SavePane
         }
     }
 
-    // True when a backup of the save may go back: one whose file still holds what it recorded and isn't the save on the card.
-    // A save without a hash (a real card's) can't be told by its saved time and size alone, as a save replaced by one of
-    // other bytes may keep both (G6): Restore… reads it before it judges (CardActions.PlanRestoreAsync).
+    // True when a backup of the save may go back: one whose file still holds what it recorded, of a save not known to be
+    // incomplete (it never goes back, the review of fix round 8's M2), and that isn't the save on the card. A save without a
+    // hash (a real card's) can't be told by its saved time and size alone, as a save replaced by one of other bytes may keep
+    // both (G6): Restore… reads it before it judges (CardActions.PlanRestoreAsync).
     private static bool Differs(SaveRow row, IReadOnlyList<SaveBackupRecord> backups) =>
-        backups.Any(backup => backup.Usable && (row.ContentHash is null || !CardActions.IsOnCard(row, backup)));
+        backups.Any(backup => backup is { Usable: true, Incomplete: false } && (row.ContentHash is null || !CardActions.IsOnCard(row, backup)));
+
+    // How many backups differ from the save on the card, as far as it can be told, but are of a save known to be incomplete.
+    private static int OnlyIncomplete(SaveRow row, IReadOnlyList<SaveBackupRecord> backups) =>
+        backups.Count(backup => backup is { Usable: true, Incomplete: true } && !CardActions.IsOnCard(row, backup));
 
     // "Kingdom Hearts II · SLUS-21005", when Loadout knows the game of the disc ID in the folder's name.
     private static string? Game(SaveListRow row, Func<DiscId, string?> titleOf) =>
@@ -338,6 +384,8 @@ public static class SavePane
         CardCommand.Delete => (CardTexts.DeleteButton, CardTexts.DeleteTip),
         CardCommand.AddFromFile => (CardTexts.AddButton, CardTexts.AddTip),
         CardCommand.DeleteBackups => (CardTexts.DeleteBackupsButton, CardTexts.DeleteBackupsTip),
+        CardCommand.Export => (CardTexts.ExportItem, CardTexts.ExportTip),
+        CardCommand.KeepBackup => (CardTexts.KeepItem, CardTexts.KeepTip),
         _ => throw new ArgumentOutOfRangeException(nameof(command), command, "Not a button of the toolbar."),
     };
 }

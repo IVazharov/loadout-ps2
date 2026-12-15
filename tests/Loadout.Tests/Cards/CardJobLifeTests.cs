@@ -1,4 +1,5 @@
 using Loadout.Bay;
+using Loadout.Fakes;
 using Microsoft.Data.Sqlite;
 
 namespace Loadout.Cards;
@@ -33,6 +34,85 @@ public sealed class CardJobLifeTests
         Assert.Null(await CardJobLife.RunAsync(() => Task.FromResult<CardNews?>(null), Frame(), unexpected.Add, ended.Add));
         Assert.Equal([(CardNews?)null], ended);
         Assert.Empty(unexpected);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatAJobHeldIsGivenBackOffTheWindowsThreadAsItWaitsForAnotherBackup(bool breaks)
+    {
+        using var window = new OneThread();
+        var held = new Held();
+        var (body, after, gaveBack) = (0, 0, 0);
+        held.WhenGivenBack = () => gaveBack = Environment.CurrentManagedThreadId;
+
+        await window.Run(async () =>
+        {
+            try
+            {
+                await CardJobLife.HoldingAsync(held.Take, async () =>
+                {
+                    await Task.Yield();
+                    body = Environment.CurrentManagedThreadId;
+                    return breaks ? throw new InvalidOperationException("broken") : Stopped;
+                });
+                Assert.False(breaks);
+            }
+            catch (InvalidOperationException)
+            {
+                Assert.True(breaks);
+            }
+
+            Assert.False(held.Now);
+            after = Environment.CurrentManagedThreadId;
+        }).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal((window.ThreadId, window.ThreadId), (body, after));
+        Assert.NotEqual(0, gaveBack);
+        Assert.NotEqual(window.ThreadId, gaveBack);
+    }
+
+    [Theory]
+    [InlineData("answered with Cancel")]
+    [InlineData("done")]
+    [InlineData("an error")]
+    [InlineData("cancelled as it ran")]
+    [InlineData("nothing to hold")]
+    public async Task WhatAJobHoldsIsHeldWhileItRunsAndGivenBackBeforeItsEndWhateverThatIs(string way)
+    {
+        using var stop = new CancellationTokenSource();
+        var held = new Held();
+        var during = false;
+        bool? atEnd = null;
+
+        await CardJobLife.RunAsync(
+            () => CardJobLife.HoldingAsync(
+                () => way == "nothing to hold" ? null : held.Take(),
+                async () =>
+                {
+                    await Task.Yield();
+                    during = held.Now;
+                    switch (way)
+                    {
+                        case "done":
+                            return Stopped;
+                        case "an error":
+                            throw new InvalidOperationException("broken");
+                        case "cancelled as it ran":
+                            await stop.CancelAsync();
+                            stop.Token.ThrowIfCancellationRequested();
+                            break;
+                    }
+
+                    return null;
+                }),
+            Frame() with { Stop = stop.Token },
+            _ => { },
+            _ => atEnd = held.Now);
+
+        Assert.Equal(way != "nothing to hold", during);
+        Assert.False(atEnd);
+        Assert.Equal(way == "nothing to hold" ? 0 : 1, held.GivenBack);
     }
 
     [Fact]
@@ -123,5 +203,28 @@ public sealed class CardJobLifeTests
         public Task ApplyAsync(IReadOnlyList<CardOp> ops, IProgress<CardStep>? progress, CancellationToken ct) => throw new NotSupportedException();
 
         public Task FormatAsync(string? backupFile, CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    // Something a job holds, and how often it was given back.
+    private sealed class Held : IDisposable
+    {
+        public bool Now { get; private set; }
+
+        public int GivenBack { get; private set; }
+
+        public Action? WhenGivenBack { get; set; }
+
+        public Held Take()
+        {
+            Now = true;
+            return this;
+        }
+
+        public void Dispose()
+        {
+            Now = false;
+            GivenBack++;
+            WhenGivenBack?.Invoke();
+        }
     }
 }

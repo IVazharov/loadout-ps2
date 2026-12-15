@@ -102,6 +102,9 @@ public static partial class CardTexts
     /// <summary>The tooltip of "Back up the whole card", in the heading and the right-click menu.</summary>
     public const string BackUpWholeCardTip = "Copies the whole card to this PC as one .ps2 file, which PCSX2 can also use as a memory card.";
 
+    /// <summary>The same for a card file Loadout can't read as a card, which is kept as it is (the UX review's UX-019; for the UX review).</summary>
+    public const string BackUpRawFileTip = "Copies the card's file to this PC as it is.";
+
     /// <summary>The tooltip of the right-click menu's "Format…".</summary>
     public const string FormatTip = "Erases the card and makes it an empty PS2 memory card, after backing up the whole card to this PC.";
 
@@ -117,7 +120,7 @@ public static partial class CardTexts
     /// <summary>The right-click menu's Eject, on a drive's card.</summary>
     public const string EjectItem = "_Eject";
 
-    /// <summary>The right-click menu's Show in folder, on a whole-card backup.</summary>
+    /// <summary>The right-click menu's Show in folder, on a whole-card backup and a card that is a file or folder on this PC.</summary>
     public const string ShowInFolderItem = "_Show in folder";
 
     /// <summary>The right-click menu's Delete this backup…, on a whole-card backup.</summary>
@@ -175,11 +178,33 @@ public static partial class CardTexts
     /// <summary>Why Restore… is off when no backup of the save differs from it.</summary>
     public const string RestoreNoneDiffers = "No backup of this save differs from the one on the card.";
 
+    /// <summary>
+    /// Why Restore… is off when the only backup that differs from the save on the card is of a save known to be incomplete,
+    /// which never goes back (the review of task 18's fix round 8's M2); of several such, "The other backups may be
+    /// incomplete, so Loadout doesn't offer them." (for the UX review).
+    /// </summary>
+    public static string RestoreOnlyIncomplete(int count) => count == 1
+        ? "The only other backup may be incomplete, so Loadout doesn't offer it."
+        : "The other backups may be incomplete, so Loadout doesn't offer them.";
+
     /// <summary>Why Restore… is off for a backup whose card Loadout doesn't know.</summary>
     public const string RestoreSourceUnknown = "Loadout doesn't know which card this came from: use Copy to…";
 
     /// <summary>Delete…'s tooltip.</summary>
     public const string DeleteTip = "Deletes the selected saves from this card, after backing them up to this PC.";
+
+    /// <summary>The save list's right-click menu's Export…, which has no button (fix round 7b's group D).</summary>
+    public const string ExportItem = "_Export…";
+
+    /// <summary>Export…'s tooltip (for the UX review).</summary>
+    public const string ExportTip =
+        "Saves each selected save as a .psu file where you choose, to keep or to share. It isn't a backup: Backups on this PC doesn't list it.";
+
+    /// <summary>The save list's right-click menu's Keep a backup… (fix round 7b's group E).</summary>
+    public const string KeepItem = "_Keep a backup…";
+
+    /// <summary>Keep a backup…'s tooltip (for the UX review).</summary>
+    public const string KeepTip = "Chooses a backup of this save that Loadout never deletes by itself, or lets one go again.";
 
     /// <summary>Add from a file…'s tooltip, with .psv (the owner's answer of 2026-12-02).</summary>
     public const string AddTip =
@@ -229,6 +254,31 @@ public static partial class CardTexts
 
     /// <summary>The empty list of Backups on this PC (M23).</summary>
     public const string NoBackups = "No save backups yet. Back up copies saves here.";
+
+    /// <summary>The filter box of the save list, its placeholder and its name for a screen reader (fix round 7b's C1).</summary>
+    public const string FindSave = "Find a save";
+
+    /// <summary>The filter box's tooltip (for the UX review).</summary>
+    public const string FindSaveTip = "Shows only the saves whose title, folder name or game ID holds what you type. Ctrl+F comes here; Esc clears it.";
+
+    /// <summary>The link beside <see cref="NoSaveMatches"/>, which clears the filter box, as a screen reader names it.</summary>
+    public const string ShowAllName = "Show all";
+
+    /// <summary>That link, with its access key.</summary>
+    public const string ShowAllLink = "_" + ShowAllName;
+
+    /// <summary>The link's tooltip (for the UX review).</summary>
+    public const string ShowAllTip = "Clears Find a save and shows every save.";
+
+    /// <summary>The save list's right-click menu's Columns, with the header's check items, for the keyboard (fix round 7b's C6).</summary>
+    public const string ColumnsItem = "_Columns";
+
+    /// <summary>The save list's text when the filter box hides every save: "No save here matches "kh2"."</summary>
+    public static string NoSaveMatches(string filter)
+    {
+        ArgumentNullException.ThrowIfNull(filter);
+        return "No save here matches \"" + filter.Trim() + "\".";
+    }
 
     /// <summary>SAVE DETAILS' heading.</summary>
     public const string DetailsHeading = "SAVE DETAILS";
@@ -330,6 +380,12 @@ public static partial class CardTexts
     /// </summary>
     public static SetupCard CantReadBackupCard(string message) =>
         new("Loadout can't read this backup", Bare(message) + ". Its saves can't be listed or copied from it.", []);
+
+    /// <summary>
+    /// A whole-card backup that is the raw file of a card Loadout didn't know (the UX review's UX-019): "Loadout can't list the
+    /// saves in this backup" / "It's a copy of the card's file as it was.", with Show in folder; never that PCSX2 can open it.
+    /// </summary>
+    public static SetupCard RawBackupCard { get; } = new("Loadout can't list the saves in this backup", "It's a copy of the card's file as it was.", ["Show in folder"]);
 
     /// <summary>A cover's name for a screen reader: "Cover of KINGDOM HEARTS II".</summary>
     public static string CoverOf(string name) => "Cover of " + name;
@@ -443,8 +499,8 @@ public static partial class CardTexts
     /// <summary>G11: the item of the second and later made in the same second: "Memory card 2, 11 Dec 2026, 15:24:07 (2)" (wording for the UX review).</summary>
     public static string WholeCardItemCounted(string item, int count) => item + " (" + count.ToString(CultureInfo.InvariantCulture) + ")";
 
-    /// <summary>A whole-card backup's detail: "Whole card · 12 saves".</summary>
-    public static string WholeCardItemDetail(int saves) => "Whole card · " + Saves(saves);
+    /// <summary>A whole-card backup's detail: "Whole card · 12 saves"; "Whole card" for a raw file, whose saves can't be listed (null; UX-019).</summary>
+    public static string WholeCardItemDetail(int? saves) => "Whole card" + (saves is { } count ? " · " + Saves(count) : string.Empty);
 
     /// <summary>M1, M2: "Connect to see the PS2's memory cards", saying first to set the PS2's address when there is none (P1).</summary>
     public static SetupCard NotConnectedCard(bool hasAddress) => new(
@@ -556,6 +612,47 @@ public static partial class CardTexts
     public static string OplCardTip(string cardName, string? sharedTip) => cardName + ".bin" + (sharedTip is null ? string.Empty : "\n" + sharedTip);
 
     /// <summary>
+    /// A card's tooltip with the full path of its file or folder on this PC as one more line under <paramref name="tip"/>, what
+    /// it says otherwise; the path alone when it says nothing else.
+    /// </summary>
+    public static string? TipWithPath(string? tip, string? path) => tip is null ? path : path is null ? tip : tip + "\n" + path;
+
+    /// <summary>
+    /// Show in folder for a card or a whole-card backup whose file or folder is gone: Warn "Mcd001.ps2 isn't there any more",
+    /// by its name alone (for the UX review).
+    /// </summary>
+    public static CardNews NotThereAnyMore(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        return new(CardNewsKind.Warn, Path.GetFileName(Path.TrimEndingDirectorySeparator(path)) + " isn't there any more", string.Empty);
+    }
+
+    /// <summary>
+    /// What a drag out of the list left out, as it ends: Warn "1 save was left out" / "FINAL FANTASY X may be incomplete. Export…
+    /// saves it.", or "FINAL FANTASY X can't be read whole."; of several, each in turn (fix round 9b's item 10; for the UX review).
+    /// </summary>
+    public static CardNews LeftOutOfDrag(IReadOnlyList<(string Title, bool Incomplete)> saves)
+    {
+        ArgumentNullException.ThrowIfNull(saves);
+        return new(
+            CardNewsKind.Warn,
+            Saves(saves.Count) + (saves.Count == 1 ? " was left out" : " were left out"),
+            string.Join(" ", saves.Select(save => save.Title + (save.Incomplete ? " may be incomplete. " + ExportSavesIt : " can't be read whole."))));
+    }
+
+    // Export… saves what a drag leaves out as it may be incomplete, and says so.
+    private const string ExportSavesIt = "Export… saves it.";
+
+    /// <summary>The detail of news with other news, held while a job or the page ran something, after it as a sentence or two: "… Mcd001.ps2 isn't there any more." (<see cref="HeldNews"/>); as it is where it ends with that already.</summary>
+    public static string AfterNews(string detail, CardNews held)
+    {
+        ArgumentNullException.ThrowIfNull(detail);
+        ArgumentNullException.ThrowIfNull(held);
+        var said = held.Detail.Length == 0 ? End(held.Headline) : End(held.Headline) + " " + held.Detail;
+        return detail.Length == 0 ? said : detail.EndsWith(said, StringComparison.Ordinal) ? detail : End(detail) + " " + said;
+    }
+
+    /// <summary>
     /// Where a PCSX2 card is, from its <see cref="Pcsx2Card.SlotText"/>, as its heading line and Copy to…'s picker say it:
     /// "PCSX2's card in slot 1"; "PCSX2's card in multitap 1, slot 2", "PCSX2's card, not in a slot" and a folder card's
     /// "PCSX2's folder card in slot 2" (those for the UX review).
@@ -583,9 +680,10 @@ public static partial class CardTexts
     /// <summary>
     /// A whole-card backup's heading line: "A backup of the whole card, made 27 Nov 2026, 14:05 · 12 saves", with why Loadout
     /// made it after its time: " before formatting", " before a change that didn't finish", " before Give memory cards…
-    /// replaced it", and " before an install replaced it" (C13-3, for the UX review).
+    /// replaced it", and " before an install replaced it" (C13-3, for the UX review); without its saves for a raw file, whose
+    /// saves can't be listed (null; UX-019).
     /// </summary>
-    public static string WholeCardLine(DateTimeOffset made, int saves, WholeCardReason reason) =>
+    public static string WholeCardLine(DateTimeOffset made, int? saves, WholeCardReason reason) =>
         "A backup of the whole card, made " + When(made) + reason switch
         {
             WholeCardReason.BeforeFormat => " before formatting",
@@ -593,7 +691,7 @@ public static partial class CardTexts
             WholeCardReason.BeforeGiveMemoryCards => " before Give memory cards… replaced it",
             WholeCardReason.BeforeInstall => " before an install replaced it",
             _ => string.Empty,
-        } + " · " + Saves(saves);
+        } + (saves is { } count ? " · " + Saves(count) : string.Empty);
 
     /// <summary>
     /// The saves folder as the tab names it: under <paramref name="documents"/> by its place there, "Documents\PS2 Saves",

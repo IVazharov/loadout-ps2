@@ -98,6 +98,13 @@ public sealed record SaveRow(string Folder, IconSys? Sys, int Kb, DateTime? Modi
 
     /// <summary>False when Loadout can't delete it.</summary>
     public bool CanDelete { get; init; } = true;
+
+    /// <summary>
+    /// True for the second or a later folder of one name on its card (a card only another program makes). A card gives a save
+    /// by its folder's name, so only the first is ever read: this one is listed with why (<see cref="Problem"/>) and with
+    /// nothing of the first's, and no action takes it.
+    /// </summary>
+    public bool SharesName { get; init; }
 }
 
 /// <summary>
@@ -127,6 +134,14 @@ public sealed record CardRead(CardState State, int? FreeKb, int? TotalKb, IReadO
     /// with no saves listed, and only read (<see cref="CardTexts.Pcsx2Running"/>, M12).
     /// </summary>
     public bool InUse { get; init; }
+
+    /// <summary>
+    /// True for a PCSX2 card PCSX2 holds as it was read: PCSX2 runs, and its settings put the card in one of its slots. A fact
+    /// of the read, whatever other reason it has first (<see cref="ReadOnlyReason"/>: a check that fails, a multi-install): the
+    /// pane shows M12's line and Format… is off for it (<see cref="CardRules.Format"/>; the review of task 18's fix round 8's
+    /// M4). Each write asks again as it begins.
+    /// </summary>
+    public bool Pcsx2Holds { get; init; }
 
     /// <summary>
     /// True for a card only an open record of a change that didn't finish names, as its file (or a drive's <c>VMC</c> folder)

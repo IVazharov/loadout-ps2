@@ -17,23 +17,28 @@ public sealed class SaveRows : ObservableCollection<SaveItem>, ISortsByColumn
     {
         SaveSortKey.Size => nameof(SaveItem.Kb),
         SaveSortKey.Saved => nameof(SaveItem.Saved),
+        SaveSortKey.Folder => nameof(SaveItem.FolderName),
         _ => nameof(SaveItem.Name),
     };
 
     public bool SortDescending { get; private set; }
 
-    /// <summary>Sorts by the column of <paramref name="path"/> (Name, Kb or Saved), kept for the session.</summary>
+    /// <summary>Sorts by the column of <paramref name="path"/> (Name, Kb, Saved or FolderName), kept for the session.</summary>
     public void SortBy(string path, bool descending)
     {
         _key = path switch
         {
             nameof(SaveItem.Kb) => SaveSortKey.Size,
             nameof(SaveItem.Saved) => SaveSortKey.Saved,
+            nameof(SaveItem.FolderName) => SaveSortKey.Folder,
             _ => SaveSortKey.Name,
         };
         SortDescending = descending;
         Show([.. this]);
     }
+
+    /// <summary>Rows in the list's order, the session's sort: those selected, as the toolbar's actions take them.</summary>
+    internal List<SaveListRow> InOrder(IEnumerable<SaveListRow> rows) => [.. SaveList.Sorted(rows, _key, SortDescending)];
 
     /// <summary>Shows <paramref name="items"/>, in the sort; an item is listed once, whatever it is given as.</summary>
     internal void Show(IReadOnlyList<SaveItem> items)

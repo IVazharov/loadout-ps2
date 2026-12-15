@@ -8,8 +8,8 @@ namespace Loadout.App;
 /// <summary>
 /// The panel of PS2 Setup's tab "Memory cards" (<see cref="CardsTabViewModel"/>): the card list's keys (Left and Right on a
 /// group's heading fold and unfold it), its headings never selected, and its right-click menu; on the right, the selected
-/// card's heading with its links, its toolbar, and its save list with SAVE DETAILS (<see cref="SaveListPanel"/>), or its empty
-/// state. The splitter beside the list sets its width, which the window's layout keeps (Core's <see cref="Loadout.Cards.CardListWidth"/>).
+/// card's heading with its links, its toolbar with its filter box (Ctrl+F, Esc), and its save list with SAVE DETAILS
+/// (<see cref="SaveListPanel"/>), or its empty state. The splitter beside the list sets its width, which the window's layout keeps (Core's <see cref="Loadout.Cards.CardListWidth"/>).
 /// </summary>
 public partial class MemoryCardsPanel : UserControl
 {
@@ -17,6 +17,39 @@ public partial class MemoryCardsPanel : UserControl
     {
         InitializeComponent();
         Loaded += (_, _) => ListColumn.Width = new GridLength(Loadout.Cards.CardListWidth.Parse(KeptWidth()));
+    }
+
+    /// <summary>Ctrl+F: the keyboard goes to the filter box, its text selected; false while it doesn't show (a card with no saves).</summary>
+    public bool FindSave()
+    {
+        if (!FilterBox.IsVisible)
+        {
+            return false;
+        }
+
+        FilterBox.Focus();
+        FilterBox.SelectAll();
+        return true;
+    }
+
+    // Esc in the filter box clears it, and once it is empty goes to the list.
+    private void FilterBox_OnPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape || Keyboard.Modifiers != ModifierKeys.None || DataContext is not CardsTabViewModel tab)
+        {
+            return;
+        }
+
+        if (tab.SaveFilter.Length > 0)
+        {
+            tab.SaveFilter = string.Empty;
+        }
+        else
+        {
+            SavesPanel.FocusSaves();
+        }
+
+        e.Handled = true;
     }
 
     // The list's width the window's layout keeps; null for none, or when it can't be read.

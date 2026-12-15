@@ -22,7 +22,7 @@ public static partial class CardTexts
     public const string SavesBackupsRow = "Saves backups";
 
     /// <summary>The note under Settings' "Saves backups".</summary>
-    public const string SavesBackupsNote = "Where Loadout keeps backups of memory card saves: the newest 5 and the first of each save, and whole cards until you delete them.";
+    public const string SavesBackupsNote = "Where Loadout keeps backups of memory card saves: the newest 5 and the first of each save, those you keep for good, and whole cards until you delete them.";
 
     /// <summary>The AutomationProperties name of "Saves backups"' Change….</summary>
     public const string ChangeSavesFolderName = "Change the saves backups folder";
@@ -38,7 +38,7 @@ public static partial class CardTexts
 
     /// <summary>The InfoTip of Settings' "Automatic backups".</summary>
     public const string AutoBackupInfo =
-        "Loadout backs up a save when it's new or has changed since its last backup, from the PS2's memory cards and OPL's game cards on its hard disk, and keeps the newest 5 backups of each, and its first. It only reads the cards, and it waits while you install games or change the PS2.";
+        "Loadout backs up a save when it's new or has changed since its last backup, from the PS2's memory cards and OPL's game cards on its hard disk, and keeps the newest 5 backups of each, its first, and those you keep for good. It only reads the cards, and it waits while you install games or change the PS2.";
 
     /// <summary>
     /// The busy line while a card Give memory cards… replaces is backed up: "Backing up OPL's card for Kingdom Hearts II" /
@@ -53,7 +53,7 @@ public static partial class CardTexts
     /// </summary>
     public static CardQuestion AutoBackupQuestion(string folderShown) => new(
         "Back up this PS2's saves at each Connect?",
-        "Each time Loadout connects to this PS2, it copies the saves that are new or changed since their last backup to this PC, from its memory cards and OPL's game cards on its hard disk. It only reads them. The newest 5 backups of each save, and its first, are kept in "
+        "Each time Loadout connects to this PS2, it copies the saves that are new or changed since their last backup to this PC, from its memory cards and OPL's game cards on its hard disk. It only reads them. The newest 5 backups of each save, its first, and those you keep for good, are kept in "
             + folderShown + ". The first time can take a few minutes; Loadout works as usual meanwhile. Settings can change this later.",
         CardQuestionKind.Question,
         Destructive: false,

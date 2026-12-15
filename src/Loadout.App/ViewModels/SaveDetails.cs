@@ -15,6 +15,7 @@ public sealed class SaveDetails : ObservableObject
     private ImageSource? _icon;
     private ImageSource? _background;
     private double _backgroundOpacity;
+    private bool _showsPlainIcon;
 
     public SaveDetailsKind Kind => _view.Kind;
 
@@ -81,5 +82,25 @@ public sealed class SaveDetails : ObservableObject
         OnPropertyChanged(string.Empty);
     }
 
-    internal void ShowIcon(ImageSource? icon) => Icon = icon;
+    /// <summary>True for a save whose icon can't be drawn: the plain card icon stands for it, over no colours (the UX review's UX-019).</summary>
+    public bool ShowsPlainIcon
+    {
+        get => _showsPlainIcon;
+        private set
+        {
+            if (SetField(ref _showsPlainIcon, value))
+            {
+                OnPropertyChanged(nameof(ShowsPicture));
+            }
+        }
+    }
+
+    /// <summary>True while the icon shows over its background, not the plain card icon.</summary>
+    public bool ShowsPicture => !_showsPlainIcon;
+
+    internal void ShowIcon(ImageSource? icon, bool plain)
+    {
+        Icon = icon;
+        ShowsPlainIcon = plain;
+    }
 }

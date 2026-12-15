@@ -52,7 +52,7 @@ public sealed class CardItem : ObservableObject
         private set => SetField(ref _isReading, value);
     }
 
-    /// <summary>The games that share OPL's card, as a tooltip; null for none.</summary>
+    /// <summary>The row's tooltip: OPL's card's file and the games that share it, and the full path of a card on this PC; null for none.</summary>
     public string? Tip
     {
         get => _tip;
@@ -61,6 +61,9 @@ public sealed class CardItem : ObservableObject
 
     /// <summary>OPL's card's name (its file's without <c>.bin</c>), on the PS2 or a drive; null for the others.</summary>
     public string? CardName { get; private set; }
+
+    /// <summary>The full path of the card's file or folder on this PC, which Show in folder shows; null for the others.</summary>
+    public string? Path { get; private set; }
 
     /// <summary>The card, named as the list names it now; null for "The PS2" and Backups on this PC.</summary>
     public ICard? Card { get; private set; }
@@ -85,6 +88,7 @@ public sealed class CardItem : ObservableObject
         IsWarn = shown.IsWarn;
         IsReading = shown.IsReading;
         Tip = shown.Tip;
+        Path = shown.Path;
         CardName = cardName;
         Read = read;
         WholeCard = whole;

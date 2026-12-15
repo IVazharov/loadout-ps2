@@ -41,6 +41,7 @@ public sealed partial class CardsTabViewModel : ObservableObject, ISetupTab, IDi
     private readonly SetupViewModel _setup;
     private readonly CardsTabServices _services;
     private readonly HashSet<string> _folded;
+    private readonly SaveDrag _drag;
 
     // The list's objects by key, kept from one build to the next, so a row the keyboard is on stays the same object.
     private readonly Dictionary<string, CardGroup> _groupsByKey = new(StringComparer.Ordinal);
@@ -71,6 +72,10 @@ public sealed partial class CardsTabViewModel : ObservableObject, ISetupTab, IDi
         _services = services ?? throw new ArgumentNullException(nameof(services));
         _folded = ReadFolded(services.UiState);
 
+        // Files of saves dragged out in an earlier run go now (fix round 7b's D7).
+        _drag = new SaveDrag(Path.Combine(Path.GetTempPath(), SaveDrag.FolderName), services.Backups, TimeProvider.System);
+        _ = Task.Run(_drag.Clean);
+
         // While the page runs something (a card job among them), the actions that change a card or back up are off, with why.
         _setup.PropertyChanged += (_, e) =>
         {
@@ -78,6 +83,7 @@ public sealed partial class CardsTabViewModel : ObservableObject, ISetupTab, IDi
             {
                 ShowPane();
                 ShowSavePane();
+                ShowHeld();
             }
         };
         Rebuild();
@@ -94,7 +100,8 @@ public sealed partial class CardsTabViewModel : ObservableObject, ISetupTab, IDi
 
     /// <summary>
     /// The right-click menu of the card selected (Shift+F10 and the Menu key too): "_Back up the whole card" and "_Format…" on
-    /// any card, "_Eject" added on a drive's card, "_Show in folder" and "_Delete this backup…" on a whole-card backup, each
+    /// any card, "_Eject" added on a drive's card, "_Show in folder" on a card that is a file or folder on this PC, "_Show in
+    /// folder" and "_Delete this backup…" on a whole-card backup, each
     /// with why it is off; none for "The PS2" and Backups on this PC, whose empty menu doesn't open.
     /// </summary>
     public ObservableCollection<CardCommandItem> CardMenu { get; } = [];
@@ -141,9 +148,9 @@ public sealed partial class CardsTabViewModel : ObservableObject, ISetupTab, IDi
     }
 
     /// <summary>
-    /// G2: a run of the automatic backup ended (Core's <see cref="AutoBackupSession.BackupsChanged"/>): once the tab has
-    /// opened, this PC is read again as after a card job, so Backups on this PC lists the saves it kept. Never while a card job
-    /// runs (H3): the read is owed then, and the job's end reads this PC again.
+    /// G2: a run of the automatic backup ended (Core's <see cref="AutoBackupSession.BackupsChanged"/>), or Show in folder found a
+    /// card's file gone: once the tab has opened, this PC is read again as after a card job, so Backups on this PC lists the
+    /// saves it kept. Never while a card job runs (H3): the read is owed then, and the job's end reads this PC again.
     /// </summary>
     public void BackupsChanged()
     {
@@ -424,7 +431,7 @@ public sealed partial class CardsTabViewModel : ObservableObject, ISetupTab, IDi
     /// <summary>
     /// A card job's news link, clicked in PS2 Setup's status (the owner's call 4): Show memory card 2 selects the card the
     /// saves went to; Open the backup opens the whole-card backups' group and selects the backup a format made; Show in folder
-    /// opens File Explorer at a whole-card backup; Put it back runs Restore… of the save deleted, with its usual question.
+    /// opens File Explorer at a whole-card backup, or at the files an export wrote; Put it back runs Restore… of the save deleted, with its usual question.
     /// A card or backup no longer listed does nothing.
     /// </summary>
     internal void FollowNewsLink(CardNewsLink link)
@@ -448,8 +455,8 @@ public sealed partial class CardsTabViewModel : ObservableObject, ISetupTab, IDi
                 }
 
                 break;
-            case CardNewsLinkKind.ShowInFolder when link.File is { } shownFile && System.IO.File.Exists(shownFile):
-                ShellFolder.ShowFiles([shownFile]);
+            case CardNewsLinkKind.ShowInFolder when link.File is { } shownFile:
+                ShowInFolder(link.Files.Count > 0 ? link.Files : [shownFile]);
                 break;
             case CardNewsLinkKind.PutBack when link.Card is { } from && link.Folder is { } folder:
                 _ = PutBackAsync(from, folder);

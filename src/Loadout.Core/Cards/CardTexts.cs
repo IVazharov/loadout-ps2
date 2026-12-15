@@ -19,6 +19,9 @@ public enum CardWork
 
     /// <summary>Format…, as the news of a format that stopped says it (the UX review's UX-047).</summary>
     Format,
+
+    /// <summary>Export…, saves written as <c>.psu</c> files where the user chose (fix round 7b's group D).</summary>
+    Export,
 }
 
 /// <summary>
@@ -35,6 +38,7 @@ public enum CardCancelKind
     BackUp,
     BackUpWholeCard,
     Format,
+    Export,
 }
 
 /// <summary>The change a backup on this PC came before, as M18's headline says when it failed: "Nothing was deleted" and the like.</summary>
@@ -145,6 +149,16 @@ public static partial class CardTexts
     /// ':'): it is only listed, never read, copied or deleted (wording for the UX review).
     /// </summary>
     public const string NameUnread = "its name is one Loadout can't read";
+
+    /// <summary>
+    /// Why the second of two saves of one folder name on a card can't be read (<see cref="SaveRow.SharesName"/>): on a memory
+    /// card in the PS2, whose whole-card backup is made of the saves read, and in a whole-card backup, which holds both (for the
+    /// UX review).
+    /// </summary>
+    public const string SharesName = "Another save on this card has the same folder name, so Loadout can't read this one.";
+
+    /// <summary>The same on a card image, whose whole-card backup is the card as it is.</summary>
+    public const string SharesNameOnImage = SharesName + " Back up the whole card keeps both.";
 
     /// <summary>The name of a save's row whose name <see cref="NameUnread"/> says Loadout can't read (the UX review's UX-011).</summary>
     public const string UnreadName = "Save with a name Loadout can't show";
@@ -797,6 +811,7 @@ public static partial class CardTexts
         CardWork.Restore => "restored",
         CardWork.BackUp => "backed up",
         CardWork.Format => "formatted",
+        CardWork.Export => "exported",
         _ => "copied",
     };
 
@@ -809,6 +824,7 @@ public static partial class CardTexts
         CardWork.Restore => "restoring",
         CardWork.BackUp => "backing up",
         CardWork.Format => "formatting",
+        CardWork.Export => "exporting",
         _ => "copying",
     };
 

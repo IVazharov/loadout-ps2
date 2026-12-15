@@ -26,4 +26,42 @@
             </Setter.Value>
         </Setter>
     </Style>
+    <!-- A link of the card's heading, and the empty save list's Show all: LinkButton's look (muted, AppText and underlined on hover, as the target bar's Change…
+         and Eject), with the access key its label carries, which LinkButton's own text can't show: its content is the
+         label's AccessText, presented as a button's is. The keyboard on it shows LinkButton's focus ring (FocusRail), which
+         a click never leaves behind; pressed, it dims; off, it is AppDisabled, with why in its tooltip (the fix 6 review's M5). -->
+    <Style x:Key="HeadingLink" TargetType="Button" BasedOn="{StaticResource LinkButton}">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Area" Background="Transparent">
+                        <ContentPresenter RecognizesAccessKey="True" TextElement.FontSize="13" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="Foreground" Value="{DynamicResource AppText}" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Area" Property="Opacity" Value="0.7" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Foreground" Value="{DynamicResource AppDisabled}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <!-- The heading link's label, underlined only while the mouse is over its button and it is on. -->
+    <Style x:Key="HeadingLinkText" TargetType="AccessText">
+        <Style.Triggers>
+            <MultiDataTrigger>
+                <MultiDataTrigger.Conditions>
+                    <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=Button}}" Value="True" />
+                    <Condition Binding="{Binding IsEnabled, RelativeSource={RelativeSource AncestorType=Button}}" Value="True" />
+                </MultiDataTrigger.Conditions>
+                <Setter Property="TextDecorations" Value="Underline" />
+            </MultiDataTrigger>
+        </Style.Triggers>
+    </Style>
 </ResourceDictionary>

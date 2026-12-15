@@ -59,7 +59,11 @@ public sealed record OplCardShown(string Name, long Size, CardRead? Read, bool M
 /// A drive plugged into this PC: its key (<see cref="Drives.DriveTarget.Key"/>), letter ("X:") and name ("USBSTICK"), the cards
 /// in its <c>VMC</c> folder, and the games on it with the card each one's settings name.
 /// </summary>
-public sealed record DriveShown(string Key, string Letter, string Name, IReadOnlyList<OplCardShown> Cards, IReadOnlyList<CardGame> Games);
+public sealed record DriveShown(string Key, string Letter, string Name, IReadOnlyList<OplCardShown> Cards, IReadOnlyList<CardGame> Games)
+{
+    /// <summary>The drive's root ("X:\"), which its cards' files are told by (<see cref="DriveCard.FileOn"/>); null when unknown.</summary>
+    public string? Root { get; init; }
+}
 
 /// <summary>A PCSX2 card: the card, its read once read (null before), and true while it is read.</summary>
 public sealed record Pcsx2Shown(Pcsx2Card Card, CardRead? Read, bool Reading);
@@ -116,7 +120,8 @@ public sealed record CardListInput
 /// <summary>
 /// An item of the card list: its key (kept for the session, <see cref="CardList"/>'s keys), what it is, its name on the
 /// first line and its detail, muted, on the second; <see cref="IsWarn"/> for a detail in AppWarn, <see cref="IsReading"/>
-/// while it is read (the small Spinner at its right), and a tooltip naming the games that share OPL's card.
+/// while it is read (the small Spinner at its right), a tooltip (OPL's card's file and the games that share it, then the
+/// full path of a card on this PC), and that path.
 /// </summary>
 public sealed record CardListItem(string Key, CardItemKind Kind, string Name, string Detail)
 {
@@ -125,6 +130,13 @@ public sealed record CardListItem(string Key, CardItemKind Kind, string Name, st
     public bool IsReading { get; init; }
 
     public string? Tip { get; init; }
+
+    /// <summary>
+    /// The full path of the card's file, or of PCSX2's folder card's folder, on this PC: PCSX2's cards, OPL's game cards on a
+    /// drive and the whole-card backups, which Show in folder shows. Null for the others, the PS2's memory cards and OPL's
+    /// cards on its hard disk among them, and for a drive's card only an open record names, whose file isn't there.
+    /// </summary>
+    public string? Path { get; init; }
 }
 
 /// <summary>
@@ -205,7 +217,7 @@ public static class CardList
                 CardTexts.OplCardsGroupTip,
                 true,
                 input.Folded.Contains(OplGroup),
-                OplItems(input.OplCards, input.Games, input.TitleOf, CardItemKind.OplOnHdd, OplKey)));
+                OplItems(input.OplCards, input.Games, input.TitleOf, CardItemKind.OplOnHdd, OplKey, null)));
         }
 
         foreach (var drive in input.Drives.Where(drive => drive.Cards.Count > 0))
@@ -217,14 +229,14 @@ public static class CardList
                 CardTexts.OplDriveGroupTip,
                 true,
                 input.Folded.Contains(key),
-                OplItems(drive.Cards, drive.Games, input.TitleOf, CardItemKind.OplOnDrive, name => DriveCardKey(drive.Key, name))));
+                OplItems(drive.Cards, drive.Games, input.TitleOf, CardItemKind.OplOnDrive, name => DriveCardKey(drive.Key, name), drive.Root)));
         }
 
         // While PCSX2 runs, its group says so once, never each card (the UX review's Top 3 and Top 10).
         if (input.Pcsx2.Count > 0)
         {
             var heading = input.Pcsx2Running ? CardTexts.Pcsx2GroupRunning : CardTexts.Pcsx2Group;
-            groups.Add(new CardListGroup(Pcsx2Group, heading, null, false, false, [.. input.Pcsx2.Select(Pcsx2Item)]));
+            groups.Add(new CardListGroup(Pcsx2Group, heading, null, false, false, [.. input.Pcsx2.Select(shown => Pcsx2Item(shown) with { Path = shown.Card.Path, Tip = shown.Card.Path })]));
         }
 
         groups.Add(new CardListGroup(PcGroup, CardTexts.OnThisPc, null, false, false, PcItems(input)));
@@ -424,15 +436,16 @@ public static class CardList
     }
 
     // OPL's cards of a group, each named as the list names it, sorted by that name; its file in its tooltip, over the games
-    // that share it (the UX review).
+    // that share it (the UX review), and on a drive (root, null for the PS2's hard disk) its file's full path.
     private static List<CardListItem> OplItems(
-        IReadOnlyList<OplCardShown> cards, IReadOnlyList<CardGame> games, Func<DiscId, string?> titleOf, CardItemKind kind, Func<string, string> keyOf) =>
+        IReadOnlyList<OplCardShown> cards, IReadOnlyList<CardGame> games, Func<DiscId, string?> titleOf, CardItemKind kind, Func<string, string> keyOf, string? root) =>
     [
         .. cards
             .Select(card =>
             {
                 var (name, tip) = CardNames.OplCard(card.Name, games, titleOf);
-                var item = new CardListItem(keyOf(card.Name), kind, name, OplDetail(card)) { Tip = CardTexts.OplCardTip(card.Name, tip) };
+                var path = root is null || card.Missing ? null : DriveCard.FileOn(root, card.Name);
+                var item = new CardListItem(keyOf(card.Name), kind, name, OplDetail(card)) { Path = path, Tip = CardTexts.TipWithPath(CardTexts.OplCardTip(card.Name, tip), path) };
                 return card.Missing ? item with { IsWarn = true } : item with { IsWarn = card.Read is not null && Warns(card.Read) };
             })
             .OrderBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)
@@ -513,7 +526,7 @@ public static class CardList
                     WholeCardKey(card.File),
                     CardItemKind.WholeCard,
                     titles[card],
-                    CardTexts.WholeCardItemDetail(card.Saves))),
+                    CardTexts.WholeCardItemDetail(card is { IsRaw: true, Saves: 0 } ? null : card.Saves)) { Path = card.File, Tip = card.File }),
         ];
     }
 

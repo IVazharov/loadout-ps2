@@ -5,8 +5,8 @@ namespace Loadout.App;
 
 /// <summary>
 /// A row of the save list (Core's <see cref="SaveListRow"/>): Cover, the game's cover, else the plain card icon, or the lock
-/// of a locked row; Icon, the save's own icon at 40 × 40, an empty square in AppDivider until it is read, nothing without
-/// one; Name with line 2 (AppWarn when <see cref="Line2IsWarn"/>); Size; Saved with its tooltip; and the row's tooltip. It
+/// of a locked row; Icon, the save's own icon at 40 × 40, an empty square in AppDivider until it is read, the plain card icon
+/// for one that can't be drawn (the UX review's UX-019), nothing without one; Name with line 2 (AppWarn when <see cref="Line2IsWarn"/>); Size; Saved with its tooltip; and the row's tooltip. It
 /// stays the same object while its card is selected and the save is on it, so the selection and the keyboard stay on it
 /// while the card is read again. The locked rows are grouped under "LOCKED" by <see cref="Group"/>.
 /// </summary>
@@ -48,6 +48,9 @@ public sealed class SaveItem : ObservableObject
     public string SavedText => _row.SavedText;
 
     public string? SavedTip => _row.SavedTip;
+
+    /// <summary>The save's folder name as SAVE DETAILS shows it: the Folder column, hidden until the user shows it.</summary>
+    public string FolderName => _row.FolderName;
 
     /// <summary>The row's tooltip: the save's folder name, and on a card image its files with their sizes.</summary>
     public string Tooltip => _row.Tooltip;
@@ -105,6 +108,9 @@ public sealed class SaveItem : ObservableObject
     /// <summary>True until the icon is read: the empty square in AppDivider. A save without one shows nothing.</summary>
     public bool ShowsIconSquare => _row.HasIcon && _icon is null && !_iconMissing;
 
+    /// <summary>True for an icon that was looked for and can't be drawn: the plain card icon stands for it.</summary>
+    public bool ShowsPlainIcon => _row.HasIcon && _icon is null && _iconMissing;
+
     internal void Update(SaveListRow row)
     {
         var was = _row;
@@ -130,5 +136,6 @@ public sealed class SaveItem : ObservableObject
         _iconMissing = icon is null;
         Icon = icon;
         OnPropertyChanged(nameof(ShowsIconSquare));
+        OnPropertyChanged(nameof(ShowsPlainIcon));
     }
 }

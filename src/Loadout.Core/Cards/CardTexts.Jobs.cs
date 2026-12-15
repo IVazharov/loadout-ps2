@@ -126,14 +126,74 @@ public static partial class CardTexts
         return NotBackedUp(failed, [], failed.Count, othersDone);
     }
 
-    // Saves not backed up, the headline counting saves: each save that failed, then each card that couldn't be read, then
-    // "The others are." when others are.
+    /// <summary>The Save As dialog's type for an exported save.</summary>
+    public const string ExportFilter = "PS2 save (*.psu)|*.psu";
+
+    /// <summary>The title of Export…'s Save As dialog, or of its folder dialog for several: "Export KINGDOM HEARTS II", "Export 3 saves to a folder" (for the UX review).</summary>
+    public static string ExportDialogTitle(IReadOnlyList<string> titles)
+    {
+        ArgumentNullException.ThrowIfNull(titles);
+        return "Export " + What(titles) + (titles.Count == 1 ? string.Empty : " to a folder");
+    }
+
+    /// <summary>Export…'s busy line, Back up's in its own words: "Exporting 2 saves" / "From memory card 1 to My saves.", the rail's "Exporting saves · 1 of 2".</summary>
+    public static CardNews ExportBusy(int count, string source, string to, int done) =>
+        new(CardNewsKind.Busy, "Exporting " + Saves(count), "From " + source + " to " + to + ".") { RailLine = "Exporting saves · " + Of(done, count) };
+
+    /// <summary>
+    /// Export… done: Ok "Kingdom Hearts II exported to kh2.psu" (the file's name) / "3 saves exported to My saves" (the
+    /// folder's), and when some are known to be incomplete, "1 of them may be incomplete." ("It may be incomplete." of one).
+    /// </summary>
+    public static CardNews Exported(IReadOnlyList<string> titles, string to, int incomplete)
+    {
+        ArgumentNullException.ThrowIfNull(titles);
+        return new(CardNewsKind.Ok, What(titles) + " exported to " + to, MayBeIncompleteOf(titles.Count, incomplete));
+    }
+
+    /// <summary>
+    /// Saves Export… couldn't read, in Back up's words: Warn "1 save couldn't be exported" / "FINAL FANTASY X on memory card 1:
+    /// &lt;message&gt;. The others are.", of Backups on this PC "FINAL FANTASY X: &lt;message&gt;." (no card given), then those that
+    /// may be incomplete of the others (for the UX review).
+    /// </summary>
+    public static CardNews SavesNotExported(IReadOnlyList<(string Title, string Card, string Message)> failed, int exported, int incomplete)
+    {
+        ArgumentNullException.ThrowIfNull(failed);
+        var news = NotBackedUp(failed, [], failed.Count, othersDone: exported > 0);
+        return news with
+        {
+            Headline = Saves(failed.Count) + " couldn't be exported",
+            Detail = string.Join(" ", new[] { news.Detail, incomplete > 0 ? Count(incomplete) + " of those may be incomplete." : string.Empty }.Where(part => part.Length > 0)),
+        };
+    }
+
+    /// <summary>
+    /// Why an exported file couldn't be written: "Loadout couldn't write KINGDOM HEARTS II to kh2.psu: There is not enough
+    /// space on the disk" (for the UX review); the name of the file beside it, which a message of Windows' may have, left out.
+    /// </summary>
+    public static string ExportNotWritten(string title, string to, string message)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        return "Loadout couldn't write " + title + " to " + to + ": " + Bare(message);
+    }
+
+    /// <summary>Why nothing is exported into the saves folder, where it would be listed as a backup (for the UX review).</summary>
+    public const string ExportIntoBackups = "Loadout keeps its own backups in that folder. Choose another one.";
+
+    /// <summary>Why one save isn't exported to the name chosen in Save As, when a file got that name after it was chosen (for the UX review).</summary>
+    public const string ExportFileThere = "A file with that name was made there meanwhile.";
+
+    // "1 of them may be incomplete.", "It may be incomplete." of the only one; nothing for none.
+    private static string MayBeIncompleteOf(int count, int incomplete) =>
+        incomplete <= 0 ? string.Empty : count == 1 ? "It may be incomplete." : Count(incomplete) + " of them may be incomplete.";
+
+    // Saves not backed up, the headline counting saves: each save that failed, with its card (none for one of Backups on this
+    // PC), then each card that couldn't be read, then "The others are." when others are.
     private static CardNews NotBackedUp(IReadOnlyList<(string Title, string Card, string Message)> failed, IReadOnlyList<string> cardsNotRead, int saves, bool othersDone) => new(
         CardNewsKind.Warn,
         Saves(saves) + " couldn't be backed up",
         string.Join(
             " ",
-            failed.Select(save => save.Title + " on " + save.Card + ": " + Bare(save.Message) + ".")
+            failed.Select(save => save.Title + (save.Card.Length == 0 ? string.Empty : " on " + save.Card) + ": " + Bare(save.Message) + ".")
                 .Concat(cardsNotRead)
                 .Append(othersDone ? "The others are." : string.Empty)
                 .Where(part => part.Length > 0)));
@@ -166,14 +226,15 @@ public static partial class CardTexts
     /// copies, then deletes them from memory card 1. A backup of each stays on this PC.", then once what both cards need: the
     /// target's (<paramref name="target"/>, null for the source's alone), as Copy to…'s note then leaves it out (the UX
     /// review's UX-025 and UX-038): "Leave both memory cards in the PS2, …", a memory card's, OPL's card on the PS2's to
-    /// leave the PS2 on, PCSX2's to leave it closed.
+    /// leave the PS2 on, PCSX2's to leave it closed, or while it runs (<paramref name="pcsx2Running"/>) to leave the card out
+    /// of its slots, as the busy line says (the review of task 18's fix round 8's M3).
     /// </summary>
-    public static string CopyBody(int count, string source, CardKind sourceKind, bool deleteAfter, string? target = null, CardKind? targetKind = null) =>
+    public static string CopyBody(int count, string source, CardKind sourceKind, bool deleteAfter, string? target = null, CardKind? targetKind = null, bool pcsx2Running = false) =>
         !deleteAfter ? (count == 1 ? "It stays on " : "They stay on ") + source + " as well."
         : (count == 1
             ? "Loadout copies it, checks the copy, then deletes it from " + source + ". A backup stays on this PC."
             : "Loadout copies them, checks the copies, then deletes them from " + source + ". A backup of each stays on this PC.")
-            + MoveStay(sourceKind, source, targetKind, target);
+            + MoveStay(sourceKind, source, targetKind, target, pcsx2Running);
 
     /// <summary>Copy to…'s body from Backups on this PC: "Loadout copies the newest backup of each." (one: "Loadout copies its newest backup.", for the UX review).</summary>
     public static string CopyFromBackupsBody(int count) => count == 1 ? "Loadout copies its newest backup." : "Loadout copies the newest backup of each.";
@@ -771,9 +832,10 @@ public static partial class CardTexts
     /// good.", then that the saves stay on their cards, or which of them (<paramref name="gone"/>, by title) are no longer on
     /// their cards, so these are their only copies: "this is its only copy." when the one gone save has one backup of its
     /// own (<paramref name="goneBackups"/>; without it, all <paramref name="backups"/> are that save's when it is the only one
-    /// selected, else it is taken to have several). One save's forms are for the UX review.
+    /// selected, else it is taken to have several). Backups the user keeps for good (<paramref name="kept"/>) go too, so it says
+    /// them first: "1 of them is kept for good." (fix round 7b's E3). One save's forms are for the UX review.
     /// </summary>
-    public static CardQuestion DeleteBackupsQuestion(IReadOnlyList<string> titles, int backups, IReadOnlyList<string> gone, int? goneBackups = null)
+    public static CardQuestion DeleteBackupsQuestion(IReadOnlyList<string> titles, int backups, IReadOnlyList<string> gone, int? goneBackups = null, int kept = 0)
     {
         ArgumentNullException.ThrowIfNull(titles);
         ArgumentNullException.ThrowIfNull(gone);
@@ -788,8 +850,66 @@ public static partial class CardTexts
             1 => " " + gone[0] + " isn't on its card any more: " + only,
             _ => " " + Count(gone.Count) + " of them aren't on their cards any more: these are their only copies.",
         };
-        return new("Delete the backups of " + What(titles) + "?", deleted + stays, CardQuestionKind.Warn, Destructive: true, CancelIsDefault: true, "_Delete for good", Cancel);
+        var keeps = kept <= 0 ? string.Empty
+            : backups == 1 ? "It is kept for good. "
+            : Count(kept) + (kept == 1 ? " of them is kept for good. " : " of them are kept for good. ");
+        return new("Delete the backups of " + What(titles) + "?", keeps + deleted + stays, CardQuestionKind.Warn, Destructive: true, CancelIsDefault: true, "_Delete for good", Cancel);
     }
+
+    /// <summary>Keep a backup…'s Confirm for a backup that can be kept.</summary>
+    public const string KeepConfirm = "_Keep it";
+
+    /// <summary>Keep a backup…'s Confirm for a backup kept for good now.</summary>
+    public const string StopKeepingConfirm = "_Stop keeping it";
+
+    /// <summary>Keep a backup…'s note for a backup kept for good now (for the UX review).</summary>
+    public const string StopKeepingNote = "Nothing is deleted now: it's one of the save's other backups again.";
+
+    /// <summary>Why the oldest backup can't be picked to be kept, and Keep a backup… is off with it alone.</summary>
+    public const string KeepOldest = "The oldest backup is always kept.";
+
+    /// <summary>Why a backup of a save known to be incomplete can't be kept for good.</summary>
+    public const string KeepIncomplete = "This backup may be incomplete.";
+
+    /// <summary>Why Keep a backup… is off for backups from a card Loadout doesn't know, which it never deletes by itself (for the UX review).</summary>
+    public const string KeepUnknownCard = "Loadout doesn't know which card this came from, so it never deletes its backups by itself.";
+
+    /// <summary>Keep a backup…'s title: "Keep a backup of Kingdom Hearts II for good?".</summary>
+    public static string KeepTitle(string title) => "Keep a backup of " + title + " for good?";
+
+    /// <summary>Keep a backup…'s question as it opens (Kind Question); the picker, the note and what each option shows are the plan's.</summary>
+    public static CardQuestion KeepQuestion(string title) => new(
+        KeepTitle(title),
+        "Loadout deletes the older backups of a save by itself and keeps the newest 5 and the oldest. One you keep stays until you delete it.",
+        CardQuestionKind.Question,
+        Destructive: false,
+        CancelIsDefault: false,
+        KeepConfirm,
+        Cancel);
+
+    /// <summary>
+    /// A Keep a backup… option, as Restore…'s with its state: "Saved 27 Nov 2026, 14:05 · 184 KB · kept for good", " · the oldest,
+    /// always kept", " · may be incomplete"; nothing after one that is none of them.
+    /// </summary>
+    public static string KeepOption(SaveBackupRecord backup)
+    {
+        ArgumentNullException.ThrowIfNull(backup);
+        return RestoreOption(backup.Saved, backup.Kb, asOnCard: false, first: false)
+            + (backup.IsFirst ? " · the oldest, always kept" : backup.Kept ? " · kept for good" : string.Empty)
+            + (backup.Incomplete ? MayBeIncompleteOption : string.Empty);
+    }
+
+    /// <summary>
+    /// A backup kept for good, or no more: Ok "A backup of KINGDOM HEARTS II is kept for good" / "The one saved 27 Nov 2026, 14:05
+    /// stays until you delete it.", and "A backup of KINGDOM HEARTS II isn't kept for good any more" / "The one saved 27 Nov 2026,
+    /// 14:05 is one of its other backups again. Nothing was deleted." (for the UX review).
+    /// </summary>
+    public static CardNews BackupKept(string title, DateTime saved, bool keep) => keep
+        ? new(CardNewsKind.Ok, "A backup of " + title + " is kept for good", "The one saved " + When(saved) + " stays until you delete it.")
+        : new(CardNewsKind.Ok, "A backup of " + title + " isn't kept for good any more", "The one saved " + When(saved) + " is one of its other backups again. Nothing was deleted.");
+
+    /// <summary>Keep a backup… that changed nothing, as the backup is gone or the mark couldn't be kept: Error "Nothing was changed" / why (for the UX review).</summary>
+    public static CardNews BackupNotKept(string message) => new(CardNewsKind.Error, "Nothing was changed", End(Bare(message)));
 
     /// <summary>
     /// Delete this backup… (Kind Warn, Destructive): "Delete this backup of memory card 1?" / ""Memory card 1 · 2026-11-27
@@ -993,6 +1113,7 @@ public static partial class CardTexts
         CardCancelKind.Restore => "Stops and removes the save being written again; the one it replaced is in Backups on this PC.",
         CardCancelKind.BackUp => "Stops after the save being backed up; the saves before it are on this PC.",
         CardCancelKind.BackUpWholeCard => "Stops backing up the card; nothing is kept on this PC.",
+        CardCancelKind.Export => "Stops after the save being exported; the saves before it stay where you put them.",
         CardCancelKind.Format => "Stops the backup before the card is formatted; nothing on the card changes.",
         _ => CancelTip,
     };
@@ -1040,9 +1161,9 @@ public static partial class CardTexts
     };
 
     // What a move's question says once for both its cards: both memory cards in one line, else the source's and the
-    // target's own (a memory card's covers the PS2 on, OPL's card on the PS2 says it, PCSX2's to leave it closed); the
-    // source's alone without a target.
-    private static string MoveStay(CardKind sourceKind, string source, CardKind? targetKind, string? target)
+    // target's own (a memory card's covers the PS2 on, OPL's card on the PS2 says it, PCSX2's to leave it closed, or the card
+    // out of its slots while it runs); the source's alone without a target.
+    private static string MoveStay(CardKind sourceKind, string source, CardKind? targetKind, string? target, bool pcsx2Running = false)
     {
         if (sourceKind == CardKind.Ps2Slot && targetKind == CardKind.Ps2Slot)
         {
@@ -1066,7 +1187,7 @@ public static partial class CardTexts
 
         if (targetKind is not null && kinds.Any(each => each is CardKind.Pcsx2File or CardKind.Pcsx2Folder))
         {
-            lines.Add(LeavePcsx2Closed);
+            lines.Add(pcsx2Running ? LeaveOutOfPcsx2Slots : LeavePcsx2Closed);
         }
 
         return string.Concat(lines.Select(line => " " + line));

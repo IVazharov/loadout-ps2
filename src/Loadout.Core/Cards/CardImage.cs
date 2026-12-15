@@ -81,7 +81,8 @@ internal static class CardImage
     /// <summary>
     /// A card image as the tab shows it: a row for each top folder (its <c>icon.sys</c>, KB, time, files and
     /// <see cref="SaveContent.ContentHash"/>; a save with a folder inside <see cref="SaveRow.HoldsFolder"/>, and one that
-    /// doesn't read whole with why), its facts by its own launchers' settings (<see cref="CardFacts.OfImage"/>, with each
+    /// doesn't read whole with why; the second of two of one folder name as <see cref="SharingName"/> gives it), its facts by its
+    /// own launchers' settings (<see cref="CardFacts.OfImage"/>, with each
     /// folder's KB), and why it is only read: <paramref name="readOnlyReason"/>, else the card's own lasting reasons (a check
     /// that fails, a multi-install while <see cref="CardRules.MultiInstallWritable"/> is false), else
     /// <paramref name="passingReason"/> (PCSX2 running), so the user meets the lasting one first. A file that isn't a card
@@ -107,7 +108,8 @@ internal static class CardImage
             return CantRead(ex.Message, readOnlyReason ?? passingReason);
         }
 
-        var rows = root.Where(entry => entry.IsFolder).Select(entry => Row(card, entry)).ToList();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var rows = root.Where(entry => entry.IsFolder).Select(entry => names.Add(entry.Name) ? Row(card, entry) : SharingName(entry, kind)).ToList();
         var facts = Facts(card, kind, root, rows) with
         {
             FolderKb = rows.DistinctBy(row => row.Folder).ToDictionary(row => row.Folder, row => row.Kb, StringComparer.Ordinal),
@@ -121,6 +123,18 @@ internal static class CardImage
             readOnlyReason ?? Unwritable(card, facts.MultiInstall) ?? passingReason,
             card.Check.Ok ? null : card.Check.Problem);
     }
+
+    /// <summary>
+    /// The row of the second or a later folder of one name on a card image: a card gives a save by its folder's name, so what
+    /// reads is the first's. It has its own saved time alone, with why (<see cref="CardTexts.SharesNameOnImage"/>), so every
+    /// action leaves it out. The card's check fails for it too, so nothing on such a card is changed.
+    /// </summary>
+    internal static SaveRow SharingName(McEntry folder, CardKind kind) =>
+        SharingName(folder.Name, Time(folder.Modified), kind == CardKind.WholeBackup ? CardTexts.SharesName : CardTexts.SharesNameOnImage);
+
+    /// <summary>The same for a folder of any card, with why.</summary>
+    internal static SaveRow SharingName(string folder, DateTime? modified, string why) =>
+        new(folder, null, 0, modified, [], why) { CanDelete = false, SharesName = true };
 
     /// <summary>The saves for a copy, from the card's file as it is now: each one's contents, or why it can't be copied.</summary>
     internal static IReadOnlyList<SaveRead> ReadSaves(string path, IReadOnlyList<string> folders)

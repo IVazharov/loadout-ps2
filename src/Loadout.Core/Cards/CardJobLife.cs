@@ -56,6 +56,32 @@ public static class CardJobLife
     }
 
     /// <summary>
+    /// Runs the part of a job from before its plan, through its question, to its end, while it holds what
+    /// <paramref name="hold"/> gives (the backups it may put on a card, <see cref="SaveBackups.Use"/>; null for none), so none
+    /// goes while the user chooses. <paramref name="hold"/> runs on the thread pool, as it looks at files, and
+    /// <paramref name="body"/> in the caller's context. Given back whatever the body does: its news, a question answered with
+    /// Cancel, a refusal, a cancel or an error; on the thread pool too, as that waits while another thread writes or moves a
+    /// backup, and before this ends.
+    /// </summary>
+    public static async Task<CardNews?> HoldingAsync(Func<IDisposable?> hold, Func<Task<CardNews?>> body)
+    {
+        ArgumentNullException.ThrowIfNull(hold);
+        ArgumentNullException.ThrowIfNull(body);
+        var held = await Task.Run(hold).ConfigureAwait(true);
+        try
+        {
+            return await body().ConfigureAwait(true);
+        }
+        finally
+        {
+            if (held is not null)
+            {
+                await Task.Run(held.Dispose).ConfigureAwait(true);
+            }
+        }
+    }
+
+    /// <summary>
     /// The news a job ends with when <paramref name="ex"/> stops it outside the runner, and whether it is an error nothing
     /// handled, for the log: the job's own Cancel, none; a plan's read of a card (<see cref="CardReadFailedException"/>, or
     /// the frame's card) that found it changed, M13 (<see cref="CardTexts.CardChanged"/>), taken out, M14

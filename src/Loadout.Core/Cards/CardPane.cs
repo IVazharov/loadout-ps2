@@ -21,7 +21,7 @@ public enum CardCommand
     /// <summary>Open the folder, on Backups on this PC.</summary>
     OpenFolder,
 
-    /// <summary>Show in folder, on a whole-card backup.</summary>
+    /// <summary>Show in folder, on a whole-card backup and on a card that is a file or folder on this PC.</summary>
     ShowInFolder,
 
     /// <summary>Delete this backup…, on a whole-card backup.</summary>
@@ -47,6 +47,12 @@ public enum CardCommand
 
     /// <summary>SAVE DETAILS' Show the backups.</summary>
     ShowTheBackups,
+
+    /// <summary>The save list's right-click menu's Export…: the saves selected, as files where the user chooses.</summary>
+    Export,
+
+    /// <summary>The save list's right-click menu's Keep a backup…: which backup of the save selected stays for good.</summary>
+    KeepBackup,
 
     /// <summary>
     /// C17-4: the way out of a change that didn't finish, on its card: "Use the card as it is…" on OPL's card or a drive's card
@@ -94,6 +100,9 @@ public enum CardEmptyKind
 
     /// <summary>A whole-card backup that doesn't read as a card, under its heading (wording for the UX review).</summary>
     CantReadBackup,
+
+    /// <summary>A whole-card backup kept as the card's raw file, as it wasn't a card Loadout knows, with Show in folder (the UX review's UX-019).</summary>
+    RawBackup,
 }
 
 /// <summary>An empty state of the card's side: which, and its card (title, detail and buttons).</summary>
@@ -151,8 +160,11 @@ public sealed record CardPaneInput
     /// <summary>The drive an OPL card on a drive is on, "USBSTICK (X:)".</summary>
     public string? Drive { get; init; }
 
-    /// <summary>The tooltip naming the games that share OPL's card, as the list's item has it; null for none.</summary>
-    public string? SharedTip { get; init; }
+    /// <summary>The card's tooltip in the list (<see cref="CardListItem.Tip"/>), which its heading has too; null for none.</summary>
+    public string? RowTip { get; init; }
+
+    /// <summary>The full path of a card that is a file or folder on this PC (<see cref="CardListItem.Path"/>); null for the others.</summary>
+    public string? Path { get; init; }
 
     /// <summary>A PCSX2 card's slot, as its settings give it ("Slot 1", "Folder card · slot 2").</summary>
     public string? SlotText { get; init; }
@@ -204,7 +216,8 @@ public sealed record CardPaneInput
 /// The selected card's side of the Memory cards tab above its toolbar: the heading, its line and links (the spec's "The card's
 /// heading"), the empty states M1 to M9 and M20 (Appendix A; M23 is the save list's empty text, <see cref="SaveList.EmptyText"/>),
 /// and the card's right-click menu ("_Back up the whole card" and "_Format…" on any card, "_Eject" added on a drive's card,
-/// "_Show in folder" and "_Delete this backup…" on a whole-card backup), each with whether it is on and why not.
+/// "_Show in folder" last on a card that is a file or folder on this PC, "_Show in folder" and "_Delete this backup…" on a
+/// whole-card backup), each with whether it is on and why not.
 /// </summary>
 public static class CardPane
 {
@@ -292,8 +305,8 @@ public static class CardPane
             ? CardTexts.Pcsx2Place(input.SlotText ?? string.Empty)
             : CardTexts.OplLead(input.Kind == CardItemKind.OplOnDrive ? input.Drive : null);
 
-        // OPL's card is named by its game, its file in the heading's tooltip (the UX review).
-        var tip = input.Kind != CardItemKind.Pcsx2 && input.CardName is { } cardFile ? CardTexts.OplCardTip(cardFile, input.SharedTip) : input.SharedTip;
+        // OPL's card is named by its game, its file in the heading's tooltip, the row's own (the UX review).
+        var tip = input.RowTip;
 
         // A card the tab has no card for (a PCSX2 card it no longer lists) is only named.
         if (input.Card is null)
@@ -316,6 +329,12 @@ public static class CardPane
         links.AddRange(wayOut);
         menu.AddRange(wayOut);
 
+        // Its file or folder in File Explorer, last in the menu and no link: a read, so always on (fix round 7b's B1).
+        if (input is { Kind: CardItemKind.Pcsx2 or CardItemKind.OplOnDrive, Path: not null })
+        {
+            menu.Add(new CardCommandState(CardCommand.ShowInFolder, CardTexts.ShowInFolderItem, CardTexts.OpenFolderTip, true, null));
+        }
+
         if (input.Read is not { } read)
         {
             return new CardPaneView(heading, lead, false, tip, null, links, null, menu);
@@ -324,7 +343,7 @@ public static class CardPane
         // PCSX2's folder card PCSX2 hasn't formatted yet (Task 11b), or its card file of erased bytes (G15): M7, with Format….
         if (read.State == CardState.NotFormatted && input.Card.Kind is CardKind.Pcsx2Folder or CardKind.Pcsx2File)
         {
-            return new CardPaneView(heading, lead, false, null, null, links, new CardEmpty(CardEmptyKind.NotFormatted, CardTexts.NotFormattedCard(input.Card.Source.SentenceName)), menu);
+            return new CardPaneView(heading, lead, false, tip, null, links, new CardEmpty(CardEmptyKind.NotFormatted, CardTexts.NotFormattedCard(input.Card.Source.SentenceName)), menu);
         }
 
         if (read.State != CardState.Ready)
@@ -390,16 +409,18 @@ public static class CardPane
         var record = input.WholeCard ?? throw new ArgumentException("A whole-card backup is shown with its record.", nameof(input));
         var show = new CardCommandState(CardCommand.ShowInFolder, CardTexts.ShowInFolderLink, CardTexts.OpenFolderTip, true, null);
         var delete = new CardCommandState(CardCommand.DeleteThisBackup, CardTexts.DeleteThisBackupLink, null, input.Busy is null, input.Busy);
-        var unread = input.Read is { State: not CardState.Ready } read
-            ? new CardEmpty(CardEmptyKind.CantReadBackup, CardTexts.CantReadBackupCard(read.Problem ?? CardTexts.CantBeRead))
-            : null;
+        var unread = input.Read is not { State: not CardState.Ready } read ? null
+            : record.IsRaw ? new CardEmpty(CardEmptyKind.RawBackup, CardTexts.RawBackupCard)
+            : new CardEmpty(CardEmptyKind.CantReadBackup, CardTexts.CantReadBackupCard(read.Problem ?? CardTexts.CantBeRead));
+
+        // A raw one has Show in folder once, on its empty state, as M9 has its button (UX-012, UX-019).
         return new CardPaneView(
             CardTexts.Heading(input.Name),
-            CardTexts.WholeCardLine(record.Made, record.Saves, record.Reason),
+            CardTexts.WholeCardLine(record.Made, record is { IsRaw: true, Saves: 0 } ? null : record.Saves, record.Reason),
             false,
+            input.RowTip,
             null,
-            null,
-            [show, delete],
+            unread?.Kind == CardEmptyKind.RawBackup ? [delete] : [show, delete],
             unread,
             [show with { Label = CardTexts.ShowInFolderItem }, delete with { Label = CardTexts.DeleteThisBackupItem }]);
     }
@@ -421,7 +442,10 @@ public static class CardPane
             : read.InUse ? CardTexts.Pcsx2Running
             : input.SavesFolderProblem is not null ? CardTexts.NoSavesFolder
             : null);
-        return new CardCommandState(CardCommand.BackUpWholeCard, CardTexts.BackUpWholeCardItem, CardTexts.BackUpWholeCardTip, reason is null, reason);
+
+        // A card image that isn't a card is kept as its raw file, which PCSX2 can't use (the UX review's UX-019).
+        var tip = input.Kind != CardItemKind.MemoryCard && input.Read is { State: CardState.CantRead, InUse: false, ForNow: false } ? CardTexts.BackUpRawFileTip : CardTexts.BackUpWholeCardTip;
+        return new CardCommandState(CardCommand.BackUpWholeCard, CardTexts.BackUpWholeCardItem, tip, reason is null, reason);
     }
 
     // Format…, labelled as the menu's item: off while PS2 Setup runs something; as Format…'s plan refuses it (the rules, a PS2
@@ -491,9 +515,10 @@ public static class CardPane
     }
 
     // True for PCSX2's card in one of its slots while PCSX2 runs, which PCSX2 holds; one in no slot is changed as when PCSX2 is
-    // closed (the owner's call 7). As the card's read found it, which asks PCSX2's settings again (its reason, the toolbar's
-    // too), not as the list found it, so the pane and the toolbar agree after a slot change (the review of fix round 7a's M5).
-    private static bool Holds(CardPaneInput input) => input.Kind == CardItemKind.Pcsx2 && input.Read?.ReadOnlyReason == CardTexts.Pcsx2Running;
+    // closed (the owner's call 7). As the card's read found it, which asks PCSX2's settings again, not as the list found it, so
+    // the pane and the toolbar agree after a slot change (the review of fix round 7a's M5); a fact of the read, whatever
+    // lasting reason it has first, so a held card is never offered Format… (the review of fix round 8's M4).
+    private static bool Holds(CardPaneInput input) => input.Read?.Pcsx2Holds == true;
 
     // The card in a sentence: "memory card 2".
     private static string Sentence(CardPaneInput input) => input.Card?.Source.SentenceName ?? input.Name;

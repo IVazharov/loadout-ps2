@@ -187,6 +187,43 @@ public sealed class CardListTests
     }
 
     [Fact]
+    public void ACardThatIsAFileOrFolderOnThisPcHasItsFullPathInItsTooltip()
+    {
+        // Fix round 7b's B2: the path a line of its own under what the tooltip says already, for PCSX2's cards, OPL's cards on a
+        // drive and the whole-card backups; never for a card on the PS2, nor a drive's card whose file isn't there.
+        var whole = new WholeCardRecord(@"C:\Saves\Whole cards\Memory card 1 · 2026-11-02 10.11.ps2", "Memory card 1", Older, 1, WholeCardReason.Asked, CardSource.OfSlot("c0ffee", 0), null);
+        CardGame[] shared = [new(Kh2, "Kingdom Hearts II", "SLUS_210.05_0"), new(Ffx, "Final Fantasy X", "SLUS_210.05_0")];
+        var groups = CardList.Build(new CardListInput
+        {
+            Ps2 = Ps2Shown.Read,
+            Slots = [Ready(3_412), Card(CardState.NoCard)],
+            OplCards = [new OplCardShown("SLUS_210.05_0", 8 << 20, Ready(8_000))],
+            Games = shared,
+            Drives =
+            [
+                new DriveShown("volume:1", "X:", "USBSTICK", [new OplCardShown("SLUS_210.05_0", 8 << 20, null), new OplCardShown("SLUS_999.99_0", 0, null, Missing: true)], shared) { Root = @"X:\" },
+            ],
+            Pcsx2 = [new Pcsx2Shown(Mcd001, Ready(7_422), false), new Pcsx2Shown(Mcd002, null, true)],
+            WholeCards = [whole],
+            BackedUpSaves = 1,
+        });
+        var items = groups.SelectMany(group => group.Items).ToDictionary(item => item.Key);
+
+        const string OnDrive = @"X:\VMC\SLUS_210.05_0.bin";
+        Assert.Equal((OnDrive, "SLUS_210.05_0.bin\nFinal Fantasy X and Kingdom Hearts II use it.\n" + OnDrive), PathAndTip(CardList.DriveCardKey("volume:1", "SLUS_210.05_0")));
+        Assert.Equal((Mcd001.Path, Mcd001.Path), PathAndTip(CardList.Pcsx2Key(Mcd001.Path)));
+        Assert.Equal((Mcd002.Path, Mcd002.Path), PathAndTip(CardList.Pcsx2Key(Mcd002.Path)));
+        Assert.Equal((whole.File, whole.File), PathAndTip(CardList.WholeCardKey(whole.File)));
+
+        Assert.Equal((null, "SLUS_999.99_0.bin"), PathAndTip(CardList.DriveCardKey("volume:1", "SLUS_999.99_0")));
+        Assert.Equal((null, "SLUS_210.05_0.bin\nFinal Fantasy X and Kingdom Hearts II use it."), PathAndTip(CardList.OplKey("SLUS_210.05_0")));
+        Assert.Equal((null, null), PathAndTip(CardList.SlotKey(0)));
+        Assert.Equal((null, null), PathAndTip(CardList.BackupsKey));
+
+        (string? Path, string? Tip) PathAndTip(string key) => (items[key].Path, items[key].Tip);
+    }
+
+    [Fact]
     public void PcsxsCardsShowBySlotAndSayWhilePcsx2Runs()
     {
         var input = new CardListInput
@@ -313,6 +350,11 @@ public sealed class CardListTests
         Assert.False(CardList.Build(input with { Folded = new HashSet<string>([CardList.WholeCardsGroup]) })[^1].IsFolded);
         Assert.Equal("1 whole card", CardList.Build(input with { BackedUpSaves = 0, WholeCards = [input.WholeCards[0]] })[^2].Items[0].Detail);
         Assert.Equal(CardList.PcGroup, CardList.Build(input with { WholeCards = [] })[^1].Key);
+
+        // A raw file, whose saves can't be listed, gives no count (the UX review's UX-019).
+        var raw = input.WholeCards[0] with { File = @"C:\Saves\Whole cards\raw.bin", Saves = 0 };
+        Assert.Equal("Whole card", CardList.Build(input with { WholeCards = [raw] })[^1].Items[0].Detail);
+        Assert.Equal("Whole card · 2 saves", CardList.Build(input with { WholeCards = [raw with { Saves = 2 }] })[^1].Items[0].Detail);
 
         // While it is read, and when the saves folder can't be opened (M20).
         var reading = CardList.Build(new CardListInput())[^1].Items[0];

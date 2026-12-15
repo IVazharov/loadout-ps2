@@ -4,9 +4,10 @@ using System.Text;
 namespace Loadout.Cards;
 
 /// <summary>
-/// The files Backups on this PC and the card jobs write on this PC: names made for Windows, files written new and read back,
-/// and the first free name. A file is written under a name ending in <see cref="Partial"/>, which no listing takes for a
-/// backup, and gets its own name only once it reads back as written; one a crash left is deleted at the next listing.
+/// The files Backups on this PC, the card jobs and Export… write on this PC: names made for Windows, files written new and read back,
+/// and the first free name. A file is written under a name of its own ending in <see cref="Partial"/>, which no listing takes
+/// for a backup and no other file has, and gets its own name only once it reads back as written; one a crash left in the
+/// saves folder is deleted at the next listing.
 /// </summary>
 internal static class BackupFiles
 {
@@ -54,17 +55,25 @@ internal static class BackupFiles
     /// <summary>
     /// Writes a new file in <paramref name="directory"/> (made if need be) as <see cref="WriteChecked"/> does, under a
     /// <see cref="Partial"/> name, then gives it the first free name of <paramref name="stem"/> and
-    /// <paramref name="extension"/> (" (2)" and on), and gives that path. Throws <see cref="SaveBackupException"/>, nothing of
-    /// the file left.
+    /// <paramref name="extension"/> (" (2)" and on), and gives that path. Without <paramref name="make"/> (an export to a folder
+    /// the user chose), a directory that isn't there, as on a drive taken out, isn't made and fails it.
+    /// <paramref name="beforeMove"/> is called with the file once it has read back, before it gets its name, and may throw to
+    /// stop it there. Throws <see cref="SaveBackupException"/>, nothing of the file left.
     /// </summary>
-    internal static string WriteNew(string directory, string stem, string extension, byte[] bytes, Action<string>? afterWrite, Func<byte[], bool>? holds)
+    internal static string WriteNew(
+        string directory, string stem, string extension, byte[] bytes, Action<string>? afterWrite, Func<byte[], bool>? holds, bool make = true, Action<string>? beforeMove = null)
     {
         string? partial = null;
         try
         {
-            Directory.CreateDirectory(directory);
-            partial = FreePath(directory, stem + extension, Partial);
+            if (make)
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            partial = PartialIn(directory);
             WriteChecked(partial, bytes, afterWrite, holds);
+            beforeMove?.Invoke(partial);
             for (var attempt = 1; ; attempt++)
             {
                 var file = FreePath(directory, stem, extension);
@@ -79,14 +88,52 @@ internal static class BackupFiles
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or SaveBackupException)
         {
             if (partial is not null)
             {
                 TryDelete(partial);
             }
 
-            throw new SaveBackupException(ex.Message, ex);
+            throw Failed(ex, partial, stem + extension);
+        }
+    }
+
+    /// <summary>
+    /// Writes <paramref name="file"/>, with <paramref name="replace"/> in place of one there already, which the user agreed to
+    /// replace: as <see cref="WriteChecked"/> does, under a <see cref="Partial"/> name beside it, then moved into its place, the
+    /// one step that replaces it. Without <paramref name="replace"/>, a file that is there by then stays and fails it
+    /// (<see cref="CardTexts.ExportFileThere"/>). <paramref name="beforeMove"/> is <see cref="WriteNew"/>'s. Gives its full path.
+    /// Throws <see cref="SaveBackupException"/>, the older file whole and nothing of the new one left.
+    /// </summary>
+    internal static string WriteOver(string file, bool replace, byte[] bytes, Action<string>? afterWrite, Action<string>? beforeMove = null)
+    {
+        string? partial = null;
+        try
+        {
+            var full = Path.GetFullPath(file);
+            partial = PartialIn(Path.GetDirectoryName(full)!);
+            WriteChecked(partial, bytes, afterWrite);
+            beforeMove?.Invoke(partial);
+            try
+            {
+                File.Move(partial, full, overwrite: replace);
+            }
+            catch (IOException ex) when (!replace && Path.Exists(full))
+            {
+                throw new SaveBackupException(CardTexts.ExportFileThere, ex);
+            }
+
+            return full;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or SaveBackupException)
+        {
+            if (partial is not null)
+            {
+                TryDelete(partial);
+            }
+
+            throw Failed(ex, partial, Path.GetFileName(file));
         }
     }
 
@@ -139,6 +186,16 @@ internal static class BackupFiles
             return false;
         }
     }
+
+    // A write's failure, its message naming the file by its own name, never by the one it was written under.
+    private static SaveBackupException Failed(Exception ex, string? partial, string name)
+    {
+        var message = partial is null ? ex.Message : ex.Message.Replace(Path.GetFileName(partial), name, StringComparison.OrdinalIgnoreCase);
+        return ex is SaveBackupException failed && message == ex.Message ? failed : new SaveBackupException(message, ex);
+    }
+
+    // A file still being written in a directory, under a name no other file has anywhere, and no longer than any name fits.
+    private static string PartialIn(string directory) => Path.Combine(directory, Guid.NewGuid().ToString("N") + Partial);
 
     /// <summary>The first name in <paramref name="directory"/> no file or folder has: the stem, then " (2)", " (3)" and on.</summary>
     internal static string FreePath(string directory, string stem, string extension)

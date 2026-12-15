@@ -291,10 +291,14 @@ public sealed class ArtworkViewModel : ObservableObject, IDisposable
         var sending = false;
         try
         {
-            // Loadout Bay's turn for the send's connection: while another page uses it, the status says so, with Cancel.
-            var shown = Status;
-            var waiting = new Progress<BayUse?>(holder =>
-                Status = holder is { } other ? PageStatus.WaitingFor(other, BayUse.Artwork) : shown);
+            // Loadout Bay's turn for the send's connection: while another page uses it, Cancel stops the wait, and the status
+            // says so once it has lasted about a second (TurnWait).
+            PageStatus? shown = null;
+            var waiting = new TurnWait(null, holder =>
+            {
+                shown ??= Status;
+                Status = holder is { } other ? PageStatus.WaitingFor(other, BayUse.Artwork) : shown;
+            });
             ArtworkSendResult result;
             using (await _turn.TakeAsync(BayUse.Artwork, waiting, work.Token))
             {
