@@ -584,6 +584,22 @@ public sealed class CardPaneTests
     }
 
     [Fact]
+    public void ShowAllNeverSharesAnAccessKeyWithACardsHeadingLinksWhenItsChangeDidntFinish()
+    {
+        // The review of fix round 10b's Minor 1: "Show a_ll" took L, which a memory card's "_Leave a change as it is…" has.
+        foreach (var pane in new[]
+        {
+            CardPane.Of(Slot(0, Ready(2, 3_412, 8_000)) with { WayOut = true }),
+            CardPane.Of(Opl(Ready(1, 7_000, 8_000, ImageFacts(CardKind.OplOnHdd), CardTexts.DriveNotPutRight)) with { WayOut = true }),
+        })
+        {
+            List<string> labels = [.. pane.Links.Select(link => link.Label), CardTexts.ShowAllLink, CardTexts.ShowTheBackupsButton];
+            var keys = labels.Select(QuestionKeys.Of).OfType<char>().ToList();
+            Assert.True(keys.Count == keys.Distinct().Count(), string.Join(" | ", labels));
+        }
+    }
+
+    [Fact]
     public void AChangeThatDidntFinishOffersItsWayOutAtTheCard()
     {
         // C17-4: OPL's card only read for a change that didn't finish, with a way out: Use the card as it is….

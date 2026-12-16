@@ -29,7 +29,7 @@ public sealed class CardActionsTests : IDisposable
 
     private const string StayOn = "Leave the PS2 on until Loadout says it's done.";
 
-    private const string Box = "_Delete it from memory card 1 once copied (a backup stays on this PC)";
+    private const string Box = "D_elete it from memory card 1 once copied (a backup stays on this PC)";
 
     // Loadout Bay's words when the PS2 is gone (Tester H's H-50).
     private const string Unreachable =
@@ -400,14 +400,14 @@ public sealed class CardActionsTests : IDisposable
         var (_, running) = Card(Mcd002, CardKind.Pcsx2File, 3000, [kh2], where: "Slot 2", readOnly: CardTexts.Pcsx2Running);
         plan = await CopyAsync(running, [Row(kh2, hashed: true)], [card2]);
         Assert.Equal(
-            new CardCheck("_Delete it from PCSX2's Mcd002 once copied (a backup stays on this PC)", false, "Save your game and close PCSX2 first: it keeps its memory cards open while it runs."),
+            new CardCheck("D_elete it from PCSX2's Mcd002 once copied (a backup stays on this PC)", false, "Save your game and close PCSX2 first: it keeps its memory cards open while it runs."),
             plan.Question.Check);
 
         // A folder another tab owns.
         var (_, card1) = Card(Card1, CardKind.Ps2Slot, 3000, [kh2, opl]);
         plan = await CopyAsync(card1, [Row(kh2, hashed: false), Row(opl, hashed: false)], [oplCard]);
         Assert.Equal(
-            new CardCheck("_Delete them from memory card 1 once copied (a backup stays on this PC)", false, "OPL keeps its settings in this folder. The OPL's settings tab changes them."),
+            new CardCheck("D_elete them from memory card 1 once copied (a backup stays on this PC)", false, "OPL keeps its settings in this folder. The OPL's settings tab changes them."),
             plan.Question.Check);
 
         // From a whole-card backup, which may go back to the card it came from: no box.
@@ -617,6 +617,80 @@ public sealed class CardActionsTests : IDisposable
     }
 
     [Fact]
+    public async Task AnotherGamesOplCardIsNamedAsTheListsNameItsGamesAndTheSavesGameByItsTitle()
+    {
+        // I2 and J1: without Loadout's title list, the card's game is named as the card list names the card (the installed
+        // game's name), and the save's game by its installed name too, never the save's own title; a game with no name at all
+        // is its disc ID.
+        var kh2 = Save(Kh2Folder, "LOADOUT TEST 61", 184);
+        var (_, source) = Card(Card1, CardKind.Ps2Slot, 3000, [kh2]);
+        var (_, oplFfx) = Card(OplFfx with { Name = "GRAND THEFT AUTO III" }, CardKind.OplOnHdd, 7000, [], games: [FfxDisc]);
+        CardGame[] installed = [new(Kh2Disc, "Micro Machines v4", null), new(FfxDisc, "GRAND THEFT AUTO III", "SLUS_203.12_0")];
+
+        var plan = await CardActions.PlanCopyAsync(new CopyFrom(source, null), [Row(kh2, hashed: false)], [oplFfx], null, installed, _ => null, null, CancellationToken.None);
+        Assert.EndsWith(
+            "Only GRAND THEFT AUTO III uses this card, so Micro Machines v4 won't see the save there. Give memory cards… on Installed Games gives Micro Machines v4 a card of its own.",
+            plan.Question.Show!(0, false).Note,
+            StringComparison.Ordinal);
+
+        // With Loadout's titles, the save's game by its title, the card's by the installed game's name.
+        plan = await CardActions.PlanCopyAsync(new CopyFrom(source, null), [Row(kh2, hashed: false)], [oplFfx], null, installed, Titles, null, CancellationToken.None);
+        Assert.EndsWith("Only GRAND THEFT AUTO III uses this card, so Kingdom Hearts II won't see the save there. Give memory cards… on Installed Games gives Kingdom Hearts II a card of its own.", plan.Question.Show!(0, false).Note, StringComparison.Ordinal);
+
+        // Neither installed nor in the title list: the list names the card by its own name, so the game by its disc ID.
+        (_, oplFfx) = Card(OplFfx with { Name = "SLUS_203.12_0" }, CardKind.OplOnHdd, 7000, [], games: [FfxDisc]);
+        plan = await CardActions.PlanCopyAsync(new CopyFrom(source, null), [Row(kh2, hashed: false)], [oplFfx], null, [], _ => null, null, CancellationToken.None);
+        Assert.EndsWith("Only the game SLUS-20312 uses this card, so the game SLUS-21005 won't see the save there.", plan.Question.Show!(0, false).Note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnotherGamesOplCardOnADriveIsNamedAsTheListNamesIt()
+    {
+        // 10a's review I2: the drive's own games name its cards in the list ("Final Fantasy X"), which the PS2's installed games,
+        // all Copy to… has, don't hold; with no title list either, the warning names the card's game as the list does.
+        var kh2 = Save(Kh2Folder, Kh2, 184);
+        var (_, source) = Card(Card1, CardKind.Ps2Slot, 3000, [kh2]);
+        var (_, driveFfx) = Card(DriveFfx, CardKind.OplOnDrive, 6000, [], where: "USBSTICK (X:)", games: [FfxDisc]);
+
+        var plan = await CardActions.PlanCopyAsync(new CopyFrom(source, null), [Row(kh2, hashed: false)], [driveFfx], null, [], _ => null, null, CancellationToken.None);
+
+        Assert.EndsWith("Only Final Fantasy X uses this card, so the game SLUS-21005 won't see the save there.", plan.Question.Show!(0, false).Note, StringComparison.Ordinal);
+
+        // A card of the second slot ("Final Fantasy X (slot 2)" in the list) names the game alone.
+        (_, driveFfx) = Card(DriveFfx with { Name = "Final Fantasy X (slot 2)", FileStem = "OPL SLUS_203.12_1" }, CardKind.OplOnDrive, 6000, [], where: "USBSTICK (X:)", games: [FfxDisc]);
+        plan = await CardActions.PlanCopyAsync(new CopyFrom(source, null), [Row(kh2, hashed: false)], [driveFfx], null, [], _ => null, null, CancellationToken.None);
+        Assert.Contains("Only Final Fantasy X uses this card", plan.Question.Show!(0, false).Note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task BackupsThatWouldReadAlikeInAPickerSayWhenTheyWereBackedUp()
+    {
+        // I4: two backups saved at the same time with the same size each add when they were backed up; the others don't.
+        var backups = Backups();
+        backups.BackUp(Save(Kh2Folder, Kh2, 184, seed: 3, saved: Nov20), Card1, Kh2);
+        _clock.Now = _clock.Now.AddHours(1);
+        backups.BackUp(Save(Kh2Folder, Kh2, 184, seed: 4, saved: Nov20), Card1, Kh2);
+        _clock.Now = _clock.Now.AddHours(1);
+        backups.BackUp(Save(Kh2Folder, Kh2, 190, seed: 5, saved: Nov27), Card1, Kh2);
+        var list = backups.Of(Kh2Folder, Card1);
+        string[] expected =
+        [
+            "Saved 27 Nov 2026, 14:05 · 190 KB",
+            "Saved 20 Nov 2026, 21:30 · backed up " + CardTexts.When(list[1].Made) + " · 184 KB",
+            "Saved 20 Nov 2026, 21:30 · backed up " + CardTexts.When(list[2].Made) + " · 184 KB · the oldest",
+        ];
+
+        Assert.Equal(expected, CardActions.PlanRestore(backups, null, Kh2Folder, Card1, Titles).Question.Picker!.Options);
+        var saved = Assert.Single(backups.AllSaves());
+        var (_, card2) = Card(Card2, CardKind.Ps2Slot, 6100, []);
+        var copy = await CardActions.PlanCopyAsync(new CopyFrom(null, backups) { BackedUp = [saved] }, [CardActions.BackupRow(saved)], [card2], null, [], Titles, null, CancellationToken.None);
+        Assert.Equal(expected, copy.Question.FirstPicker!.Options);
+        Assert.Equal(
+            [expected[0], expected[1], expected[2].Replace(" · the oldest", " · the oldest, always kept", StringComparison.Ordinal)],
+            CardActions.PlanKeep(backups, Kh2Folder, Card1, Kh2).Question.Picker!.Options);
+    }
+
+    [Fact]
     public async Task MovingSaysSoAndSavesAlreadyThereAreDeletedAtTheSource()
     {
         // The owner's call 8: ticked, "Move … to another card" and "_Move"; with every save on the card picked already, the
@@ -628,7 +702,7 @@ public sealed class CardActionsTests : IDisposable
 
         var plan = await CopyAsync(source, [Row(kh2, hashed: true)], [card2, oplKh2]);
 
-        Assert.Equal(new CardCheck("_Delete it from PCSX2's Mcd001 once copied (a backup stays on this PC)", true, null), plan.Question.Check);
+        Assert.Equal(new CardCheck("D_elete it from PCSX2's Mcd001 once copied (a backup stays on this PC)", true, null), plan.Question.Check);
         var there = plan.Targets.ToList().IndexOf(oplKh2);
         Assert.False(plan.Question.Show!(there, false).CanConfirm);
         var deletes = plan.Question.Show(there, true);
@@ -642,6 +716,48 @@ public sealed class CardActionsTests : IDisposable
 
         var moves = plan.Question.Show(plan.Targets.ToList().IndexOf(card2), true);
         Assert.Equal(("_Move", "Move KINGDOM HEARTS II to another card"), (moves.Confirm, moves.Title));
+    }
+
+    [Fact]
+    public async Task CopyTosBoxNeverSharesAnAccessKeyWithItsButtons()
+    {
+        // Tester I's I8: with every save on the card picked already, ticking the box makes Confirm "_Delete from …"; a box with
+        // D too took Alt+D to that button, and Enter then deleted the save from its card. For every card picked, ticked or not.
+        var kh2 = Save(Kh2Folder, Kh2, 184);
+        var (_, source) = Card(Mcd001, CardKind.Pcsx2File, 3000, [kh2], where: "Slot 1");
+        var (_, card2) = Card(Card2, CardKind.Ps2Slot, 6100, []);
+        var (_, oplKh2) = Card(OplKh2, CardKind.OplOnHdd, 7910, [kh2], games: [Kh2Disc]);
+
+        var plan = await CopyAsync(source, [Row(kh2, hashed: true)], [card2, oplKh2]);
+
+        Assert.Equal("_Delete from PCSX2's Mcd001", plan.Question.Show!(plan.Targets.ToList().IndexOf(oplKh2), true).Confirm);
+        Assert.Empty(QuestionKeys.Twice(plan.Question));
+
+        // From Backups on this PC, with its Backup picker.
+        var backups = Backups();
+        backups.BackUp(kh2, Card1, Kh2);
+        var saved = Assert.Single(backups.AllSaves());
+        plan = await CardActions.PlanCopyAsync(new CopyFrom(null, backups) { BackedUp = [saved] }, [CardActions.BackupRow(saved)], [card2], null, [], Titles, null, CancellationToken.None);
+        Assert.NotNull(plan.Question.FirstPicker);
+        Assert.Empty(QuestionKeys.Twice(plan.Question));
+
+        // 10b's review Minor 2: a card picked that holds a newer one ("_Replace the newer one"), ticked and not.
+        var (_, newer) = Card(Card2, CardKind.Ps2Slot, 6100, [Save(Kh2Folder, Kh2, 184, seed: 7, saved: Dec1)]);
+        plan = await CopyAsync(source, [Row(kh2, hashed: true)], [newer]);
+        Assert.Contains(QuestionKeys.Shown(plan.Question), labels => labels[0] == CardTexts.ReplaceNewerConfirm(1));
+        Assert.Empty(QuestionKeys.Twice(plan.Question));
+
+        // And Keep a backup…'s views: one kept now ("_Stop keeping it") and one not ("_Keep it").
+        _clock.Now = _clock.Now.AddHours(1);
+        backups.BackUp(Save(Kh2Folder, Kh2, 184, seed: 8, saved: Dec1), Card1, Kh2);
+        _clock.Now = _clock.Now.AddHours(1);
+        backups.BackUp(Save(Kh2Folder, Kh2, 184, seed: 9, saved: Dec1.AddHours(1)), Card1, Kh2);
+        Assert.True(backups.Keep(backups.Of(Kh2Folder, Card1)[1], keep: true));
+        var keep = CardActions.PlanKeep(backups, Kh2Folder, Card1, Kh2).Question;
+        var shown = QuestionKeys.Shown(keep).Select(labels => labels[0]).ToList();
+        Assert.Contains(CardTexts.KeepConfirm, shown);
+        Assert.Contains(CardTexts.StopKeepingConfirm, shown);
+        Assert.Empty(QuestionKeys.Twice(keep));
     }
 
     [Fact]
@@ -928,6 +1044,23 @@ public sealed class CardActionsTests : IDisposable
         Assert.False(same.CanConfirm);
         Assert.Equal(new RestoreChoice(opl, plan.Backups[1]), plan.Choice(1, false));
         Assert.Null(plan.Choice(0, false));
+    }
+
+    [Fact]
+    public void RestoreNamesASaveWithoutATitleByItsGamesTitleElseItsBackupsNeverItsFolder()
+    {
+        // J3: an incomplete save kept on the card has no icon.sys, so the card's row has no title of its own.
+        const string Folder = "BASLUS-21402LT64";
+        var backups = Backups();
+        var save = Save(Folder, "Loadout test 64", 184, seed: 1, saved: Nov20);
+        backups.BackUp(save, Card1, null);
+        var (_, card) = Card(Card1, CardKind.Ps2Slot, 3000, [save with { Files = [save.Files[1]] }]);
+
+        Assert.Equal("Restore an earlier Loadout test 64?", CardActions.PlanRestore(backups, card, Folder, Card1, Titles).Question.Title);
+        Assert.Equal(
+            "Restore an earlier Micro Machines v4?",
+            CardActions.PlanRestore(backups, card, Folder, Card1, disc => disc.Canonical == "SLUS-21402" ? "Micro Machines v4" : null).Question.Title);
+        Assert.Equal("Restore Loadout test 64?", CardActions.PlanRestore(backups, null, Folder, Card1, Titles).Question.Title);
     }
 
     [Fact]

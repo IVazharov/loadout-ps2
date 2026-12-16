@@ -116,7 +116,7 @@ public sealed partial class CardJobRunner
                 }
                 catch (SaveBackupException ex)
                 {
-                    unwritten = new SaveBackupException(CardTexts.ExportNotWritten(title, choice.To.Name, ex.Message), ex);
+                    unwritten = new SaveBackupException(CardTexts.ExportNotWritten(title, choice.To.Name, ExportFailure(ex, choice.To) ?? ex.Message), ex);
                     throw unwritten;
                 }
 
@@ -167,6 +167,44 @@ public sealed partial class CardJobRunner
         catch (InvalidDataException ex)
         {
             return (null, ex.Message);
+        }
+    }
+
+    // I1 (fix round 10c): Windows' common failures of an export's write in Loadout's words: a full disk names the drive as
+    // the tab does ("USBSTICK (X:) is full") when it is a removable one with a label, else the disk that holds the place; a
+    // file another program holds, the place; a folder gone, that folder. Null for any other failure.
+    private static string? ExportFailure(Exception failure, ExportPlace to)
+    {
+        var folder = to.IsFolder ? to.Path : Path.GetDirectoryName(Path.GetFullPath(to.Path)) ?? to.Path;
+        var gone = false;
+        for (var each = failure; each is not null; each = each.InnerException)
+        {
+            // ERROR_PATH_NOT_FOUND (3): the folder is gone.
+            gone |= each is DirectoryNotFoundException || each.HResult == unchecked((int)0x80070003);
+        }
+
+        return gone ? CardTexts.WindowsFailure(failure, Path.GetFileName(Path.TrimEndingDirectorySeparator(folder))) : CardTexts.WindowsFailure(failure, to.Name, DriveName(folder));
+    }
+
+    // A removable drive as the tab names it, "USBSTICK (X:)"; null for another disk, or one that can't be asked now.
+    private static string? DriveName(string path)
+    {
+        try
+        {
+            var root = Path.GetPathRoot(Path.GetFullPath(path));
+            if (string.IsNullOrEmpty(root))
+            {
+                return null;
+            }
+
+            var drive = new DriveInfo(root);
+            return drive is { IsReady: true, DriveType: DriveType.Removable } && drive.VolumeLabel.Length > 0
+                ? drive.VolumeLabel + " (" + Path.TrimEndingDirectorySeparator(root) + ")"
+                : null;
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return null;
         }
     }
 }

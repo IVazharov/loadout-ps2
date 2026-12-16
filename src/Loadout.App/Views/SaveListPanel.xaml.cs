@@ -129,10 +129,11 @@ public partial class SaveListPanel : UserControl
     private void ShowAll_OnClick(object sender, RoutedEventArgs e) => FocusSaves();
 
     // That no save matches the filter box is told to a screen reader, as the keyboard is in the box: WPF tells it of a live
-    // region's change only when asked to. Once the text is in its place.
+    // region's change only when asked to. Once the text is in its place, and only as the list empties, not again at each letter
+    // typed (Tester I's I5; Core's ShownSaves.JustEmptied).
     private void SaveListText_TargetUpdated(object? sender, DataTransferEventArgs e)
     {
-        if (sender is not TextBlock text || DataContext is not CardsTabViewModel { NoSaveMatches: true })
+        if (sender is not TextBlock text || DataContext is not CardsTabViewModel { NoSaveMatches: true, SaveListJustEmptied: true })
         {
             return;
         }
@@ -230,6 +231,7 @@ public partial class SaveListPanel : UserControl
         }
 
         var dropped = false;
+        Task? copying = null;
         try
         {
             if (saves.Files.Count > 0 && !letGo.IsCancellationRequested && Mouse.LeftButton == MouseButtonState.Pressed)
@@ -237,7 +239,9 @@ public partial class SaveListPanel : UserControl
                 var data = new DataObject();
                 data.SetFileDropList([.. saves.Files]);
                 data.SetData(OwnDrag, true);
-                dropped = DragDrop.DoDragDrop(SaveList, data, DragDropEffects.Copy) != DragDropEffects.None;
+
+                // File Explorer copies them on its own thread, its questions too, so Loadout goes on at the drop (I1).
+                (dropped, copying) = SaveDragOut.Drag(data, DragDropEffects.Copy);
             }
         }
         catch (System.Runtime.InteropServices.COMException)
@@ -246,7 +250,7 @@ public partial class SaveListPanel : UserControl
         }
         finally
         {
-            tab.DragEnded(saves, dropped);
+            tab.DragEnded(saves, dropped, copying);
         }
     }
 

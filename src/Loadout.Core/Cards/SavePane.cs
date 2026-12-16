@@ -219,6 +219,7 @@ public static class SavePane
         var restore = busy ?? wholeCard ?? locked
             ?? (selected.Count > 1 ? CardTexts.RestoreOneSave
             : none || input.Backups is null || Differs(selected[0], input.Backups) ? null
+            : input.Backups.Count == 0 ? CardTexts.RestoreNoBackup
             : OnlyIncomplete(selected[0], input.Backups) is > 0 and var marked ? CardTexts.RestoreOnlyIncomplete(marked)
             : CardTexts.RestoreNoneDiffers);
 

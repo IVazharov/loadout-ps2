@@ -119,7 +119,7 @@ public sealed class DragLeftOutTests : IDisposable
         var files = await _drag.WriteAsync(card, taken, CancellationToken.None);
         var leftOut = DragLeftOut.Of(rows, taken, files, _backups.IsIncomplete, TimeZoneInfo.Local);
         Assert.Equal(rows.Count, files.Count + leftOut.Count);
-        SaveDrag.Ended(files, dropped: false);
+        await _drag.Ended(files, dropped: false);
         return leftOut;
     }
 

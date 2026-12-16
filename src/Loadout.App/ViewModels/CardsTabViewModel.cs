@@ -172,6 +172,7 @@ public sealed partial class CardsTabViewModel : ObservableObject, ISetupTab, IDi
     public void Dispose()
     {
         _disposed = true;
+        _pcsx2Timer?.Stop();
         StopContents();
         _driveStop?.Cancel();
         _driveStop = null;

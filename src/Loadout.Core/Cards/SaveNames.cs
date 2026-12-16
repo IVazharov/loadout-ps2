@@ -1,5 +1,6 @@
 using Loadout.Bay;
 using Loadout.Core;
+using Loadout.Persistence;
 
 namespace Loadout.Cards;
 
@@ -51,6 +52,29 @@ public static class SaveNames
         }
 
         return DiscIdOf(folder) is { } disc && titleOf(disc) is { } title && !string.IsNullOrWhiteSpace(title) ? title : BayWire.NameText(folder);
+    }
+
+    /// <summary>
+    /// Restore…'s name for a save (task 18's fix round 10a, J3): the title in its <c>icon.sys</c> on the card; for one not on
+    /// the card, the first backup's title (<paramref name="backups"/>, newest first); else Loadout's title for the disc ID in
+    /// its folder's name, else the first backup's title other than the folder's name. The folder's name only when none has
+    /// another (an incomplete save kept on the card has no <c>icon.sys</c>).
+    /// </summary>
+    public static string RestoreTitle(SaveRow? row, IReadOnlyList<SaveBackupRecord> backups, Func<DiscId, string?> titleOf)
+    {
+        ArgumentNullException.ThrowIfNull(backups);
+        ArgumentNullException.ThrowIfNull(titleOf);
+        if (!string.IsNullOrWhiteSpace(row?.Sys?.Title))
+        {
+            return row.Sys.Title;
+        }
+
+        var folder = row?.Folder ?? backups[0].Folder;
+        var text = BayWire.NameText(folder);
+        bool Named(string? title) => !string.IsNullOrWhiteSpace(title) && title != text;
+        return row is null && Named(backups[0].Title) ? backups[0].Title
+            : DiscIdOf(folder) is { } disc && titleOf(disc) is { } game && Named(game) ? game
+            : backups.Select(backup => backup.Title).FirstOrDefault(Named) ?? text;
     }
 
     private static string LettersAndDigits(string text) => string.Concat(text.Where(char.IsLetterOrDigit));

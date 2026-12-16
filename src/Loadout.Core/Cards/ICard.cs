@@ -49,6 +49,13 @@ public sealed record SaveRead(string Folder, SaveContent? Save, string? Problem)
     /// card's reads stop there (<see cref="RealCard.ReadSavesAsync"/>).
     /// </summary>
     internal bool Swapped { get; init; }
+
+    /// <summary>
+    /// True when the card itself, its file, couldn't be read for this save: <see cref="Problem"/> then says why in Loadout's
+    /// words (<see cref="CardTexts.WindowsFailure"/>), which a save left out as the one there can't be backed up first gives
+    /// too (task 18's fix round 10c, I1).
+    /// </summary>
+    public bool CardFailed { get; init; }
 }
 
 /// <summary>
@@ -81,6 +88,12 @@ public enum CardState
 public sealed record SaveRowFile(string Name, long Size, DateTime? Modified);
 
 /// <summary>
+/// An entry of a save's tree as its card lists it: its path below the save (<c>DATA/x.bin</c>, a byte a character), a
+/// folder's ending in '/' with no size, a file's with its size.
+/// </summary>
+public sealed record SaveTreeEntry(string Path, long? Size);
+
+/// <summary>
 /// A top folder of a card, as the save list shows it: its <c>icon.sys</c> (null without one, or for one Loadout can't
 /// read: <see cref="Files"/> tells which), the room it takes in KB, when it was saved (UTC), its files, and a problem that
 /// keeps it from being copied. The PS2's browser shows a folder whose files have no <c>icon.sys</c> as Corrupted Data.
@@ -98,6 +111,13 @@ public sealed record SaveRow(string Folder, IconSys? Sys, int Kb, DateTime? Modi
 
     /// <summary>False when Loadout can't delete it.</summary>
     public bool CanDelete { get; init; } = true;
+
+    /// <summary>
+    /// For a save with a folder inside on a memory card in the PS2, every file and folder in it as the card lists them; null
+    /// for another, and for one part of which couldn't be listed. A whole-card backup built from reads holds such a save
+    /// only with this same tree (task 18's fix round 10a, J4).
+    /// </summary>
+    public IReadOnlyList<SaveTreeEntry>? Tree { get; init; }
 
     /// <summary>
     /// True for the second or a later folder of one name on its card (a card only another program makes). A card gives a save

@@ -1,6 +1,10 @@
 namespace Loadout.Cards;
 
-/// <summary>News that isn't the running job's never takes the place of the job's line (fix round 9b): it waits for the job's end.</summary>
+/// <summary>
+/// News that isn't the running job's never takes the place of the job's line (fix round 9b): it waits for the job's end. It
+/// never joins the job's news as its second line either (Tester J's J5, fix round 10b): once the job's news has had its moment,
+/// the held one follows on its own, with its own kind, or only stays in Logs when newer news came meanwhile.
+/// </summary>
 public sealed class HeldNewsTests
 {
     private static readonly CardNews Gone = CardTexts.NotThereAnyMore(@"C:\PCSX2\memcards\Mcd001.ps2");
@@ -10,47 +14,54 @@ public sealed class HeldNewsTests
         Link = new CardNewsLink(CardNewsLinkKind.ShowCard, "Show memory card 1"),
     };
 
+    // Whatever object stands for the news shown, as the page's status does.
+    private readonly object _copiedShown = new();
+
     private readonly HeldNews _held = new();
 
     [Fact]
     public void WhileNothingRunsNewsShowsAtOnce()
     {
         Assert.Same(Gone, _held.Tell(Gone, runs: false));
-        Assert.Null(_held.Rest());
-        Assert.Same(Copied, _held.Ended(Copied));
+        Assert.False(_held.Any);
+        Assert.Null(_held.Next(null));
     }
 
     [Fact]
-    public void WhileAJobRunsItIsHeldAndComesAfterTheJobsOwnNews()
+    public void WhileAJobRunsItIsHeldAndFollowsTheJobsOwnNewsOnItsOwn()
     {
         // "Leave the card in the PS2 ..." stays.
         Assert.Null(_held.Tell(Gone, runs: true));
+        Assert.True(_held.Any);
 
-        // The job's outcome and its link stay first.
-        var shown = _held.Ended(Copied);
-        Assert.Equal((CardNewsKind.Ok, "2 saves copied to memory card 1", "They're on PCSX2's Mcd002 as well. Mcd001.ps2 isn't there any more."), (shown.Kind, shown.Headline, shown.Detail));
-        Assert.Same(Copied.Link, shown.Link);
+        // The job's news shows as it is; what was held follows it, once that had its moment, as news of its own kind.
+        _held.Follow(_copiedShown);
+        Assert.True(_held.Any);
+        var next = _held.Next(_copiedShown);
+        Assert.Same(Gone, next);
+        Assert.Equal(CardNewsKind.Warn, next!.Kind);
 
         // Once.
-        Assert.Same(Copied, _held.Ended(Copied));
-        Assert.Null(_held.Rest());
+        Assert.False(_held.Any);
+        Assert.Null(_held.Next(_copiedShown));
+        Assert.True(HeldNews.Moment >= TimeSpan.FromSeconds(3));
     }
 
     [Fact]
-    public void AFailureToldMeanwhileStaysFirst()
+    public void NewerNewsThanTheJobsLeavesItInLogsOnly()
     {
-        // The job failed: how it ended stays the headline, with its kind.
-        var failed = new CardNews(CardNewsKind.Error, "Nothing was copied", "The PS2 didn't answer");
+        // A failure, a drive's card put right, another job's news: told after the job's, it isn't covered by older news.
         Assert.Null(_held.Tell(Gone, runs: true));
-        var shown = _held.Ended(failed);
-        Assert.Equal((CardNewsKind.Error, "Nothing was copied", "The PS2 didn't answer. Mcd001.ps2 isn't there any more."), (shown.Kind, shown.Headline, shown.Detail));
+        _held.Follow(_copiedShown);
+        Assert.Null(_held.Next(new object()));
+        Assert.False(_held.Any);
+        Assert.Null(_held.Next(_copiedShown));
 
-        // News of the tab's that came by itself meanwhile, a drive's card put right among them, keeps its place the same way.
-        Assert.Equal("Plug the drive in again. Mcd001.ps2 isn't there any more.", CardTexts.AfterNews("Plug the drive in again.", Gone));
-        Assert.Equal("Mcd001.ps2 isn't there any more.", CardTexts.AfterNews(string.Empty, Gone));
-
-        // Asked for again before that news was read: said once.
-        Assert.Equal("Plug the drive in again. Mcd001.ps2 isn't there any more.", CardTexts.AfterNews("Plug the drive in again. Mcd001.ps2 isn't there any more.", Gone));
+        // The same words told again are newer news too.
+        Assert.Null(_held.Tell(Gone, runs: true));
+        _held.Follow(Copied);
+        Assert.Null(_held.Next(Copied with { }));
+        Assert.False(_held.Any);
     }
 
     [Fact]
@@ -58,42 +69,43 @@ public sealed class HeldNewsTests
     {
         Assert.Null(_held.Tell(Gone, runs: true));
         Assert.True(_held.Any);
-        Assert.Same(Gone, _held.Rest());
+        Assert.Same(Gone, _held.Next(null));
         Assert.False(_held.Any);
-        Assert.Null(_held.Rest());
+        Assert.Null(_held.Next(null));
     }
 
     [Fact]
-    public void ItJoinsOnlyNewsToldSinceItWasHeld()
+    public void ItComesAfterOnlyNewsToldSinceItWasHeld()
     {
         // The tab's news from before another tab's save began is minutes old by its end: what was held meanwhile isn't about it.
         var older = new CardNews(CardNewsKind.Ok, "2 saves copied to memory card 1", string.Empty);
         Assert.Null(_held.Tell(Gone, runs: true, there: older));
-        Assert.False(_held.JoinsAfter(older));
-        Assert.False(_held.JoinsAfter(null));
+        Assert.False(_held.ComesAfter(older));
+        Assert.False(_held.ComesAfter(null));
 
         // News told meanwhile, the same words among it, such as the same copy made again: after it, also once more was held.
         var since = older with { };
-        Assert.True(_held.JoinsAfter(since));
+        Assert.True(_held.ComesAfter(since));
         Assert.Null(_held.Tell(CardTexts.NotThereAnyMore(@"D:\Mcd002.ps2"), runs: true, there: since));
-        Assert.True(_held.JoinsAfter(since));
-        Assert.False(_held.JoinsAfter(older));
+        Assert.True(_held.ComesAfter(since));
+        Assert.False(_held.ComesAfter(older));
 
         // The next time goes by the news there then.
-        Assert.NotNull(_held.Rest());
+        Assert.NotNull(_held.Next(null));
+        Assert.NotNull(_held.Next(null));
         Assert.Null(_held.Tell(Gone, runs: true, there: since));
-        Assert.False(_held.JoinsAfter(since));
-        Assert.True(_held.JoinsAfter(older));
+        Assert.False(_held.ComesAfter(since));
+        Assert.True(_held.ComesAfter(older));
 
         // With none there as it was held, any is newer.
-        _held.Rest();
+        _held.Next(null);
         Assert.Null(_held.Tell(Gone, runs: true, there: null));
-        Assert.True(_held.JoinsAfter(older));
+        Assert.True(_held.ComesAfter(older));
         Assert.Same(Gone, _held.Tell(Gone, runs: false, there: older));
     }
 
     [Fact]
-    public void SeveralAreEachSaidOnceInTheirOrder()
+    public void SeveralFollowOneAnotherEachOnceInTheirOrderEachWithItsKind()
     {
         var other = CardTexts.NotThereAnyMore(@"D:\Mcd002.ps2");
         var leftOut = CardTexts.LeftOutOfDrag([("FINAL FANTASY X", true)]);
@@ -102,13 +114,16 @@ public sealed class HeldNewsTests
             Assert.Null(_held.Tell(news, runs: true));
         }
 
-        var shown = _held.Rest()!;
-        Assert.Equal(
-            (CardNewsKind.Warn, "Mcd001.ps2 isn't there any more", "Mcd002.ps2 isn't there any more. 1 save was left out. FINAL FANTASY X may be incomplete. Export\u2026 saves it."),
-            (shown.Kind, shown.Headline, shown.Detail));
+        _held.Follow(_copiedShown);
+        Assert.Same(Gone, _held.Next(_copiedShown));
 
-        // After news without a detail, as an export's.
-        _held.Tell(Gone, runs: true);
-        Assert.Equal("Mcd001.ps2 isn't there any more.", _held.Ended(new CardNews(CardNewsKind.Ok, "3 saves exported to My saves", string.Empty)).Detail);
+        // Each follows the one shown before it, never joined to it.
+        _held.Follow(Gone);
+        Assert.Same(other, _held.Next(Gone));
+        _held.Follow(other);
+        var last = _held.Next(other);
+        Assert.Same(leftOut, last);
+        Assert.Equal(leftOut.Kind, last!.Kind);
+        Assert.False(_held.Any);
     }
 }

@@ -19,11 +19,13 @@ public static partial class CardTexts
     public const string MoveConfirm = "_Move";
 
     /// <summary>
-    /// Copy to…'s CheckBox, off each time the dialog opens, its access key D: "_Delete them from memory card 1 once copied (a
-    /// backup stays on this PC)", "it" for one save, the source card's sentence name (the owner's call 8; for the UX review).
+    /// Copy to…'s CheckBox, off each time the dialog opens: "D_elete them from memory card 1 once copied (a backup stays on
+    /// this PC)", "it" for one save, the source card's sentence name (the owner's call 8; for the UX review). Its access key E
+    /// is clear of the dialog's buttons, Copy's C, Move's M and the delete-only move's "_Delete from …" D, so Alt+D never
+    /// lands on that button while the box is meant (Tester I's I8, fix round 10b).
     /// </summary>
     public static string DeleteAfterBox(int count, string source) =>
-        "_Delete " + (count == 1 ? "it" : "them") + " from " + source + " once copied (a backup stays on this PC)";
+        "D_elete " + (count == 1 ? "it" : "them") + " from " + source + " once copied (a backup stays on this PC)";
 
     /// <summary>Copy to…'s title with its box ticked: "Move 2 saves to another card" / "Move KINGDOM HEARTS II to another card" (the owner's call 8; for the UX review).</summary>
     public static string MoveTitle(IReadOnlyList<string> titles) => "Move " + What(titles) + " to another card";
@@ -70,6 +72,9 @@ public static partial class CardTexts
         var who = saveGames.Count == 1 ? saveGames[0] + " won't see " + (saves == 1 ? "the save" : "the saves") : "their games won't see the saves";
         return users + ", so " + who + " there." + (giveCardTo is null ? string.Empty : " Give memory cards… on Installed Games gives " + giveCardTo + " a card of its own.");
     }
+
+    /// <summary>A game Loadout has no name for, in a sentence: "the game SLUS-21269" (task 18's fix round 10a, I2 and J1).</summary>
+    public static string TheGame(Loadout.Core.DiscId disc) => "the game " + disc.Canonical;
 
     /// <summary>A Copy to… option's place for OPL's game card on the PS2: "Kingdom Hearts II · OPL's card on the PS2 · …".</summary>
     public const string OplOnPs2 = "OPL's card on the PS2";
@@ -664,10 +669,13 @@ public static partial class CardTexts
 
     /// <summary>
     /// A Restore… option, newest first: "Saved 27 Nov 2026, 14:05 · 184 KB · the same as on the card"; the save's first backup,
-    /// last, "… · the oldest" (the owner's "newest 5 + the oldest"; the UX review's UX-032).
+    /// last, "… · the oldest" (the owner's "newest 5 + the oldest"; the UX review's UX-032). With <paramref name="backedUp"/>,
+    /// for a backup that would read as another of the picker, when it was backed up: "Saved 14 May 2004, 09:45 · backed up 15
+    /// Dec 2026, 19:02 · 62 KB" (task 18's fix round 10a, I4).
     /// </summary>
-    public static string RestoreOption(DateTime saved, int kb, bool asOnCard, bool first) =>
-        "Saved " + When(saved) + " · " + Kb(kb) + (asOnCard ? " · the same as on the card" : string.Empty) + (first ? " · the oldest" : string.Empty);
+    public static string RestoreOption(DateTime saved, int kb, bool asOnCard, bool first, DateTimeOffset? backedUp = null) =>
+        "Saved " + When(saved) + (backedUp is { } made ? " · backed up " + When(made) : string.Empty) + " · " + Kb(kb)
+        + (asOnCard ? " · the same as on the card" : string.Empty) + (first ? " · the oldest" : string.Empty);
 
     /// <summary>Restore…'s note of where the backup came from: "Backed up from memory card 1.".</summary>
     public static string BackedUpFrom(string card) => "Backed up from " + card + ".";
@@ -891,10 +899,10 @@ public static partial class CardTexts
     /// A Keep a backup… option, as Restore…'s with its state: "Saved 27 Nov 2026, 14:05 · 184 KB · kept for good", " · the oldest,
     /// always kept", " · may be incomplete"; nothing after one that is none of them.
     /// </summary>
-    public static string KeepOption(SaveBackupRecord backup)
+    public static string KeepOption(SaveBackupRecord backup, bool backedUp = false)
     {
         ArgumentNullException.ThrowIfNull(backup);
-        return RestoreOption(backup.Saved, backup.Kb, asOnCard: false, first: false)
+        return RestoreOption(backup.Saved, backup.Kb, asOnCard: false, first: false, backedUp ? backup.Made : null)
             + (backup.IsFirst ? " · the oldest, always kept" : backup.Kept ? " · kept for good" : string.Empty)
             + (backup.Incomplete ? MayBeIncompleteOption : string.Empty);
     }

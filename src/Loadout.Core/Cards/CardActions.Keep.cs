@@ -33,7 +33,7 @@ public static partial class CardActions
     {
         ArgumentNullException.ThrowIfNull(backups);
         ArgumentNullException.ThrowIfNull(title);
-        var list = backups.Of(folder, source);
+        var list = backups.Versions(folder, source, keptFirst: true);
         if ((list.Count == 0 ? CardTexts.BackupChanged : KeepOff(list, source)) is { } refusal)
         {
             return new KeepPlan(CardTexts.Refused(CardTexts.KeepTitle(title).TrimEnd('?'), refusal), list, _ => null, refusal);
@@ -63,7 +63,7 @@ public static partial class CardActions
         {
             Confirm = shown.Confirm,
             Note = shown.Note,
-            Picker = new CardPicker(CardTexts.BackupPicker, [.. list.Select(CardTexts.KeepOption)], [.. list.Select(_ => true)], first),
+            Picker = new CardPicker(CardTexts.BackupPicker, BackupOptions(list, (backup, _, alike) => CardTexts.KeepOption(backup, alike)), [.. list.Select(_ => true)], first),
             Show = Show,
         };
         return new KeepPlan(question, list, option => option >= 0 && option < list.Count && reasons[option] is null ? new KeepBackupChoice(list[option], title, !list[option].Kept) : null);

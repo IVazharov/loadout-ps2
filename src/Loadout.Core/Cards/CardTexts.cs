@@ -544,18 +544,22 @@ public static partial class CardTexts
     /// only, saying so); then the card to leave in the PS2 (the UX review's UX-052). The owner's call 2: when the save is
     /// whole elsewhere, still on the other memory card (<paramref name="stillOnSlot"/>) or backed up on this PC
     /// (<paramref name="backedUp"/>), the body says so first and Delete it is the default; Keep stays the default only when no
-    /// other whole copy is known (wording for the UX review).
+    /// other whole copy is known (wording for the UX review). A save Restore… was writing (<paramref name="restoring"/>) is
+    /// spoken of as a restore: "Restore it again afterwards", "while Loadout was restoring it to memory card 2" (task 18's fix
+    /// round 10a, J3).
     /// </summary>
-    public static CardQuestion HalfWritten(string title, int slot, DateTime? replacedSaved, bool replacedIncomplete = false, int? stillOnSlot = null, bool backedUp = false)
+    public static CardQuestion HalfWritten(
+        string title, int slot, DateTime? replacedSaved, bool replacedIncomplete = false, int? stillOnSlot = null, bool backedUp = false, bool restoring = false)
     {
         var safe = stillOnSlot is { } other ? title + " is still on memory card " + Number(other)
             : backedUp ? title + " is backed up on this PC"
             : null;
+        var (doing, again) = restoring ? ("restoring", "Restore") : ("copying", "Copy");
         var cut = safe is null
-            ? "The PS2 went off or the connection was lost while Loadout was copying " + title + " to memory card " + Number(slot)
+            ? "The PS2 went off or the connection was lost while Loadout was " + doing + " " + title + " to memory card " + Number(slot)
                 + ", so the save there may be incomplete. Keep it only if you'll check it in the PS2's browser."
-            : safe + ", so deleting this copy loses nothing. Copy it again afterwards. The PS2 went off or the connection was lost while Loadout was copying it to memory card "
-                + Number(slot) + ", so the copy there may be incomplete.";
+            : safe + ", so deleting this copy loses nothing. " + again + " it again afterwards. The PS2 went off or the connection was lost while Loadout was "
+                + doing + " it to memory card " + Number(slot) + ", so the copy there may be incomplete.";
         var replaced = replacedSaved is not { } saved ? string.Empty
             : replacedIncomplete ? " The save it replaced may be incomplete too, as an earlier copy didn't finish, so Loadout doesn't put it back."
             : " The save it replaced is backed up on this PC, saved " + When(Utc(saved)) + ".";

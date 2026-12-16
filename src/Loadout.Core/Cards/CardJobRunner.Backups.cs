@@ -124,7 +124,7 @@ public sealed partial class CardJobRunner
         catch (SaveBackupException ex)
         {
             run.Note(card.Card, ex);
-            return CardTexts.WholeCardNotBackedUp(name, ex.Message);
+            return CardTexts.WholeCardNotBackedUp(name, CardTexts.WindowsFailure(ex, CardTexts.SavesBackupsFolder) ?? ex.Message);
         }
 
         // The owner's call 4: its file is shown in File Explorer from the news.

@@ -116,7 +116,7 @@ public sealed class CutRestoreTests : IDisposable
         var newest = OfSeed(bay, 7);
 
         Assert.Equal(new BackupOutcome(true, newest.File), Again(7));
-        Assert.Equal([90, 7, 6, 5, 4, 3, 1], Seeds(bay));
+        Assert.Equal([7, 90, 6, 5, 4, 3, 1], Seeds(bay));
 
         // Copied to the other card, the automatic backup doesn't keep it twice (G5).
         if (automatic)
@@ -124,9 +124,10 @@ public sealed class CutRestoreTests : IDisposable
             Assert.True(_backups.BackUpUnlessKept(Save(7), CardSource.OfSlot(Key(bay), 1), null).Same);
         }
 
-        // An incomplete one backed up already isn't again either, and a changed whole one is.
+        // An incomplete one backed up already isn't again either, nor an older whole one (J2), and a changed whole one is.
         Assert.True(Again(90).Same);
-        Assert.False(Again(6).Same);
+        Assert.True(Again(6).Same);
+        Assert.False(Again(8).Same);
 
         BackupOutcome Again(int seed) =>
             automatic ? _backups.BackUpUnlessKept(Save(seed), Slot(bay), null) : _backups.BackUp(Save(seed), Slot(bay), null);

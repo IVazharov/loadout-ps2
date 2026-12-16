@@ -130,7 +130,7 @@ public sealed partial class CardJobRunner
                 catch (SaveBackupException ex)
                 {
                     run.Note(source!.Card, ex);
-                    return CardTexts.BackupFailed(BackupFirst.Move, title, ex.Message);
+                    return CardTexts.BackupFailed(BackupFirst.Move, title, CardTexts.WindowsFailure(ex, CardTexts.SavesBackupsFolder) ?? ex.Message);
                 }
             }
         }
@@ -342,7 +342,7 @@ public sealed partial class CardJobRunner
             var read = reads.GetValueOrDefault(save.Folder);
             if (read?.Save is not { Folders.Count: 0 } there)
             {
-                leftOut.Add(save.Folder, CardTexts.LeftOutNow(title, CardTexts.ThereNotBackedUp));
+                leftOut.Add(save.Folder, CardTexts.LeftOutNow(title, CardTexts.ThereNotBackedUpFor(read)));
             }
             else if (string.Equals(there.ContentHash, save.ContentHash, StringComparison.OrdinalIgnoreCase))
             {
@@ -408,7 +408,7 @@ public sealed partial class CardJobRunner
                 catch (SaveBackupException ex)
                 {
                     run.Note(to.Card, ex);
-                    return new WritePlan([], [], [], CardTexts.BackupFailed(BackupFirst.Replace, old.Title, ex.Message));
+                    return new WritePlan([], [], [], CardTexts.BackupFailed(BackupFirst.Replace, old.Title, CardTexts.WindowsFailure(ex, CardTexts.SavesBackupsFolder) ?? ex.Message));
                 }
             }
         }

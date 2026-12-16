@@ -469,9 +469,54 @@ public static class Ps2CardReader
             }
         }
 
-        return inside.Any(entry => !BayWire.IsPath(path + "/" + entry.Wire))
-            ? new SaveRow(folder.Name, sys, kb, folder.Modified, files, CardTexts.FileNameUnread) { HoldsFolder = holdsFolder, CanDelete = false }
-            : new SaveRow(folder.Name, sys, kb, folder.Modified, files, holdsFolder ? CardTexts.HoldsFolder : null) { HoldsFolder = holdsFolder };
+        if (inside.Any(entry => !BayWire.IsPath(path + "/" + entry.Wire)))
+        {
+            return new SaveRow(folder.Name, sys, kb, folder.Modified, files, CardTexts.FileNameUnread) { HoldsFolder = holdsFolder, CanDelete = false };
+        }
+
+        // J4: a save with a folder inside keeps its tree as listed, which a whole-card backup must hold to be said to keep it.
+        var tree = holdsFolder ? new List<SaveTreeEntry>() : null;
+        var listed = tree is null || await TreeAsync(bay, path, string.Empty, inside, 2, tree, ct).ConfigureAwait(false);
+        return new SaveRow(folder.Name, sys, kb, folder.Modified, files, holdsFolder ? CardTexts.HoldsFolder : null) { HoldsFolder = holdsFolder, Tree = listed ? tree : null };
+    }
+
+    // A save's tree below path as the card lists it (J4), each entry's path below the save; false when a part of it can't be
+    // listed: a folder past MostLevels, a name Loadout Bay can't take, or a listing it fails.
+    private static async Task<bool> TreeAsync(
+        LoadoutBayClient bay, string path, string below, IReadOnlyList<BayPathEntry> inside, int level, List<SaveTreeEntry> tree, CancellationToken ct)
+    {
+        foreach (var entry in inside)
+        {
+            if (!entry.IsFolder)
+            {
+                tree.Add(new SaveTreeEntry(below + entry.Name, entry.Size));
+                continue;
+            }
+
+            var inner = path + "/" + entry.Wire;
+            tree.Add(new SaveTreeEntry(below + entry.Name + "/", null));
+            if (level > MostLevels || !BayWire.IsPath(inner))
+            {
+                return false;
+            }
+
+            IReadOnlyList<BayPathEntry> listed;
+            try
+            {
+                listed = await bay.ListPathAsync(inner, allNames: true, ct).ConfigureAwait(false);
+            }
+            catch (LoadoutBayException ex) when (!Lost(ex))
+            {
+                return false;
+            }
+
+            if (!await TreeAsync(bay, inner, below + entry.Name + "/", listed, level + 1, tree, ct).ConfigureAwait(false))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     // A folder inside a save as the card's driver counts its room (CardRoom.SaveKb of the save read whole): its entries, "." and

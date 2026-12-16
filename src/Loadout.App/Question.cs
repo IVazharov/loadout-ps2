@@ -83,7 +83,7 @@ public sealed record Question(
 }
 
 /// <summary>
-/// A question's box (<see cref="Question.Check"/>): its label, which may carry an access key ("_Delete them from…"); whether
+/// A question's box (<see cref="Question.Check"/>): its label, which may carry an access key ("D_elete them from…"); whether
 /// it can be ticked; and, when it can't, why, a muted line under it (null for none).
 /// </summary>
 public sealed record QuestionCheck(string Label, bool Enabled, string? Reason);

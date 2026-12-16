@@ -179,6 +179,12 @@ public static partial class CardTexts
     public const string RestoreNoneDiffers = "No backup of this save differs from the one on the card.";
 
     /// <summary>
+    /// Why Restore… is off for a save with no backup from its card (task 18's fix round 10a, I12): SAVE DETAILS' own words, true
+    /// also for one backed up from another card, as after a move (fix round 10c, I3).
+    /// </summary>
+    public const string RestoreNoBackup = "No backup from this card yet.";
+
+    /// <summary>
     /// Why Restore… is off when the only backup that differs from the save on the card is of a save known to be incomplete,
     /// which never goes back (the review of task 18's fix round 8's M2); of several such, "The other backups may be
     /// incomplete, so Loadout doesn't offer them." (for the UX review).
@@ -264,8 +270,11 @@ public static partial class CardTexts
     /// <summary>The link beside <see cref="NoSaveMatches"/>, which clears the filter box, as a screen reader names it.</summary>
     public const string ShowAllName = "Show all";
 
-    /// <summary>That link, with its access key.</summary>
-    public const string ShowAllLink = "_" + ShowAllName;
+    /// <summary>
+    /// That link, with its access key L, clear of a whole-card backup's "_Show in folder" beside it (Tester I's I10, fix round
+    /// 10b).
+    /// </summary>
+    public const string ShowAllLink = "S_how all";
 
     /// <summary>The link's tooltip (for the UX review).</summary>
     public const string ShowAllTip = "Clears Find a save and shows every save.";
@@ -642,15 +651,6 @@ public static partial class CardTexts
 
     // Export… saves what a drag leaves out as it may be incomplete, and says so.
     private const string ExportSavesIt = "Export… saves it.";
-
-    /// <summary>The detail of news with other news, held while a job or the page ran something, after it as a sentence or two: "… Mcd001.ps2 isn't there any more." (<see cref="HeldNews"/>); as it is where it ends with that already.</summary>
-    public static string AfterNews(string detail, CardNews held)
-    {
-        ArgumentNullException.ThrowIfNull(detail);
-        ArgumentNullException.ThrowIfNull(held);
-        var said = held.Detail.Length == 0 ? End(held.Headline) : End(held.Headline) + " " + held.Detail;
-        return detail.Length == 0 ? said : detail.EndsWith(said, StringComparison.Ordinal) ? detail : End(detail) + " " + said;
-    }
 
     /// <summary>
     /// Where a PCSX2 card is, from its <see cref="Pcsx2Card.SlotText"/>, as its heading line and Copy to…'s picker say it:

@@ -244,13 +244,17 @@ public sealed class RealCard : ICard
         ThrowIfTooOld(bay);
         var top = await BeforeChangeAsync(() => TopAsync(bay, read, ct)).ConfigureAwait(false);
         Check(units, top);
-        var job = new Job(top.Where(entry => entry.IsFolder).Select(entry => entry.Name));
+        var job = new Job(top.Where(entry => entry.IsFolder).Select(entry => entry.Name))
+        {
+            Seen = [.. top.Where(entry => entry is { IsFolder: true, Modified: not null }).Select(entry => (entry.Name, entry.Modified!.Value))],
+        };
         for (var i = 0; i < units.Count; i++)
         {
             ct.ThrowIfCancellationRequested();
             progress?.Report(new CardStep(i, units.Count, units[i].Title));
             await RunAsync(bay, units[i], job, ct).ConfigureAwait(false);
             job.Done.Add(units[i].Title);
+            job.Touched.Add(units[i].Folder);
         }
     }
 
@@ -606,6 +610,14 @@ public sealed class RealCard : ICard
                 [.. WriteOrder(write.Save).Select(file => (file.Name, (long)file.Data.Length))],
                 folders,
                 Clock.GetUtcNow())
+            {
+                Restores = write.Restores,
+                Times = [(string.Empty, write.Save.Created, write.Save.Modified), .. write.Save.Files.Select(file => (file.Name, file.Created, file.Modified))],
+
+                // What proves the card, for the put-right that sets those times (fix round 10c's M2): the other top folders
+                // with their times as this job saw them, those it changed itself left out.
+                CardTimes = [.. job.Seen.Where(seen => seen.Name != unit.Folder && !job.Touched.Contains(seen.Name))],
+            }
             : new CardJobRecord(
                 0,
                 CardJobKind.DeleteRealCard,
@@ -1072,6 +1084,11 @@ public sealed class RealCard : ICard
     private sealed class Job(IEnumerable<string> folders)
     {
         public List<string> Done { get; } = [];
+
+        // The top folders with their times as the job found them, and the folders its saves done so far changed.
+        public IReadOnlyList<(string Name, DateTime Modified)> Seen { get; init; } = [];
+
+        public HashSet<string> Touched { get; } = new(StringComparer.Ordinal);
 
         public List<string> Folders { get; } = [.. folders];
 

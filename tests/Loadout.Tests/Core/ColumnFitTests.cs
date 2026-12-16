@@ -63,6 +63,24 @@ public class ColumnFitTests
     }
 
     [Fact]
+    public void AFillThatGivesWayNarrowsToItsMinimumBeforeTheOtherColumnsAreCut()
+    {
+        // Tester I's I9: the save list's titles give way first, so Saved shows whole in a narrow window.
+        var columns = new[] { Column(300), Column(200, min: 120) with { Fill = true, GivesWay = true }, Column(300) };
+
+        var narrow = ColumnFit.Compute(columns, 750, FitMode.Exact);
+        Assert.Equal([300, 148, 300], narrow.Widths);
+        Assert.Equal(200, narrow.Fitted[1]);
+
+        // Never below its minimum: past that the list scrolls.
+        Assert.Equal([300, 120, 300], ColumnFit.Compute(columns, 600, FitMode.Exact).Widths);
+
+        // Wide, it takes the rest as any fill; with a pixel size, still on the grid.
+        Assert.Equal([300, 398, 300], ColumnFit.Compute(columns, 1000, FitMode.Exact).Widths);
+        Assert.Equal([300, 147.5, 300], ColumnFit.Compute(columns, 749.9, FitMode.Exact, 0.5).Widths);
+    }
+
+    [Fact]
     public void FillOnlyMovesNothingButTheFillColumn()
     {
         var columns = new[] { Column(500, fitted: 100, current: 100), Column(500, fitted: 200, current: 500) with { Fill = true } };

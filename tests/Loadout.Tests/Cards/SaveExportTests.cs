@@ -266,7 +266,9 @@ public sealed class SaveExportTests : IDisposable
         {
             var held = await ExportAsync(Card(Card1, CardKind.Ps2Slot, Save(Kh2Folder, Kh2)), new ExportPlace(file, IsFolder: false));
             Assert.Equal((CardNewsKind.Error, "Exporting stopped"), (held.Kind, held.Headline));
-            Assert.StartsWith("Loadout couldn't write KINGDOM HEARTS II to kh2.psu: ", held.Detail, StringComparison.Ordinal);
+            Assert.Equal(
+                "Loadout couldn't write KINGDOM HEARTS II to kh2.psu: Windows doesn't let Loadout change kh2.psu: it may be read-only or open in another program. Nothing was exported.",
+                held.Detail);
             Assert.Equal([file], Directory.GetFiles(Out));
         }
 
@@ -274,8 +276,7 @@ public sealed class SaveExportTests : IDisposable
 
         // Its folder gone since, as a drive taken out: said, and not made again; no message names the file beside it.
         var gone = await ExportAsync(Card(Card1, CardKind.Ps2Slot, Save(Kh2Folder, Kh2)), new ExportPlace(Path.Combine(_root, "Gone", "kh2.psu"), IsFolder: false));
-        Assert.StartsWith("Loadout couldn't write KINGDOM HEARTS II to kh2.psu: ", gone.Detail, StringComparison.Ordinal);
-        Assert.EndsWith(" Nothing was exported.", gone.Detail, StringComparison.Ordinal);
+        Assert.Equal("Loadout couldn't write KINGDOM HEARTS II to kh2.psu: Gone isn't there any more. Nothing was exported.", gone.Detail);
         Assert.DoesNotContain(BackupFiles.Partial, gone.Detail, StringComparison.Ordinal);
         Assert.False(Directory.Exists(Path.Combine(_root, "Gone")));
         var folder = await ExportAsync(Card(Card1, CardKind.Ps2Slot, Save(Kh2Folder, Kh2)), new ExportPlace(Path.Combine(_root, "Gone"), IsFolder: true));
@@ -433,10 +434,10 @@ public sealed class SaveExportTests : IDisposable
         Assert.Equal(File.ReadAllBytes(_backups.BackUp(kh2, Mcd001, null).File), File.ReadAllBytes(files[0]));
 
         // Dropped nowhere, its folder goes at once; dropped, it stays for File Explorer, then goes.
-        SaveDrag.Ended(files, dropped: false);
+        await drag.Ended(files, dropped: false);
         Assert.Empty(Directory.GetDirectories(Drags));
         files = await drag.WriteAsync(card.Card, rows, CancellationToken.None);
-        SaveDrag.Ended(files, dropped: true);
+        await drag.Ended(files, dropped: true);
         Directory.SetCreationTimeUtc(Path.GetDirectoryName(files[0])!, _clock.Now.UtcDateTime);
         drag.Clean();
         Assert.True(File.Exists(files[0]));
@@ -448,6 +449,40 @@ public sealed class SaveExportTests : IDisposable
         _backups.BackUp(kh2, Card1, null);
         files = await drag.WriteAsync(null, SaveList.OfBackups(_backups.AllSaves()), CancellationToken.None);
         Assert.Equal(["BASLUS-21005KH2S00 · 2026-11-27 14.05 (2).psu", "BASLUS-21005KH2S00 · 2026-11-27 14.05.psu"], files.Select(Path.GetFileName).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task ADropCopiedOnItsOwnThreadKeepsItsFilesUntilThatCopyEndsThenNoLonger()
+    {
+        // Tester I's I1: File Explorer copies on its own thread (Windows' asynchronous drop) and may ask "Replace or Skip Files"
+        // for as long as the user takes: no clean-up, nor the next drag's, takes the files meanwhile, and they go as it ends.
+        var card = Card(Mcd001, CardKind.Pcsx2File, Save(Kh2Folder, Kh2));
+        var rows = SaveList.OfCard(card.Read, CardKind.Pcsx2File, Titles);
+        var drag = new SaveDrag(Drags, _backups, _clock);
+        var files = await drag.WriteAsync(card.Card, rows, CancellationToken.None);
+        var folder = Path.GetDirectoryName(files[0])!;
+        var copy = new TaskCompletionSource();
+        var gone = drag.Ended(files, dropped: true, copy.Task);
+        Directory.SetCreationTimeUtc(folder, _clock.Now.UtcDateTime);
+
+        _clock.Now += SaveDrag.Keep + TimeSpan.FromHours(1);
+        drag.Clean();
+        var next = await drag.WriteAsync(card.Card, rows, CancellationToken.None);
+        Assert.True(File.Exists(files[0]));
+        Assert.False(gone.IsCompleted);
+        await drag.Ended(next, dropped: false);
+
+        copy.SetResult();
+        await gone;
+        Assert.False(Directory.Exists(folder));
+
+        // A copy that failed ends too.
+        files = await drag.WriteAsync(card.Card, rows, CancellationToken.None);
+        var failed = new TaskCompletionSource();
+        gone = drag.Ended(files, dropped: true, failed.Task);
+        failed.SetException(new IOException("The copy stopped."));
+        await gone;
+        Assert.False(Directory.Exists(Path.GetDirectoryName(files[0])));
     }
 
     [Fact]

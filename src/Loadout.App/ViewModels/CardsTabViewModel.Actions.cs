@@ -251,10 +251,11 @@ public sealed partial class CardsTabViewModel
 
     /// <summary>
     /// The drag of these saves is over: dropped nowhere, their files go at once; dropped, File Explorer still copies them, so
-    /// they go later. The news says what it left out once the others were dropped, or when none could be dragged; nothing for a
-    /// drag given up, which took nothing anywhere.
+    /// they go once its copy on its own thread ended (<paramref name="copying"/>, Windows' asynchronous drop), or after
+    /// <see cref="SaveDrag.Keep"/> where the target copied otherwise. The news says what it left out once the others were
+    /// dropped, or when none could be dragged; nothing for a drag given up, which took nothing anywhere.
     /// </summary>
-    public void DragEnded(DraggedSaves saves, bool dropped)
+    public void DragEnded(DraggedSaves saves, bool dropped, Task? copying = null)
     {
         ArgumentNullException.ThrowIfNull(saves);
         if (saves.LeftOut is { } leftOut && (dropped || saves.Files.Count == 0))
@@ -269,8 +270,8 @@ public sealed partial class CardsTabViewModel
 
         _ = Task.Run(async () =>
         {
-            SaveDrag.Ended(saves.Files, dropped);
-            if (dropped)
+            await _drag.Ended(saves.Files, dropped, copying).ConfigureAwait(false);
+            if (dropped && copying is null)
             {
                 await Task.Delay(SaveDrag.Keep + TimeSpan.FromSeconds(1)).ConfigureAwait(false);
                 _drag.Clean();

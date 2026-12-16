@@ -24,6 +24,15 @@ public sealed record SaveContent(string Folder, ushort Mode, DateTime Created, D
     public long Bytes => Files.Sum(file => (long)file.Data.Length) + Folders.Sum(folder => folder.Bytes);
 
     /// <summary>
+    /// True for a folder that holds no file, in it or in a folder in it: what a write cut during its first file leaves. It is
+    /// never a version of a save (task 18's fix round 10c, C1 of the review of fix round 10a).
+    /// </summary>
+    public bool HoldsNoFile => Files.Count == 0 && Folders.All(folder => folder.HoldsNoFile);
+
+    /// <summary>The <see cref="ContentHash"/> of a folder with nothing in it, the same for every save's.</summary>
+    public static string EmptyHash { get; } = new SaveContent(string.Empty, 0, default, default, []).ContentHash;
+
+    /// <summary>
     /// What the save holds, as lower-case hex SHA-256: two saves with the same files are the same, whatever their folder,
     /// modes and times. Over the files in the order of their paths' bytes (a name, or <c>folder/name</c> in a folder in the
     /// save): each path, a 0 byte, the size as 64 bits little-endian, the bytes. A folder that holds nothing counts as
@@ -75,4 +84,8 @@ public abstract record CardOp
 public sealed record DeleteSave(string Folder) : CardOp;
 
 /// <summary>Writes a save as a new folder in the card's root. A save is replaced by a <see cref="DeleteSave"/> of its folder first.</summary>
-public sealed record WriteSave(SaveContent Save) : CardOp;
+public sealed record WriteSave(SaveContent Save) : CardOp
+{
+    /// <summary>True when Restore… writes it: a write of it cut short is asked of as a restore (task 18's fix round 10a, J3).</summary>
+    public bool Restores { get; init; }
+}

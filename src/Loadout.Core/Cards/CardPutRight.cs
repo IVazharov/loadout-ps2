@@ -376,14 +376,14 @@ public static class CardPutRight
 
         return job.Kind switch
         {
-            CardJobKind.WriteRealCard => await WrittenAsync(bay, job, slot, folders, looks, backups).ConfigureAwait(false),
+            CardJobKind.WriteRealCard => await WrittenAsync(bay, job, slot, folders, top, looks, backups).ConfigureAwait(false),
             CardJobKind.DeleteRealCard => await DeletedAsync(bay, job, slot, folders, backups).ConfigureAwait(false),
             _ => new Judged(Verdict.Waits),
         };
     }
 
     // A save's write, its card matched: see FindAsync.
-    private static async Task<Judged> WrittenAsync(LoadoutBayClient bay, CardJobRecord job, int slot, HashSet<string> folders, Looks looks, SaveBackups backups)
+    private static async Task<Judged> WrittenAsync(LoadoutBayClient bay, CardJobRecord job, int slot, HashSet<string> folders, IReadOnlyList<BayPathEntry> top, Looks looks, SaveBackups backups)
     {
         var replaced = job.Replacing ? BackupOf(job, backups) : null;
         if (!folders.Contains(job.Folder))
@@ -406,7 +406,9 @@ public static class CardPutRight
             read = await ReadFolderAsync(bay, job.Folder, slot, inside).ConfigureAwait(false);
             if (Hash(job.Folder, read) is { } whole && whole == job.NewHash)
             {
-                // The save was written in full before the cut, which the user was told may have failed (G13).
+                // The save was written in full before the cut, which the user was told may have failed (G13). A cut before its
+                // times were set leaves the PS2's clock's: they get the times the write meant to give them (J7).
+                await TimesAsync(bay, job, slot, inside, top, backups).ConfigureAwait(false);
                 return new Judged(Verdict.Close, CardTexts.ChangedAfterAll(job.Source.SentenceName));
             }
         }
@@ -449,7 +451,7 @@ public static class CardPutRight
         await MarkPartAsync(bay, job.Folder, slot, inside, read, backups).ConfigureAwait(false);
         var stillOn = await StillOnOtherCardAsync(bay, job, slot, looks).ConfigureAwait(false);
         var backedUp = stillOn is null && job.NewHash is { } hash && backups.HoldsWhole(hash);
-        return new Judged(Verdict.Ask, Question: CardTexts.HalfWritten(job.Title, slot, replaced?.Saved, replaced?.Incomplete == true, stillOn, backedUp));
+        return new Judged(Verdict.Ask, Question: CardTexts.HalfWritten(job.Title, slot, replaced?.Saved, replaced?.Incomplete == true, stillOn, backedUp, job.Restores));
     }
 
     // Notes the part of a save a cut left on the card as incomplete (call 2), as read already or read now; a part that doesn't
@@ -459,7 +461,9 @@ public static class CardPutRight
         try
         {
             read ??= await ReadFolderAsync(bay, folder, slot, inside).ConfigureAwait(false);
-            if (read is { Count: > 0 })
+
+            // An empty folder, what a cut during the first file leaves, is noted too: it is no version (fix round 10c's C1).
+            if (read is not null)
             {
                 backups.MarkIncomplete(new SaveContent(folder, 0, default, default, read));
             }
@@ -582,6 +586,56 @@ public static class CardPutRight
 
         var inside = await bay.ListPathAsync(path, allNames: true, CancellationToken.None).ConfigureAwait(false);
         return inside.Any(entry => entry.IsFolder) ? null : inside;
+    }
+
+    // J7 (task 18's fix round 10a): a save written whole whose times weren't set before the cut gets the times its write meant
+    // to give it, as its record keeps them, else those of a backup on this PC that holds it (the save it was copied from);
+    // its files', then its folder's, only where they differ. Only on the card the job wrote to (M2 of fix round 10c): each
+    // other top folder the record saw is there with the time it had, and the record saw one at least; on any doubt nothing
+    // is written and the save stays as it is. Times Loadout Bay refuses stay as the PS2 left them, the save whole all the same;
+    // a connection lost meanwhile throws, which keeps the record for the next Connect (M3). The mode bits a cut write would
+    // have set aren't set here (M8): the record doesn't keep them, and a save keeps the card's usual ones.
+    private static async Task TimesAsync(
+        LoadoutBayClient bay, CardJobRecord job, int slot, IReadOnlyList<BayPathEntry> inside, IReadOnlyList<BayPathEntry> top, SaveBackups backups)
+    {
+        if (job.CardTimes is not { Count: > 0 } seen
+            || !seen.All(folder => top.Any(entry => entry.IsFolder && entry.Name == folder.Name && entry.Modified == folder.Modified)))
+        {
+            return;
+        }
+
+        var times = job.Times;
+        if (times is null && job.NewHash is { } hash && backups.Holding(job.Folder, hash) is { } source)
+        {
+            times = [(string.Empty, source.Created, source.Modified), .. source.Files.Select(file => (file.Name, file.Created, file.Modified))];
+        }
+
+        if (times is null || PathOf(Roots[slot], job.Folder) is not { } folder)
+        {
+            return;
+        }
+
+        try
+        {
+            foreach (var entry in inside)
+            {
+                var path = folder + "/" + entry.Wire;
+                if (times.FirstOrDefault(time => time.Name == entry.Name && time.Name.Length > 0) is { Name.Length: > 0 } time && entry.Modified != time.Modified
+                    && BayWire.IsPath(path))
+                {
+                    await bay.SetPathInfoAsync(path, time.Created, time.Modified, 0, confirmed: true, CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+
+            if (times.FirstOrDefault(time => time.Name.Length == 0) is { } own && own.Modified != default)
+            {
+                await bay.SetPathInfoAsync(folder, own.Created, own.Modified, 0, confirmed: true, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        catch (LoadoutBayException ex) when (!Ps2CardReader.Lost(ex))
+        {
+            // Left as the PS2 set them.
+        }
     }
 
     private static List<(string Name, long Size)> Listed(IReadOnlyList<BayPathEntry> inside) => [.. inside.Select(entry => (entry.Name, (long)entry.Size))];

@@ -39,99 +39,12 @@
             </Style>
         </ResourceDictionary>
     </UserControl.Resources>
-    <DockPanel>
-        <!-- SAVE DETAILS: 200 px whatever it shows, so the list above never moves: its heading, five lines of text and the
-             row of its buttons under them (the UX review's Top 2: the lines get the panel's full width, never its buttons'
-             column). -->
-        <Border DockPanel.Dock="Bottom"
-                Height="200"
-                Margin="0,12,0,0"
-                Padding="16,14"
-                Background="{DynamicResource AppSurface}"
-                BorderBrush="{DynamicResource AppBorder}"
-                BorderThickness="1">
-            <DockPanel>
-                <TextBlock DockPanel.Dock="Top"
-                           Height="20"
-                           Style="{StaticResource Text.Label}"
-                           Foreground="{DynamicResource AppLabel}"
-                           Text="{x:Static cards:CardTexts.DetailsHeading}"
-                           AutomationProperties.Name="{x:Static cards:CardTexts.DetailsName}"
-                           AutomationProperties.HeadingLevel="Level2" />
-                <!-- Show the backups and Restore…, when they apply, in a row of their own at the bottom right, under the text.
-                     Restore… is the toolbar's own, here without the access key the toolbar's button has (one key per action
-                     shown); the spec puts it in both. -->
-                <StackPanel DockPanel.Dock="Bottom"
-                            Margin="0,8,0,0"
-                            HorizontalAlignment="Right"
-                            Orientation="Horizontal">
-                    <Button AutomationProperties.Name="{Binding ShowTheBackupsItem.Name}"
-                            ToolTip="{Binding ShowTheBackupsItem.Tooltip}"
-                            ToolTipService.ShowOnDisabled="True"
-                            IsEnabled="{Binding ShowTheBackupsItem.IsEnabled}"
-                            Command="{Binding ShowTheBackupsItem.Run}"
-                            Visibility="{Binding Details.ShowsBackups, Converter={StaticResource VisibleWhenTrue}}">
-                        <AccessText Text="{Binding ShowTheBackupsItem.Label}" />
-                    </Button>
-                    <Button Margin="8,0,0,0"
-                            AutomationProperties.Name="{Binding RestoreItem.Name}"
-                            ToolTip="{Binding RestoreItem.Tooltip}"
-                            ToolTipService.ShowOnDisabled="True"
-                            IsEnabled="{Binding RestoreItem.IsEnabled}"
-                            Command="{Binding RestoreItem.Run}"
-                            Visibility="{Binding Details.ShowsRestore, Converter={StaticResource VisibleWhenTrue}}">
-                        <TextBlock Text="{x:Static cards:CardTexts.RestoreLink}" />
-                    </Button>
-                </StackPanel>
-                <!-- The icon at 96 x 96 over the browser's background, as the PS2 shows it. -->
-                <Grid DockPanel.Dock="Left"
-                      Width="96"
-                      Height="96"
-                      Margin="0,6,16,0"
-                      VerticalAlignment="Top"
-                      Visibility="{Binding Details.ShowsIcon, Converter={StaticResource VisibleWhenTrue}}">
-                    <Image Source="{Binding Details.Background}"
-                           Opacity="{Binding Details.BackgroundOpacity}"
-                           Stretch="Fill"
-                           Visibility="{Binding Details.ShowsPicture, Converter={StaticResource VisibleWhenTrue}}" />
-                    <Image Source="{Binding Details.Icon}"
-                           Stretch="Uniform"
-                           RenderOptions.BitmapScalingMode="HighQuality"
-                           AutomationProperties.Name="{Binding Details.IconName}" />
-                    <!-- An icon that can't be drawn: the plain card icon, as in the list, never an empty square of its colours. -->
-                    <Path Width="48"
-                          Height="56"
-                          Stretch="Uniform"
-                          Fill="{DynamicResource AppLabel}"
-                          Data="{StaticResource IconCard}"
-                          Visibility="{Binding Details.ShowsPlainIcon, Converter={StaticResource VisibleWhenTrue}}" />
-                </Grid>
-                <!-- The lines, at the panel's full width beside the icon, each wrapped rather than cut; a rare one that wraps past
-                     the panel's height scrolls rather than running under the buttons. -->
-                <ScrollViewer Focusable="False" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-                    <StackPanel Margin="0,6,0,0">
-                        <TextBlock Style="{StaticResource Text.Body}"
-                                   TextWrapping="Wrap"
-                                   Text="{Binding Details.Title}"
-                                   Visibility="{Binding Details.HasTitle, Converter={StaticResource VisibleWhenTrue}}" />
-                        <TextBlock Style="{StaticResource Text.Body}"
-                                   TextWrapping="Wrap"
-                                   Text="{Binding Details.Title2}"
-                                   Visibility="{Binding Details.HasTitle2, Converter={StaticResource VisibleWhenTrue}}" />
-                        <TextBlock Style="{StaticResource DetailsMuted}"
-                                   Text="{Binding Details.Reason}"
-                                   Visibility="{Binding Details.HasReason, Converter={StaticResource VisibleWhenTrue}}" />
-                        <ItemsControl Focusable="False" ItemsSource="{Binding Details.Lines}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <TextBlock Style="{StaticResource DetailsMuted}" Typography.NumeralAlignment="Tabular" Text="{Binding}" />
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </StackPanel>
-                </ScrollViewer>
-            </DockPanel>
-        </Border>
+    <!-- The save list over SAVE DETAILS, in this order for Tab too: the list, then SAVE DETAILS (Tester I's I11). -->
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
         <Grid>
             <!-- The save list: Cover, Icon, Name, Folder (hidden until the user shows it), Size, Saved, the LOCKED group last; the
                  headers' right-click menu and the list's own Columns show and hide Cover, Icon and Folder. Shift+F10 or the Menu key opens its
@@ -148,6 +61,7 @@
                             AutomationProperties.Name="{Binding SaveListName}"
                             c:TableColumns.Key="saves"
                             c:TableColumns.Fill="name"
+                            c:TableColumns.FillGivesWay="True"
                             VirtualizingPanel.IsVirtualizingWhenGrouping="True"
                             Loaded="SaveList_Loaded"
                             SelectionChanged="SaveList_SelectionChanged"
@@ -188,8 +102,24 @@
                     </ContextMenu>
                 </c:SaveListView.ContextMenu>
                 <c:SaveListView.GroupStyle>
-                    <!-- The LOCKED group's heading, with its tooltip; the saves' own group has none. -->
+                    <!-- The LOCKED group's heading, with its tooltip; the saves' own group has none. Its rows are as wide as the
+                         columns, without the theme's 5 px indent, which gave the list a horizontal scroll bar at every width
+                         (Tester I's I9). -->
                     <GroupStyle>
+                        <GroupStyle.ContainerStyle>
+                            <Style TargetType="GroupItem">
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="GroupItem">
+                                            <StackPanel>
+                                                <ContentPresenter x:Name="PART_Header" />
+                                                <ItemsPresenter x:Name="ItemsPresenter" />
+                                            </StackPanel>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </GroupStyle.ContainerStyle>
                         <GroupStyle.HeaderTemplate>
                             <DataTemplate>
                                 <TextBlock x:Name="Heading"
@@ -343,5 +273,97 @@
                 </Button>
             </StackPanel>
         </Grid>
-    </DockPanel>
+        <!-- SAVE DETAILS: 200 px whatever it shows, so the list above never moves: its heading, five lines of text and the
+             row of its buttons under them (the UX review's Top 2: the lines get the panel's full width, never its buttons'
+             column). -->
+        <Border Grid.Row="1"
+                Height="200"
+                Margin="0,12,0,0"
+                Padding="16,14"
+                Background="{DynamicResource AppSurface}"
+                BorderBrush="{DynamicResource AppBorder}"
+                BorderThickness="1">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top"
+                           Height="20"
+                           Style="{StaticResource Text.Label}"
+                           Foreground="{DynamicResource AppLabel}"
+                           Text="{x:Static cards:CardTexts.DetailsHeading}"
+                           AutomationProperties.Name="{x:Static cards:CardTexts.DetailsName}"
+                           AutomationProperties.HeadingLevel="Level2" />
+                <!-- Show the backups and Restore…, when they apply, in a row of their own at the bottom right, under the text.
+                     Restore… is the toolbar's own, here without the access key the toolbar's button has (one key per action
+                     shown); the spec puts it in both. -->
+                <StackPanel DockPanel.Dock="Bottom"
+                            Margin="0,8,0,0"
+                            HorizontalAlignment="Right"
+                            Orientation="Horizontal">
+                    <Button AutomationProperties.Name="{Binding ShowTheBackupsItem.Name}"
+                            ToolTip="{Binding ShowTheBackupsItem.Tooltip}"
+                            ToolTipService.ShowOnDisabled="True"
+                            IsEnabled="{Binding ShowTheBackupsItem.IsEnabled}"
+                            Command="{Binding ShowTheBackupsItem.Run}"
+                            Visibility="{Binding Details.ShowsBackups, Converter={StaticResource VisibleWhenTrue}}">
+                        <AccessText Text="{Binding ShowTheBackupsItem.Label}" />
+                    </Button>
+                    <Button Margin="8,0,0,0"
+                            AutomationProperties.Name="{Binding RestoreItem.Name}"
+                            ToolTip="{Binding RestoreItem.Tooltip}"
+                            ToolTipService.ShowOnDisabled="True"
+                            IsEnabled="{Binding RestoreItem.IsEnabled}"
+                            Command="{Binding RestoreItem.Run}"
+                            Visibility="{Binding Details.ShowsRestore, Converter={StaticResource VisibleWhenTrue}}">
+                        <TextBlock Text="{x:Static cards:CardTexts.RestoreLink}" />
+                    </Button>
+                </StackPanel>
+                <!-- The icon at 96 x 96 over the browser's background, as the PS2 shows it. -->
+                <Grid DockPanel.Dock="Left"
+                      Width="96"
+                      Height="96"
+                      Margin="0,6,16,0"
+                      VerticalAlignment="Top"
+                      Visibility="{Binding Details.ShowsIcon, Converter={StaticResource VisibleWhenTrue}}">
+                    <Image Source="{Binding Details.Background}"
+                           Opacity="{Binding Details.BackgroundOpacity}"
+                           Stretch="Fill"
+                           Visibility="{Binding Details.ShowsPicture, Converter={StaticResource VisibleWhenTrue}}" />
+                    <Image Source="{Binding Details.Icon}"
+                           Stretch="Uniform"
+                           RenderOptions.BitmapScalingMode="HighQuality"
+                           AutomationProperties.Name="{Binding Details.IconName}" />
+                    <!-- An icon that can't be drawn: the plain card icon, as in the list, never an empty square of its colours. -->
+                    <Path Width="48"
+                          Height="56"
+                          Stretch="Uniform"
+                          Fill="{DynamicResource AppLabel}"
+                          Data="{StaticResource IconCard}"
+                          Visibility="{Binding Details.ShowsPlainIcon, Converter={StaticResource VisibleWhenTrue}}" />
+                </Grid>
+                <!-- The lines, at the panel's full width beside the icon, each wrapped rather than cut; a rare one that wraps past
+                     the panel's height scrolls rather than running under the buttons. -->
+                <ScrollViewer Focusable="False" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="0,6,0,0">
+                        <TextBlock Style="{StaticResource Text.Body}"
+                                   TextWrapping="Wrap"
+                                   Text="{Binding Details.Title}"
+                                   Visibility="{Binding Details.HasTitle, Converter={StaticResource VisibleWhenTrue}}" />
+                        <TextBlock Style="{StaticResource Text.Body}"
+                                   TextWrapping="Wrap"
+                                   Text="{Binding Details.Title2}"
+                                   Visibility="{Binding Details.HasTitle2, Converter={StaticResource VisibleWhenTrue}}" />
+                        <TextBlock Style="{StaticResource DetailsMuted}"
+                                   Text="{Binding Details.Reason}"
+                                   Visibility="{Binding Details.HasReason, Converter={StaticResource VisibleWhenTrue}}" />
+                        <ItemsControl Focusable="False" ItemsSource="{Binding Details.Lines}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Style="{StaticResource DetailsMuted}" Typography.NumeralAlignment="Tabular" Text="{Binding}" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
+    </Grid>
 </UserControl>

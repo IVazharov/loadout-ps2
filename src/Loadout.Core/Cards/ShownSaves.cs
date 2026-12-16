@@ -19,6 +19,9 @@ public sealed class ShownSaves
     private string? _card;
     private bool _offered;
 
+    // Whether the filter hid every row the last time the card had rows.
+    private bool _noneMatched;
+
     /// <summary>What the filter box holds, as typed; empty for none.</summary>
     public string Filter { get; private set; } = string.Empty;
 
@@ -42,6 +45,13 @@ public sealed class ShownSaves
 
     /// <summary>True when the card holds saves and the filter hides them all.</summary>
     public bool NothingMatches => All.Count > 0 && Shown.Count == 0;
+
+    /// <summary>
+    /// True when the last change hid the last row the list showed: it went from some saves to none, which a screen reader is
+    /// told once, not again at each letter typed (Tester I's I5); a read of the card under way, with no rows for a moment,
+    /// changes nothing.
+    /// </summary>
+    public bool JustEmptied { get; private set; }
 
     /// <summary>
     /// The rows of the card with key <paramref name="card"/> (null for none) as read now. Another card than the one shown starts
@@ -128,5 +138,11 @@ public sealed class ShownSaves
 
         Shown = [.. All.Where(row => SaveList.Matches(row, Filter))];
         _selected.IntersectWith(Shown.Select(row => row.Key));
+        var none = NothingMatches;
+        JustEmptied = none && !_noneMatched;
+        if (All.Count > 0 || Filter.Length == 0)
+        {
+            _noneMatched = none;
+        }
     }
 }

@@ -107,10 +107,13 @@ public sealed partial class CardsTabViewModel
     /// <summary>True while the filter box shows: the card's list holds saves.</summary>
     public bool OffersSaveFilter => _shownSaves.OffersFilter;
 
-    /// <summary>True when the filter hides every save of the card: "_Show all" shows under the list's text, and clears it.</summary>
+    /// <summary>True when the filter hides every save of the card: "S_how all" shows under the list's text, and clears it.</summary>
     public bool NoSaveMatches => _shownSaves.NothingMatches;
 
-    /// <summary>The empty list's "_Show all": no filter.</summary>
+    /// <summary>True when the last change of the filter box or the card's rows hid the last save shown, which a screen reader is told (I5).</summary>
+    public bool SaveListJustEmptied => _shownSaves.JustEmptied;
+
+    /// <summary>The empty list's "S_how all": no filter.</summary>
     public ICommand ShowAllCommand => _showAll ??= new RelayCommand(() => SaveFilter = string.Empty);
 
     /// <summary>What Ctrl+A and the menu's Select all select: the rows shown but the locked ones (<see cref="ShownSaves.Selectable"/>).</summary>

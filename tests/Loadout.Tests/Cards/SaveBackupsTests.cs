@@ -291,10 +291,11 @@ public sealed class SaveBackupsTests : IDisposable
         backups.BackUp(Kh2Save(97), Card1, null);
         Assert.Equal(files[6], Assert.Single(Backups().AllSaves()).Newest.File);
 
-        // A save with no files is never noted.
+        // A folder with no files is never a whole save, noted or not (fix round 10c's C1).
         var empty = Kh2Save() with { Files = [] };
+        Assert.True(Backups().IsIncomplete(empty));
         backups.MarkIncomplete(empty);
-        Assert.False(Backups().IsIncomplete(empty));
+        Assert.True(Backups().IsIncomplete(empty));
     }
 
     [Fact]

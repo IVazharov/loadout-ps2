@@ -665,16 +665,118 @@ public sealed class CardJobRunnerTests : IDisposable
     [Theory]
     [InlineData(CardKind.Ps2Slot)]
     [InlineData(CardKind.Pcsx2Folder)]
-    public void ForGoodsThirdButtonIsNeverOfferedWhereTheWholeCardBackupIsBuiltFromTheSavesThatRead(CardKind kind)
+    public void ForGoodsThirdButtonIsOfferedWhereTheWholeCardBackupBuiltFromReadsKeepsTheSave(CardKind kind)
     {
-        // C1: a memory card's and PCSX2's folder card's whole-card backup is built from the saves that read, and leaves out one
-        // that doesn't, so the third button is never offered there, whatever the saves are.
+        // I7 and J4: a memory card's and PCSX2's folder card's whole-card backup is built from the saves that read, folders
+        // inside included, so the third button is offered for a save with a folder inside that reads; never for one that
+        // doesn't, which that backup leaves out (C1).
         var ffx = WithFolder(Save(FfxFolder, Ffx, 412));
         var (_, on) = Card(kind == CardKind.Ps2Slot ? Card1 : Mcd002, kind, 3000, ffx);
 
-        Assert.Null(CardActions.PlanDelete(on, [RowOn(on, FfxFolder)], Titles).Question.Alternate);
+        Assert.Equal("Back up the _whole card first", CardActions.PlanDelete(on, [RowOn(on, FfxFolder)], Titles).Question.Alternate);
         Assert.Null(CardActions.PlanDelete(on, [RowOn(on, FfxFolder) with { Problem = "Windows refused it." }], Titles).Question.Alternate);
     }
+
+    [Theory]
+    [InlineData(CardKind.Ps2Slot)]
+    [InlineData(CardKind.Pcsx2Folder)]
+    public async Task AWholeCardBackupBuiltFromReadsHoldsASaveWithAFolderOnlyWithItsWholeTree(CardKind kind)
+    {
+        // I7 and J4: the backup's folder for the save must hold the card's own listing of it, every file's name and size and
+        // every folder inside it, read back from the backup's file; a whole read that left its inner folder out is "not found".
+        var backups = Backups();
+        var ffx = WithFolder(Save(FfxFolder, Ffx, 412));
+        var (card, on) = Card(kind == CardKind.Ps2Slot ? Card1 : Mcd002, kind, 3000, ffx);
+        if (kind == CardKind.Ps2Slot)
+        {
+            card.Rows[FfxFolder] = Row(ffx) with { Tree = TreeOf(ffx) };
+            on = on with { Read = card.Read() };
+        }
+
+        var plan = CardActions.PlanDelete(on, [RowOn(on, FfxFolder)], Titles);
+        var asked = new List<CardQuestion>();
+        async Task AskedAsync()
+        {
+            _clock.Now = _clock.Now.AddMinutes(1);
+            asked.Clear();
+            await RunAsync(backups, Assert.IsType<DeleteChoice>(plan.Choice(0, false)) with { BackUpWholeFirst = true }, question =>
+            {
+                asked.Add(question);
+                return Task.FromResult<int?>(null);
+            });
+        }
+
+        await AskedAsync();
+        Assert.StartsWith("Loadout can't keep a backup of it on its own, but the whole card, with it, is backed up under ON THIS PC: ", Assert.Single(asked).Body, StringComparison.Ordinal);
+
+        card.Whole = new WholeRead(McChange.BuildPs2(new CardContents([ffx with { Folders = [] }], []), Nov27), 1, []);
+        await AskedAsync();
+        Assert.Contains("but can't find it in that backup as it is on the card", Assert.Single(asked).Body, StringComparison.Ordinal);
+
+        // A memory card's save listed without its tree (a part of it couldn't be listed) is never found in such a backup.
+        if (kind == CardKind.Ps2Slot)
+        {
+            card.Whole = null;
+            card.Rows[FfxFolder] = Row(ffx);
+            on = on with { Read = card.Read() };
+            plan = CardActions.PlanDelete(on, [RowOn(on, FfxFolder)], Titles);
+            await AskedAsync();
+            Assert.Contains("but can't find it in that backup as it is on the card", Assert.Single(asked).Body, StringComparison.Ordinal);
+        }
+
+        Assert.Empty(card.Applied);
+    }
+
+    [Fact]
+    public async Task AMemoryCardsWholeBackupHoldsASaveOnlyWithItsBytesAndTheSizesTheCardListed()
+    {
+        // M1 and R4 of the review of fix round 10a: names and sizes alone never prove a save is in the backup, and the card's
+        // own listing of it, sizes included, must be there too.
+        var backups = Backups();
+        var ffx = WithFolder(Save(FfxFolder, Ffx, 412));
+        var (card, on) = Card(Card1, CardKind.Ps2Slot, 3000, ffx);
+        card.Rows[FfxFolder] = Row(ffx) with { Tree = TreeOf(ffx) };
+        on = on with { Read = card.Read() };
+        var plan = CardActions.PlanDelete(on, [RowOn(on, FfxFolder)], Titles);
+        var asked = new List<CardQuestion>();
+        async Task<string> AskedAsync()
+        {
+            _clock.Now = _clock.Now.AddMinutes(1);
+            asked.Clear();
+            await RunAsync(backups, Assert.IsType<DeleteChoice>(plan.Choice(0, false)) with { BackUpWholeFirst = true }, question =>
+            {
+                asked.Add(question);
+                return Task.FromResult<int?>(null);
+            });
+            return Assert.Single(asked).Body;
+        }
+
+        // The backup's file changed once it was written: the same names and sizes, other bytes.
+        var data = (byte[])ffx.Files[1].Data.Clone();
+        data[0] ^= 0xFF;
+        var other = ffx with { Files = [ffx.Files[0], ffx.Files[1] with { Data = data }] };
+        backups.BeforeRecord = file => File.WriteAllBytes(file, McImage.WithEcc(McChange.BuildPs2(new CardContents([other], []), Nov27)));
+        Assert.Contains("but can't find it in that backup as it is on the card", await AskedAsync(), StringComparison.Ordinal);
+        backups.BeforeRecord = null;
+
+        // A whole read that gave its inner file fewer bytes than the card lists for it: backup and read agree, the listing not.
+        var inner = ffx.Folders[0];
+        var shorter = ffx with { Folders = [inner with { Files = [inner.Files[0] with { Data = new byte[50] }] }] };
+        card.Whole = new WholeRead(McChange.BuildPs2(new CardContents([shorter], []), Nov27), 1, []);
+        Assert.Contains("but can't find it in that backup as it is on the card", await AskedAsync(), StringComparison.Ordinal);
+
+        // As read and listed: found.
+        card.Whole = null;
+        Assert.StartsWith("Loadout can't keep a backup of it on its own, but the whole card, with it, is backed up", await AskedAsync(), StringComparison.Ordinal);
+        Assert.Empty(card.Applied);
+    }
+
+    // A save's tree as a card lists it: its files, then each folder in it and what that holds.
+    internal static List<SaveTreeEntry> TreeOf(SaveContent save, string below = "") =>
+    [
+        .. save.Files.Select(file => new SaveTreeEntry(below + file.Name, file.Data.Length)),
+        .. save.Folders.SelectMany(folder => (List<SaveTreeEntry>)[new(below + folder.Folder + "/", null), .. TreeOf(folder, below + folder.Folder + "/")]),
+    ];
 
     [Fact]
     public async Task AWholeCardBackupThatLeftTheSaveOutClaimsNothing()
@@ -927,6 +1029,30 @@ public sealed class CardJobRunnerTests : IDisposable
             _busy);
         Assert.All(_busy.Where(line => line.Headline.StartsWith("Backing up", StringComparison.Ordinal)), line => Assert.Null(line.NoStop));
         Assert.Contains(_busy, line => line.Headline.StartsWith("Backing up memory card 2 · ", StringComparison.Ordinal) && line.Detail == @"To Documents\PS2 Saves\Whole cards.");
+    }
+
+    [Fact]
+    public async Task WindowsCommonFailuresAreToldInLoadoutsWords()
+    {
+        // I3: Windows' own text for a card file Loadout may not change, a full disk and a file another program holds becomes a
+        // sentence of Loadout's own; Logs keeps Windows' text.
+        var backups = Backups();
+        var saves = Five();
+        var (_, from) = Card(Card1, CardKind.Ps2Slot, 3000, saves);
+        (Exception Failure, string Said)[] cases =
+        [
+            (new UnauthorizedAccessException("Access to the path is denied."), "Windows doesn't let Loadout change PCSX2's Mcd001: it may be read-only or open in another program."),
+            (new IOException("There is not enough space on the disk.", unchecked((int)0x80070070)), "The disk that holds PCSX2's Mcd001 is full."),
+            (new IOException("The process cannot access the file because it is being used by another process.", unchecked((int)0x80070020)), "Another program has PCSX2's Mcd001 open."),
+        ];
+        foreach (var (failure, said) in cases)
+        {
+            var (target, to) = Card(Mcd001, CardKind.Pcsx2File, 6100);
+            target.FailUnit = (_, _, _) => failure;
+            var news = await RunAsync(backups, Copy(from, to, saves));
+            Assert.Equal(new CardNews(CardNewsKind.Error, "Copying stopped", said + " Nothing was copied."), news);
+            Assert.Contains(_log.Recent, line => line.Contains(failure.Message, StringComparison.Ordinal));
+        }
     }
 
     [Fact]
@@ -1425,6 +1551,16 @@ public sealed class CardJobRunnerTests : IDisposable
             news);
         Assert.Empty(card.Applied);
         Assert.Single(backups.Of(Kh2Folder, Card1));
+
+        // 10a's review I1 (tester I's I-32): the card's file held by another program says so, in Loadout's words.
+        (card, target) = Card(Card1, CardKind.Ps2Slot, 3000, kh2);
+        card.ReadProblems[Kh2Folder] = "Another program has memory card 1 open.";
+        card.CardFails = true;
+        news = await RunAsync(backups, new RestoreChoice(target, record));
+        Assert.Equal(
+            new CardNews(CardNewsKind.Error, "Nothing was restored", "KINGDOM HEARTS II was left out: another program has memory card 1 open, so the one there can't be backed up first."),
+            news);
+        Assert.Empty(card.Applied);
     }
 
     [Fact]
@@ -2206,6 +2342,9 @@ public sealed class CardJobRunnerTests : IDisposable
 
         public Dictionary<string, string> ReadProblems { get; } = new(StringComparer.Ordinal);
 
+        /// <summary>True when the problems in <see cref="ReadProblems"/> are the card's own read failing (SaveRead.CardFailed).</summary>
+        public bool CardFails { get; set; }
+
         public List<IReadOnlyList<CardOp>> Applied { get; } = [];
 
         public List<string?> Formats { get; } = [];
@@ -2257,7 +2396,7 @@ public sealed class CardJobRunnerTests : IDisposable
                 ct.ThrowIfCancellationRequested();
                 var save = Saves.FirstOrDefault(each => each.Folder == folder);
                 await eachSave(
-                    ReadProblems.TryGetValue(folder, out var problem) ? new SaveRead(folder, null, problem)
+                    ReadProblems.TryGetValue(folder, out var problem) ? new SaveRead(folder, null, problem) { CardFailed = CardFails }
                     : ReadNothing.Contains(folder) ? new SaveRead(folder, null, null)
                     : save is null ? new SaveRead(folder, null, "It isn't on the card.")
                     : save.Folders.Count > 0 ? new SaveRead(folder, null, CardTexts.HoldsFolder)

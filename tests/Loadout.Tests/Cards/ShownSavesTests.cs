@@ -311,6 +311,38 @@ public sealed class ShownSavesTests
         Assert.Equal([Kh2, Ffx, "another", Fmcb], Folders(SaveList.Sorted(rows, SaveSortKey.Folder, descending: true)));
     }
 
+    [Fact]
+    public void ThatNoSaveMatchesIsToldOnlyAsTheListEmpties()
+    {
+        // Tester I's I5: a screen reader is told "No save here matches …" as the last row goes, not again at each letter typed.
+        var saves = new ShownSaves();
+        saves.Show(Card1, Rows(Save(Kh2, "KINGDOM HEARTS II"), Save(Ffx, "FINAL FANTASY X")));
+        Assert.False(saves.JustEmptied);
+
+        saves.FilterBy("z");
+        Assert.True(saves.JustEmptied);
+        saves.FilterBy("zz");
+        Assert.False(saves.JustEmptied);
+        saves.FilterBy("zzq");
+        Assert.False(saves.JustEmptied);
+
+        // Read again with the same filter, its rows gone for a moment meanwhile: still none, nothing new to tell.
+        saves.Show(Card1, [], reading: true);
+        Assert.False(saves.JustEmptied);
+        saves.Show(Card1, Rows(Save(Kh2, "KINGDOM HEARTS II")));
+        Assert.False(saves.JustEmptied);
+
+        // Some again, then none again: told again.
+        saves.FilterBy("k");
+        Assert.False(saves.JustEmptied);
+        saves.FilterBy("kq");
+        Assert.True(saves.JustEmptied);
+
+        // Another card starts with no filter.
+        saves.Show(Card2, Rows(Save(Ffx, "FINAL FANTASY X")));
+        Assert.False(saves.JustEmptied);
+    }
+
     private static List<string> Folders(IReadOnlyList<SaveListRow> rows) => [.. rows.Select(row => row.Folder)];
 
     private static SaveRow Save(string folder, string title, int kb = 184) => new(

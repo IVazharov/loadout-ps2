@@ -73,7 +73,7 @@ public sealed partial class CardJobRunner
             catch (SaveBackupException ex)
             {
                 run.Note(on.Card, ex);
-                return CardTexts.BackupFailed(BackupFirst.Delete, title, ex.Message);
+                return CardTexts.BackupFailed(BackupFirst.Delete, title, CardTexts.WindowsFailure(ex, CardTexts.SavesBackupsFolder) ?? ex.Message);
             }
         }
 
@@ -105,7 +105,7 @@ public sealed partial class CardJobRunner
 
                 whole = made;
                 var forGood = choice.ForGoodAsked ?? choice.ForGoodQuestion!;
-                var held = WholeBackupHolds(made.File, read!, choice.ForGood);
+                var held = WholeBackupHolds(made.File, read!, choice.ForGood, fromReads: on.Card.Kind is CardKind.Ps2Slot or CardKind.Pcsx2Folder);
                 var notKept = choice.ForGood.Where(row => !held.Contains(row.Folder)).ToList();
                 var again = notKept.Count == 0
                     ? CardTexts.ForGoodWithWholeBackup(forGood, made.CardName, made.Made)
@@ -177,7 +177,7 @@ public sealed partial class CardJobRunner
         var name = card.Card.Source.SentenceName;
         var kind = card.Card.Kind;
         var row = card.Read.Saves.FirstOrDefault(each => each.Folder == record.Folder);
-        var title = row is null ? record.Title : Title(row);
+        var title = SaveNames.RestoreTitle(row, [record, .. _backups.Of(record.Folder, record.Source)], TitleOf);
 
         // No trim takes the backup while this runs: the save on the card, backed up first, may push it out, and the write fail.
         using var used = _backups.Use((record.Folder, record.ContentHash));
@@ -225,7 +225,7 @@ public sealed partial class CardJobRunner
             var read = reads.GetValueOrDefault(row.Folder);
             if (read?.Save is not { Folders.Count: 0 } now)
             {
-                return CardTexts.NothingDone(CardWork.Restore, CardTexts.LeftOutNow(title, CardTexts.ThereNotBackedUp));
+                return CardTexts.NothingDone(CardWork.Restore, CardTexts.LeftOutNow(title, CardTexts.ThereNotBackedUpFor(read)));
             }
 
             if (string.Equals(now.ContentHash, save.ContentHash, StringComparison.OrdinalIgnoreCase))
@@ -250,18 +250,18 @@ public sealed partial class CardJobRunner
         Unit unit;
         if (there is null)
         {
-            unit = new Unit(title, record.Folder, save, null);
+            unit = new Unit(title, record.Folder, save, null) { Restores = true };
         }
         else
         {
             try
             {
-                unit = new Unit(title, record.Folder, save, _backups.BackUp(there, card.Card.Source, null).File) { ReplacedSaved = there.Modified };
+                unit = new Unit(title, record.Folder, save, _backups.BackUp(there, card.Card.Source, null).File) { ReplacedSaved = there.Modified, Restores = true };
             }
             catch (SaveBackupException ex)
             {
                 run.Note(card.Card, ex);
-                return CardTexts.BackupFailed(BackupFirst.Replace, title, ex.Message);
+                return CardTexts.BackupFailed(BackupFirst.Replace, title, CardTexts.WindowsFailure(ex, CardTexts.SavesBackupsFolder) ?? ex.Message);
             }
         }
 
@@ -314,7 +314,7 @@ public sealed partial class CardJobRunner
                 catch (SaveBackupException ex)
                 {
                     run.Note(card.Card, ex);
-                    return CardTexts.BackupFailed(BackupFirst.Format, name, ex.Message);
+                    return CardTexts.BackupFailed(BackupFirst.Format, name, CardTexts.WindowsFailure(ex, CardTexts.SavesBackupsFolder) ?? ex.Message);
                 }
 
                 if (whole.Unread.Count > 0)
@@ -379,17 +379,19 @@ public sealed partial class CardJobRunner
         catch (SaveBackupException ex)
         {
             run.Note(card.Card, ex);
-            return (null, null, CardTexts.WholeCardNotBackedUp(name, ex.Message));
+            return (null, null, CardTexts.WholeCardNotBackedUp(name, CardTexts.WindowsFailure(ex, CardTexts.SavesBackupsFolder) ?? ex.Message));
         }
     }
 
     // C1 of the review of fix round 7a: the folders of the saves to delete for good that the whole-card backup in file is
     // found to hold, by the backup's own read: its file read back from this PC as a card, the save's folder at its top, and
-    // what it holds the save's own, by its hash where the card's read gave one (the save there must read whole with it),
-    // else by the backup being the card's whole read (wholeRead) byte for byte, a card image's own bytes, so the folder there
-    // is the card's as it was read, whatever reads of it. A backup that doesn't read back holds none; a whole read built from
-    // the saves that read (a memory card's, a folder card's) holds no folder it left out.
-    private static HashSet<string> WholeBackupHolds(string file, byte[] wholeRead, IReadOnlyList<SaveRow> rows)
+    // what it holds the save's own, by its hash where the card's read gave one (the save there must read whole with it).
+    // Else, on a card image, by the backup being the card's whole read (wholeRead) byte for byte, the image's own bytes, so
+    // the folder there is the card's as it was read, whatever reads of it; and on a card whose whole read is built from the
+    // saves that read (fromReads: a memory card's, a folder card's), by the folder there holding the same tree as the card's
+    // own listing of the save (SaveRow.Tree: every file's name and size, every folder inside it; task 18's fix round 10a,
+    // J4), so a folder the build left out is never claimed. A backup that doesn't read back holds none.
+    private static HashSet<string> WholeBackupHolds(string file, byte[] wholeRead, IReadOnlyList<SaveRow> rows, bool fromReads)
     {
         var held = new HashSet<string>(StringComparer.Ordinal);
         byte[] bytes;
@@ -407,6 +409,7 @@ public sealed partial class CardJobRunner
         }
 
         bool? asRead = null;
+        McImage? read = null;
         foreach (var row in rows.Where(row => tops.Contains(row.Folder)))
         {
             bool holds;
@@ -421,6 +424,11 @@ public sealed partial class CardJobRunner
                     holds = false;
                 }
             }
+            else if (fromReads)
+            {
+                // M1 (fix round 10c): and each file's bytes, read back from the backup's file, the card's read's.
+                holds = row.Tree is { } tree && SameTree(backup, row.Folder, tree) && SameAsRead(backup, read ??= OpenRead(wholeRead), row.Folder);
+            }
             else
             {
                 asRead ??= SameCard(bytes, wholeRead);
@@ -434,6 +442,70 @@ public sealed partial class CardJobRunner
         }
 
         return held;
+    }
+
+    // The card's whole read as a card, for SameAsRead; null for one that doesn't open.
+    private static McImage? OpenRead(byte[] wholeRead)
+    {
+        try
+        {
+            return McImage.Open(wholeRead);
+        }
+        catch (McFormatException)
+        {
+            return null;
+        }
+    }
+
+    // Whether a save in a whole-card backup holds the bytes the card's read gave it, every file in it and its folders (M1).
+    private static bool SameAsRead(McImage backup, McImage? read, string folder)
+    {
+        if (read is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            return string.Equals(backup.ReadSave(folder).ContentHash, read.ReadSave(folder).ContentHash, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or McFormatException)
+        {
+            return false;
+        }
+    }
+
+    // Whether a save's folder in a whole-card backup holds the tree the card listed for it, every name and size (J4).
+    private static bool SameTree(McImage backup, string folder, IReadOnlyList<SaveTreeEntry> tree)
+    {
+        var found = new List<SaveTreeEntry>();
+        try
+        {
+            List(folder, string.Empty);
+        }
+        catch (Exception ex) when (ex is IOException or McFormatException)
+        {
+            return false;
+        }
+
+        static IOrderedEnumerable<SaveTreeEntry> Sorted(IEnumerable<SaveTreeEntry> entries) => entries.OrderBy(entry => entry.Path, StringComparer.Ordinal);
+        return Sorted(found).SequenceEqual(Sorted(tree));
+
+        void List(string at, string below)
+        {
+            foreach (var entry in backup.List(at))
+            {
+                if (entry.IsFolder)
+                {
+                    found.Add(new SaveTreeEntry(below + entry.Name + "/", null));
+                    List(at + "/" + entry.Name, below + entry.Name + "/");
+                }
+                else
+                {
+                    found.Add(new SaveTreeEntry(below + entry.Name, entry.Size));
+                }
+            }
+        }
     }
 
     // Whether a whole-card backup's bytes are the card's whole read, as BackUpWholeCard keeps it (with each page's ECC).

@@ -106,7 +106,7 @@ public partial class ReadmeTests
         // Settings' two rows, as the window labels them, and what the automatic backups keep.
         Assert.Contains("**" + Loadout.Cards.CardTexts.SavesBackupsRow + "**", Readme, StringComparison.Ordinal);
         Assert.Contains("**" + Loadout.Cards.CardTexts.AutoBackupsRow + "**", Readme, StringComparison.Ordinal);
-        Assert.Contains("the newest 5 backups of each save and its first", Readme, StringComparison.Ordinal);
+        Assert.Contains("the newest 5 versions of each save, one file each, and its first", Readme, StringComparison.Ordinal);
     }
 
     [Fact]

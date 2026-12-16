@@ -84,6 +84,18 @@ public static partial class CardTexts
     /// </summary>
     public const string ThereNotBackedUp = "the one there can't be backed up first";
 
+    /// <summary>
+    /// <see cref="ThereNotBackedUp"/> for a save the card's read gave: with why when the card itself couldn't be read
+    /// (<see cref="SaveRead.CardFailed"/>), "another program has PCSX2's Mcd001 open, so the one there can't be backed up first"
+    /// (task 18's fix round 10c, I1; for the UX review).
+    /// </summary>
+    public static string ThereNotBackedUpFor(SaveRead? read) =>
+        read is { CardFailed: true, Problem: { Length: > 0 } why } ? InSentence(why.TrimEnd().TrimEnd('.')) + ", so " + ThereNotBackedUp : ThereNotBackedUp;
+
+    // A sentence of Loadout's own after a colon: its first word in lower case when it is "Another" or "The", never a name.
+    private static string InSentence(string said) =>
+        said.StartsWith("Another ", StringComparison.Ordinal) || said.StartsWith("The ", StringComparison.Ordinal) ? char.ToLowerInvariant(said[0]) + said[1..] : said;
+
     /// <summary>A "left out" item whose reason is a problem as a reader gives it, its own full stop dropped: "X · left out: &lt;problem&gt;".</summary>
     public static string LeftOutBecause(string name, string problem) => LeftOutItem(name, Bare(problem));
 

@@ -37,6 +37,13 @@ public static class TableColumns
     public static readonly DependencyProperty FillProperty = DependencyProperty.RegisterAttached(
         "Fill", typeof(string), typeof(TableColumns));
 
+    /// <summary>
+    /// True when the fill column narrows, down to its minimum, before the other columns are cut (Core's
+    /// <see cref="ColumnSpec.GivesWay"/>): the save list's titles, so Saved shows whole in a narrow window.
+    /// </summary>
+    public static readonly DependencyProperty FillGivesWayProperty = DependencyProperty.RegisterAttached(
+        "FillGivesWay", typeof(bool), typeof(TableColumns), new PropertyMetadata(false));
+
     public static readonly DependencyProperty IdProperty = DependencyProperty.RegisterAttached(
         "Id", typeof(string), typeof(TableColumns));
 
@@ -108,6 +115,10 @@ public static class TableColumns
     public static string? GetFill(ListView list) => (string?)list.GetValue(FillProperty);
 
     public static void SetFill(ListView list, string? value) => list.SetValue(FillProperty, value);
+
+    public static bool GetFillGivesWay(ListView list) => (bool)list.GetValue(FillGivesWayProperty);
+
+    public static void SetFillGivesWay(ListView list, bool value) => list.SetValue(FillGivesWayProperty, value);
 
     public static string? GetId(GridViewColumn column) => (string?)column.GetValue(IdProperty);
 
@@ -738,9 +749,10 @@ public static class TableColumns
                 var measure = !state.UserSized && !GetFixed(column) && (only is null ? mode != FitMode.FillOnly : column == only);
                 var natural = measure ? Natural(column, cache) : 0;
                 var current = double.IsNaN(column.Width) ? column.ActualWidth : column.Width;
+                var fills = string.Equals(GetId(column), fill, StringComparison.Ordinal);
                 var spec = new ColumnSpec(
-                    natural, state.Min, GetMaxAutoWidth(column), state.Fitted, current, state.UserSized, GetFixed(column),
-                    string.Equals(GetId(column), fill, StringComparison.Ordinal));
+                    natural, state.Min, GetMaxAutoWidth(column), state.Fitted, current, state.UserSized, GetFixed(column), fills,
+                    fills && GetFillGivesWay(_list));
                 if (column == only)
                 {
                     spec = spec with { Fitted = ColumnFit.Compute([spec], 0, FitMode.Exact).Fitted[0] };

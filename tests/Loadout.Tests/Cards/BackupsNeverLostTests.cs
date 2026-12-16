@@ -51,7 +51,7 @@ public sealed class BackupsNeverLostTests : IDisposable
         var ordinary = Make(backups, 2, Card1, savedAs: 2);
         Make(backups, 3, Card1);
         var keptSeed = sameContents ? 2 : 4;
-        var kept = Make(backups, keptSeed, keptCard, savedAs: 2);
+        var kept = MakeAgain(backups, keptSeed, keptCard, savedAs: 2);
         Assert.EndsWith(" (2).psu", kept, StringComparison.Ordinal);
         Assert.True(backups.Keep(Record(backups, kept, keptCard), keep: true));
 
@@ -125,7 +125,7 @@ public sealed class BackupsNeverLostTests : IDisposable
         Make(backups, 1, Card1);
         var first = Make(backups, 2, Card1, savedAs: 2);
         var second = Make(backups, 3, Card1, savedAs: 2);
-        var third = Make(backups, 2, Card1, savedAs: 2);
+        var third = MakeAgain(backups, 2, Card1, savedAs: 2);
         foreach (var file in new[] { first, second, third })
         {
             backups.Keep(Record(backups, file, Card1), keep: true);
@@ -154,7 +154,7 @@ public sealed class BackupsNeverLostTests : IDisposable
         var second = Make(backups, 2, ownFirst ? Card2 : Card1, savedAs: 2);
         var (own, other) = ownFirst ? (first, second) : (second, first);
         Make(backups, 3, Card1);
-        var kept = Make(backups, 2, Card1, savedAs: 2);
+        var kept = MakeAgain(backups, 2, Card1, savedAs: 2);
         backups.Keep(Record(backups, kept, Card1), keep: true);
         File.Delete(kept);
 
@@ -314,6 +314,33 @@ public sealed class BackupsNeverLostTests : IDisposable
         Assert.Equal(1, asked);
         Assert.Equal(2, SeedIn(two));
         Assert.True(Record(Backups(), two, Card1).Kept);
+    }
+
+    [Fact]
+    public void ABackupAnotherLoadoutFindsAgainRightBeforeItWouldGoStays()
+    {
+        // Another Loadout backs up the save the trim is about to take, which a backup holds already: that backup is the newest
+        // there, and its job names the file (task 18's fix round 10a, J2).
+        var backups = Backups();
+        Make(backups, 1, Card1);
+        var two = Make(backups, 2, Card1);
+        for (var seed = 3; seed < 7; seed++)
+        {
+            Make(backups, seed, Card1);
+        }
+
+        var asked = 0;
+        backups.BeforeTrim = file =>
+        {
+            asked++;
+            Assert.Equal(two, file);
+            Assert.Equal(new BackupOutcome(true, two), Backups().BackUp(Save(2), Card1, null));
+        };
+        Make(backups, 7, Card1);
+
+        Assert.Equal(1, asked);
+        Assert.Equal(2, SeedIn(two));
+        Assert.Equal(two, Backups().AllSaves().Single(save => save.Source.Is(Card1)).Newest.File);
     }
 
     [Fact]
@@ -607,6 +634,17 @@ public sealed class BackupsNeverLostTests : IDisposable
         var outcome = backups.BackUp(Save(seed, savedAs), card, null);
         Assert.False(outcome.Same);
         return outcome.File;
+    }
+
+    // As Make, for a save a backup from that card holds already: another file of it, as one made while that backup didn't read
+    // as it (a file of the same contents from that card is found again since task 18's fix round 10a, J2).
+    private string MakeAgain(SaveBackups backups, int seed, CardSource card, int? savedAs = null)
+    {
+        var same = backups.Of(Kh2Folder, card).Where(record => record.ContentHash == Save(seed, savedAs).ContentHash).Select(record => record.File).ToList();
+        same.ForEach(SaveBackupsTests.Flip);
+        var file = Make(backups, seed, card, savedAs);
+        same.ForEach(SaveBackupsTests.Flip);
+        return file;
     }
 
     private static SaveBackupRecord Record(SaveBackups backups, string file, CardSource card) => backups.Of(Kh2Folder, card).Single(record => record.File == file);

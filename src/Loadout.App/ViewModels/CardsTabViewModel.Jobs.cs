@@ -185,9 +185,10 @@ public sealed partial class CardsTabViewModel
         }
     }
 
-    // What the page ran ended, a read, another tab's save or a card job that had no news (one with news has shown what was held
-    // itself, End): the news held shows, but only once the page has told how that went, as this runs inside its end; and by the
-    // page's rule, never over a failure told meanwhile, such as that Loadout Bay couldn't be reached.
+    // What the page ran ended, a read, another tab's save or a card job that had no news (one with news has what was held follow
+    // it, End): the news held shows, but only once the page has told how that went, as this runs inside its end; and by the
+    // page's rule, never over a failure told meanwhile, such as that Loadout Bay couldn't be reached. News told since the first
+    // of it was held has its moment first, as a job's own news does (J5).
     private void ShowHeld()
     {
         if (!_held.Any || !_setup.IsIdle)
@@ -207,17 +208,49 @@ public sealed partial class CardsTabViewModel
         void Show()
         {
             // Something else began right after it: the news waits for that one's end too.
-            var after = _held.JoinsAfter(_setup.CardNewsThere);
-            if (!_disposed && _setup.IsIdle && _held.Rest() is { } held)
+            if (_disposed || !_setup.IsIdle)
             {
-                _setup.ShowHeldNews(held, after);
+                return;
             }
+
+            // Older news gives way at once to the first held; the rest, or all of it after newer news, follow on their own.
+            var there = _setup.CardNewsThere;
+            if (!_held.ComesAfter(there))
+            {
+                _held.Follow(there);
+                if (_held.Next(there) is { } held)
+                {
+                    _setup.ShowHeldNews(held);
+                }
+            }
+
+            FollowHeld();
         }
     }
 
-    // The job ended: its news (logged here unless the runner logged it), with what was held for its end after it (ShowHeld shows
-    // that where it has none), the page idle again, closing free to finish, and its line in the list gone; a read of this PC the
-    // automatic backup asked for meanwhile runs now (H3).
+    // What is still held follows the tab's news there is now on its own, as the next news with its own kind, once that had its
+    // moment; or stays in Logs only when newer news takes that one's place first (Core's HeldNews, Tester J's J5).
+    private void FollowHeld()
+    {
+        if (_disposed || !_held.Any)
+        {
+            return;
+        }
+
+        _held.Follow(_setup.CardNewsThere);
+        _setup.AfterCardNews(HeldNews.Moment, () =>
+        {
+            if (!_disposed && _held.Next(_setup.CardNewsThere) is { } next)
+            {
+                _setup.ShowHeldNews(next);
+                FollowHeld();
+            }
+        });
+    }
+
+    // The job ended: its news as it is (logged here unless the runner logged it), what was held for its end following it on its
+    // own (ShowHeld shows that where it has none), the page idle again, closing free to finish, and its line in the list gone; a
+    // read of this PC the automatic backup asked for meanwhile runs now (H3).
     private void End(CardJob job, CardNews? news)
     {
         if (!ReferenceEquals(_job, job))
@@ -228,7 +261,8 @@ public sealed partial class CardsTabViewModel
         _services.Activity(null);
         if (news is not null)
         {
-            _setup.Show(this, PageStatus.Of(_held.Ended(news)), log: !job.Logged);
+            _setup.Show(this, PageStatus.Of(news), log: !job.Logged);
+            FollowHeld();
         }
 
         _job = null;

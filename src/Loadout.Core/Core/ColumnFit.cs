@@ -15,7 +15,9 @@ public enum FitMode
 
 /// <summary>
 /// One table column as the fit sees it. <see cref="Natural"/> is the widest of the header and the
-/// cells, padding included; <see cref="Fitted"/> is the width the last fit gave it, before any fill.
+/// cells, padding included; <see cref="Fitted"/> is the width the last fit gave it, before any fill. A fill column that
+/// <see cref="GivesWay"/> narrows, down to its minimum, when the columns are wider than the viewport, so the others show
+/// whole first (the save list's titles, Tester I's I9).
 /// </summary>
 public sealed record ColumnSpec(
     double Natural,
@@ -25,7 +27,8 @@ public sealed record ColumnSpec(
     double Current,
     bool UserSized = false,
     bool Fixed = false,
-    bool Fill = false);
+    bool Fill = false,
+    bool GivesWay = false);
 
 /// <summary>The fit's answer: each column's fitted width, and the width to show, which adds the fill.</summary>
 public sealed record ColumnFitResult(double[] Fitted, double[] Widths);
@@ -80,9 +83,14 @@ public static class ColumnFit
         if (fill >= 0 && viewport > 0)
         {
             var total = fitted.Sum();
+            var rest = Down(viewport - (total - fitted[fill]) - RowSlack, pixel);
             if (total < viewport)
             {
-                widths[fill] = Down(viewport - (total - fitted[fill]) - RowSlack, pixel);
+                widths[fill] = rest;
+            }
+            else if (columns[fill].GivesWay)
+            {
+                widths[fill] = Math.Max(rest, Up(columns[fill].MinWidth, pixel));
             }
         }
 

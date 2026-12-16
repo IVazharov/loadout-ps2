@@ -12,6 +12,9 @@ public static class CardNames
 {
     private const string SlotTwo = "_1";
 
+    /// <summary>What a slot-2 card's name adds to its game's title.</summary>
+    public const string SlotTwoSuffix = " (slot 2)";
+
     /// <summary>
     /// An OPL game card's name, and the tooltip naming the games that share it (null unless several do): the title of the
     /// installed game whose OPL settings name it, with several the first title (A to Z) and " (3 games)"; otherwise the title
@@ -25,7 +28,7 @@ public static class CardNames
         ArgumentNullException.ThrowIfNull(cardName);
         ArgumentNullException.ThrowIfNull(games);
         ArgumentNullException.ThrowIfNull(titleOf);
-        var slot = cardName.EndsWith(SlotTwo, StringComparison.Ordinal) ? " (slot 2)" : string.Empty;
+        var slot = cardName.EndsWith(SlotTwo, StringComparison.Ordinal) ? SlotTwoSuffix : string.Empty;
         if (Named(games.Where(game => Same(game.NamedCard, cardName)), slot) is { } named)
         {
             return named;

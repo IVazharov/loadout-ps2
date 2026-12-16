@@ -55,7 +55,10 @@ public sealed class SavePaneTests
         var hashed = Rows(read with { Saves = [.. read.Saves.Select(save => save with { ContentHash = save.Folder == Kh2 ? "same" : null })] })[1];
         var same = SavePane.Of(Card(read, [hashed], [Backup(Kh2, "same", Saved, bytes: 1_000)])).Toolbar;
         Assert.Equal((false, "No backup of this save differs from the one on the card."), Restore(same));
-        Assert.Equal((false, CardTexts.RestoreNoneDiffers), Restore(SavePane.Of(Card(read, [row], [])).Toolbar));
+        Assert.Equal((false, CardTexts.RestoreNoneDiffers), Restore(same));
+
+        // I12, and 10a's review I3: no backup from this card (it may have one from another, as after a move) says so, as SAVE DETAILS does.
+        Assert.Equal((false, "No backup from this card yet."), Restore(SavePane.Of(Card(read, [row], [])).Toolbar));
 
         // G6: a real card's save has no hash, and its saved time and size alone never say the bytes are the same: Restore…
         // reads the save before it judges.
@@ -350,6 +353,32 @@ public sealed class SavePaneTests
         Assert.Equal((false, Why), State(view, CardCommand.Restore));
         Assert.True(State(view, CardCommand.DeleteBackups).IsEnabled);
         Assert.Equal(Why, view.Middle);
+    }
+
+    [Fact]
+    public void AWholeCardBackupsLinksToolbarAndShowAllEachHaveTheirOwnAccessKey()
+    {
+        // Tester I's I10: with a filter that matched nothing, Alt+S only moved the keyboard between Show in folder and Show all.
+        var read = Ready() with { ReadOnlyReason = CardTexts.WholeBackup };
+        var whole = new SavePaneInput { Kind = CardItemKind.WholeCard, Card = new FakeCard(Slot1, CardKind.WholeBackup), Read = read, TitleOf = Titles };
+        var record = new WholeCardRecord(@"C:\PS2 Saves\Whole cards\Memory card 1 · 2026-11-27 14.05.ps2", "Memory card 1", DateTimeOffset.Now, 2, WholeCardReason.Asked, CardSource.OfSlot("c0ffee", 0), null);
+        var pane = CardPane.Of(new CardPaneInput { Kind = CardItemKind.WholeCard, Name = "Memory card 1, 27 Nov 2026", WholeCard = record });
+
+        foreach (var selected in new IReadOnlyList<SaveListRow>[] { [], [Rows(read)[0]] })
+        {
+            var view = SavePane.Of(whole with { Selected = selected });
+            List<string> labels =
+            [
+                .. pane.Links.Select(link => link.Label),
+                .. view.Toolbar.Left.Select(button => button.Label),
+                .. view.Toolbar.Right is { } right ? new[] { right.Label } : [],
+                CardTexts.ShowAllLink,
+                CardTexts.ShowTheBackupsButton,
+            ];
+            Assert.Contains(CardTexts.ShowInFolderLink, labels);
+            var keys = labels.Select(QuestionKeys.Of).OfType<char>().ToList();
+            Assert.Equal(keys.Count, keys.Distinct().Count());
+        }
     }
 
     [Fact]

@@ -70,7 +70,7 @@ public static partial class CardActions
         {
             if (selected.Count == 1 && from.BackedUp is [var one] && one.Folder == selected[0].Folder)
             {
-                versions = await Task.Run(() => backups.Of(one.Folder, one.Source).ToList(), ct).ConfigureAwait(false);
+                versions = await Task.Run(() => backups.Versions(one.Folder, one.Source).ToList(), ct).ConfigureAwait(false);
             }
 
             foreach (var version in versions)
@@ -172,10 +172,30 @@ public static partial class CardActions
             }
 
             var games = outside.Distinct().ToList();
-            var names = games.Select(disc => titleOf(disc) ?? saves.First(save => SaveNames.DiscIdOf(save.Row.Folder) == disc).Title).ToList();
+            // I2 and J1: the card's games as the card list names them, by the installed game's name first; the saves' games by
+            // their titles; a game with no name at all by its disc ID, never by a save's own name.
+            var names = games.Select(disc => titleOf(disc) ?? InstalledName(disc) ?? CardTexts.TheGame(disc)).ToList();
             var give = games is [var only] && installed.Where(game => game.Id == only).ToList() is { Count: > 0 } mine && mine.TrueForAll(game => game.NamedCard is null) ? names[0] : null;
-            return CardTexts.OtherGamesCard([.. target.Games.Select(disc => titleOf(disc) ?? disc.Canonical)], names, outside.Count, give);
+            // A card one game uses is named as the card list names it (10a's review I2: a drive's card by the drive's own games,
+            // which Copy to… isn't given); else each game as above, the installed game's name first.
+            IReadOnlyList<string> users = target.Games is [_] && ListedName(target) is { } listed
+                ? [listed]
+                : [.. target.Games.Select(disc => InstalledName(disc) ?? titleOf(disc) ?? CardTexts.TheGame(disc))];
+            return CardTexts.OtherGamesCard(users, names, outside.Count, give);
         }
+
+        // The card list's name of an OPL card (CardNames.OplCard), its slot left out; null for its own file name, which the list
+        // gives a card whose game it has no name for.
+        static string? ListedName(CardTarget target)
+        {
+            var source = target.Card.Source;
+            var own = source.FileStem.StartsWith("OPL ", StringComparison.Ordinal) ? source.FileStem[4..] : null;
+            var name = source.Name.EndsWith(CardNames.SlotTwoSuffix, StringComparison.Ordinal) ? source.Name[..^CardNames.SlotTwoSuffix.Length] : source.Name;
+            return string.IsNullOrWhiteSpace(name) || name == own || source.Name == own ? null : name;
+        }
+
+        string? InstalledName(DiscId disc) =>
+            installed.Where(game => game.Id == disc && !string.IsNullOrWhiteSpace(game.Title)).Select(game => game.Title).OrderBy(title => title, StringComparer.CurrentCultureIgnoreCase).FirstOrDefault();
 
         CardView Show(int version, int option, bool box)
         {
@@ -266,7 +286,7 @@ public static partial class CardActions
                 ? null
                 : new CardPicker(
                     CardTexts.BackupPicker,
-                    [.. versions.Select(version => CardTexts.RestoreOption(version.Saved, version.Kb, asOnCard: false, version.IsFirst) + (version.Incomplete ? CardTexts.MayBeIncompleteOption : string.Empty))],
+                    BackupOptions(versions, (version, _, alike) => CardTexts.RestoreOption(version.Saved, version.Kb, asOnCard: false, version.IsFirst, alike ? version.Made : null) + (version.Incomplete ? CardTexts.MayBeIncompleteOption : string.Empty)),
                     [.. versions.Select(version => version.Usable && !version.Incomplete)],
                     firstVersion),
             ShowWith = versions.Count == 0 ? null : Show,

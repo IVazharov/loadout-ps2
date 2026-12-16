@@ -697,6 +697,23 @@ public sealed class ImageFileCardTests : IDisposable
         Assert.Equal(before[(Checksum + 8)..1056], after[(Checksum + 8)..1056]);
     }
 
+    [Fact]
+    public async Task ACardFileAnotherProgramHoldsIsSaidInLoadoutsWords()
+    {
+        // 10a's review I1: a read of the card's file another program holds gives each save Loadout's words, marked as the card's.
+        File.WriteAllBytes(CardFile, Saves);
+        var card = Card();
+        await card.ReadAsync(None);
+        var copies = new List<SaveRead>();
+        using (new FileStream(CardFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            await card.ReadSavesAsync([Save2], each => Task.Run(() => copies.Add(each)), None);
+        }
+
+        var copy = Assert.Single(copies);
+        Assert.Equal(("Another program has PCSX2's Mcd001 open", true), (copy.Problem, copy.CardFailed));
+    }
+
     private ImageFileCard Card(
         Func<bool>? pcsx2Running = null,
         bool readOnly = false,

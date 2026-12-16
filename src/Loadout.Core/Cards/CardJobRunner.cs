@@ -312,14 +312,15 @@ public sealed partial class CardJobRunner(SaveBackups backups, CardJobs jobs, Op
             CardNoRoomException room => CardTexts.NoRoom(name, said, room.Save, room.NeededKb, room.FreeKb, done, room.PerGame),
             BayGuardException guard when done == 0 => CardTexts.GuardRefused(guard.Reason),
             CardWriteFailedException failed => failed.News,
-            SaveBackupException backup => CardTexts.CardBackupFailed(said, name, backup.Message),
+            SaveBackupException backup => CardTexts.CardBackupFailed(said, name, CardTexts.WindowsFailure(backup, CardTexts.SavesBackupsFolder) ?? backup.Message),
 
             // J3: lost while the card was only read, before anything was sent: the job's words for an end that changed nothing.
             CardReadLostException lost => CardTexts.NothingDone(said, CardTexts.CardNotRead(name, lost)),
             _ when Lost(ex) => card.Card.Kind == CardKind.OplOnHdd
                 ? CardTexts.ConnectionLostOpl(work, name, source)
                 : CardTexts.ConnectionLost(work, titles.Count == 0 ? name : titles[Math.Min(done, titles.Count - 1)], name, source),
-            _ => CardTexts.JobFailed(said, ex.Message, [.. titles.Take(done)], units.Count),
+            // I3: Windows' common failures in Loadout's words; Logs keeps Windows' own (Run.Note).
+            _ => CardTexts.JobFailed(said, CardTexts.WindowsFailure(ex, name, card.Drive) ?? ex.Message, [.. titles.Take(done)], units.Count),
         };
     }
 
@@ -358,10 +359,13 @@ public sealed partial class CardJobRunner(SaveBackups backups, CardJobs jobs, Op
     {
         public DateTime? ReplacedSaved { get; init; }
 
+        // Restore…'s, whose write cut short is asked of as a restore (J3).
+        public bool Restores { get; init; }
+
         public IEnumerable<CardOp> Ops =>
             Write is null ? [new DeleteSave(Folder) { Title = Title, BackupFile = Backup }]
-            : Backup is null ? [new WriteSave(Write) { Title = Title }]
-            : [new DeleteSave(Folder) { Title = Title, BackupFile = Backup }, new WriteSave(Write) { Title = Title }];
+            : Backup is null ? [new WriteSave(Write) { Title = Title, Restores = Restores }]
+            : [new DeleteSave(Folder) { Title = Title, BackupFile = Backup }, new WriteSave(Write) { Title = Title, Restores = Restores }];
     }
 
     // How a change ended: why it stopped (null when made; a cancel is an OperationCanceledException), and its saves done.

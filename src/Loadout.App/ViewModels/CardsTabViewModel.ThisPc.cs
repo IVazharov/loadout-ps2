@@ -22,6 +22,11 @@ public sealed partial class CardsTabViewModel
     private IReadOnlyList<DriveTarget> _driveTargets = [];
     private List<Pcsx2Shown> _pcsx2 = [];
     private bool _running;
+
+    // PCSX2 closing or starting, seen while the tab is shown (Tester J's J6): a check every two seconds, one at a time.
+    private readonly Pcsx2Watch _pcsx2Watch = new();
+    private System.Windows.Threading.DispatcherTimer? _pcsx2Timer;
+    private bool _pcsx2Checking;
     private SaveBackupTotals? _totals;
     private string? _folderProblem;
     private IReadOnlyList<WholeCardRecord> _wholeCards = [];
@@ -146,6 +151,63 @@ public sealed partial class CardsTabViewModel
             {
                 _services.WritesChanged();
             }
+        }
+    }
+
+    /// <summary>
+    /// The tab is shown, or no longer (PS2 Setup the page shown, and Memory cards its tab): while it is, whether PCSX2 runs is
+    /// checked every <see cref="Pcsx2Watch.Every"/> off the UI thread, and once PCSX2 closed or started, this PC's cards are
+    /// read again, so PCSX2's slot cards become writable, or only read, without another tab opened (Tester J's J6). While a card
+    /// job runs, its end reads them.
+    /// </summary>
+    public void Watching(bool shown)
+    {
+        if (!shown || _disposed)
+        {
+            _pcsx2Timer?.Stop();
+            return;
+        }
+
+        _pcsx2Timer ??= new System.Windows.Threading.DispatcherTimer(
+            Pcsx2Watch.Every,
+            System.Windows.Threading.DispatcherPriority.Background,
+            (_, _) => _ = CheckPcsx2Async(),
+            System.Windows.Threading.Dispatcher.CurrentDispatcher);
+        _pcsx2Timer.Start();
+    }
+
+    private async Task CheckPcsx2Async()
+    {
+        if (_pcsx2Checking || _disposed || !_pcWanted)
+        {
+            return;
+        }
+
+        _pcsx2Checking = true;
+        try
+        {
+            var running = await Task.Run(Pcsx2Cards.IsRunning);
+            if (_disposed || !_pcsx2Watch.Changed(running))
+            {
+                return;
+            }
+
+            if (_job is not null)
+            {
+                _pcOwed = true;
+            }
+            else
+            {
+                await ReadThisPcAsync();
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // Windows couldn't list its programs this time: the next check asks again.
+        }
+        finally
+        {
+            _pcsx2Checking = false;
         }
     }
 
@@ -305,6 +367,7 @@ public sealed partial class CardsTabViewModel
 
         _pcsx2 = found.Pcsx2;
         _running = found.Running;
+        _pcsx2Watch.Listed(found.Running);
         _totals = found.Totals;
         _backupSaves = found.BackupSaves;
         _backupsOf.Clear();

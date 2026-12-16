@@ -38,7 +38,54 @@ public static partial class CardTexts
     public static string CardNotRead(string card, Exception failure)
     {
         ArgumentNullException.ThrowIfNull(failure);
-        return TimedOut(failure) ? "Loadout couldn't read " + card + ": " + Ps2DidntAnswer : CardNotRead(card, failure.Message);
+        return TimedOut(failure) ? "Loadout couldn't read " + card + ": " + Ps2DidntAnswer : CardNotRead(card, WindowsFailure(failure, card, reading: true) ?? failure.Message);
+    }
+
+    /// <summary>The saves backups folder in a sentence, as Windows' failures there are told (I3).</summary>
+    public const string SavesBackupsFolder = "the saves backups folder";
+
+    /// <summary>
+    /// I3 (task 18's fix round 10a): Windows' own message for the common failures of a file, in Loadout's words, of the
+    /// failure or one inside it: no access, "Windows doesn't let Loadout change PCSX2's Mcd001: it may be read-only or open in
+    /// another program" (Windows says no access for both); a full disk, "USBSTICK (X:) is full" (<paramref name="drive"/>), else "The disk that holds PCSX2's Mcd001 is full"; a file
+    /// another program holds, "Another program has PCSX2's Mcd001 open"; a path gone, "PCSX2's Mcd001 isn't there any more".
+    /// Null for any other failure, which keeps its own message. Logs keeps Windows' (wording for the UX review). A read
+    /// (<paramref name="reading"/>) Windows doesn't allow says "Windows doesn't let Loadout open PCSX2's Mcd001", as a
+    /// read-only file reads (fix round 10c's M5).
+    /// </summary>
+    public static string? WindowsFailure(Exception failure, string what, string? drive = null, bool reading = false)
+    {
+        ArgumentNullException.ThrowIfNull(failure);
+        ArgumentNullException.ThrowIfNull(what);
+        for (var each = failure; each is not null; each = each.InnerException)
+        {
+            // Win32 errors only (0x8007xxxx): ERROR_FILE_NOT_FOUND 2, ERROR_PATH_NOT_FOUND 3, ERROR_ACCESS_DENIED 5,
+            // ERROR_WRITE_PROTECT 19, ERROR_SHARING_VIOLATION 32, ERROR_LOCK_VIOLATION 33, ERROR_HANDLE_DISK_FULL 39, ERROR_DISK_FULL 112.
+            var code = (each.HResult & unchecked((int)0xFFFF0000)) == unchecked((int)0x80070000) ? each.HResult & 0xFFFF : -1;
+            var said = each switch
+            {
+                UnauthorizedAccessException => Denied(),
+                FileNotFoundException or DirectoryNotFoundException or DriveNotFoundException => Gone(),
+                IOException => code switch
+                {
+                    2 or 3 => Gone(),
+                    5 or 19 => Denied(),
+                    32 or 33 => "Another program has " + what + " open",
+                    39 or 112 => (drive ?? "The disk that holds " + what) + " is full",
+                    _ => null,
+                },
+                _ => null,
+            };
+            if (said is not null)
+            {
+                return said;
+            }
+        }
+
+        return null;
+
+        string Denied() => reading ? "Windows doesn't let Loadout open " + what : "Windows doesn't let Loadout change " + what + ": it may be read-only or open in another program";
+        string Gone() => Sentence(what) + " isn't there any more";
     }
 
     /// <summary>True for the PS2 not answering in time, the failure itself or the one inside it.</summary>

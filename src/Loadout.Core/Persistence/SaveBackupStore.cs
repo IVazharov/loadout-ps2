@@ -114,7 +114,24 @@ public sealed record CardJobRecord(
     string? BackupFile,
     IReadOnlyList<(string Name, long Size)> Files,
     IReadOnlyList<string> CardFolders,
-    DateTimeOffset Started);
+    DateTimeOffset Started)
+{
+    /// <summary>True for a save Restore… writes, so a write cut short is asked of as a restore (task 18's fix round 10a, J3).</summary>
+    public bool Restores { get; init; }
+
+    /// <summary>
+    /// The times a save's write gives its entries, the folder's own under the empty name, UTC; null for a record that doesn't
+    /// keep them. A write found whole after a cut that came before its times were set gets them then (J7).
+    /// </summary>
+    public IReadOnlyList<(string Name, DateTime Created, DateTime Modified)>? Times { get; init; }
+
+    /// <summary>
+    /// The card's other top folders with their modified times (UTC) as a save's write saw them, those the job changed itself
+    /// left out; null for a record that doesn't keep them. The times of a write found whole after a cut are set only on a card
+    /// that still has each of them so (task 18's fix round 10c, M2): folder names alone don't prove the card.
+    /// </summary>
+    public IReadOnlyList<(string Name, DateTime Modified)>? CardTimes { get; init; }
+}
 
 /// <summary>
 /// What Loadout knows of one PS2, by its console key: the address it was last seen at and when, the answer to "Back up this
@@ -147,7 +164,7 @@ public sealed class SaveBackupStore
     private const string WholeCardColumns = "file, card_name, made, saves, reason, " + SourceColumns + ", job_id";
 
     private const string JobColumns =
-        "id, kind, " + SourceColumns + ", card_name, folder, title, replacing, old_hash, new_hash, backup_file, files, card_folders, started";
+        "id, kind, " + SourceColumns + ", card_name, folder, title, replacing, old_hash, new_hash, backup_file, files, card_folders, started, restores, times, card_times";
 
     private const string AnswerColumns = "console_key, host, last_seen, auto_backup, bay_started, card1, card2, last_auto";
 
@@ -232,6 +249,11 @@ public sealed class SaveBackupStore
 
         // Whether the user keeps a save's backup for good; none of those recorded before it could be.
         SqliteFile.AddColumnIfMissing(connection, "save_backups", "kept", "INTEGER NOT NULL DEFAULT 0");
+
+        // Whether a save's write is a restore, and the times it gives the save (J3, J7); none for a job recorded before.
+        SqliteFile.AddColumnIfMissing(connection, "card_jobs", "restores", "INTEGER NOT NULL DEFAULT 0");
+        SqliteFile.AddColumnIfMissing(connection, "card_jobs", "times", "TEXT NULL");
+        SqliteFile.AddColumnIfMissing(connection, "card_jobs", "card_times", "TEXT NULL");
     }
 
     /// <summary>
@@ -377,7 +399,8 @@ public sealed class SaveBackupStore
                 reader.GetInt32(15) != 0,
                 Usable: true)
             {
-                Incomplete = reader.GetInt64(16) != 0,
+                // A folder with nothing in it is never a whole save (task 18's fix round 10c, C1), also one recorded before.
+                Incomplete = reader.GetInt64(16) != 0 || string.Equals(reader.GetString(4), SaveContent.EmptyHash, StringComparison.OrdinalIgnoreCase),
                 Kept = reader.GetInt64(17) != 0,
             });
         }
@@ -449,12 +472,31 @@ public sealed class SaveBackupStore
         }) == 1;
 
     /// <summary>
-    /// Removes the record of a backup the trim deletes, unless the user keeps it for good as the records say now, in one
-    /// statement, so a keep in another Loadout comes before it or finds no record. True when it was removed, and only then may
-    /// the file go.
+    /// Makes a save's backup the newest of that save's backups (task 18's fix round 10a, J2): a backup made again would hold the
+    /// same, so its record's time moves to <paramref name="at"/>, or just past the newest of that save's records when that is
+    /// later; the file, its name and its marks stay. False when no record names the file any more (another Loadout's trim).
     /// </summary>
-    internal bool TrimBackup(string file) =>
-        Execute("DELETE FROM save_backups WHERE file = $file AND kept = 0;", parameters => parameters.AddWithValue("$file", file)) == 1;
+    internal bool TouchBackup(string file, string folder, DateTimeOffset at) => Execute(
+        "UPDATE save_backups SET made = MAX($at, (SELECT MAX(made) + 1 FROM save_backups WHERE folder = $folder)) WHERE file = $file;",
+        parameters =>
+        {
+            parameters.AddWithValue("$file", file);
+            parameters.AddWithValue("$folder", folder);
+            parameters.AddWithValue("$at", at.UtcTicks);
+        }) == 1;
+
+    /// <summary>
+    /// Removes the record of a backup the trim deletes, unless the user keeps it for good as the records say now, or it was made
+    /// the newest since the trim listed it (<see cref="TouchBackup"/>, in another Loadout too), in one statement, so a keep or a
+    /// touch elsewhere comes before it or finds no record. True when it was removed, and only then may the file go.
+    /// </summary>
+    internal bool TrimBackup(string file, DateTimeOffset made) => Execute(
+        "DELETE FROM save_backups WHERE file = $file AND kept = 0 AND made = $made;",
+        parameters =>
+        {
+            parameters.AddWithValue("$file", file);
+            parameters.AddWithValue("$made", made.UtcTicks);
+        }) == 1;
 
     internal void RemoveBackup(string file) => Execute("DELETE FROM save_backups WHERE file = $file;", parameters => parameters.AddWithValue("$file", file));
 
@@ -551,8 +593,8 @@ public sealed class SaveBackupStore
         using var command = connection.CreateCommand();
         command.CommandText =
             $"""
-            INSERT INTO card_jobs (kind, {SourceColumns}, card_name, folder, title, replacing, old_hash, new_hash, backup_file, files, card_folders, started)
-            VALUES ($kind, {SourceValues}, $card, $folder, $title, $replacing, $old, $new, $backup, $files, $folders, $started);
+            INSERT INTO card_jobs (kind, {SourceColumns}, card_name, folder, title, replacing, old_hash, new_hash, backup_file, files, card_folders, started, restores, times, card_times)
+            VALUES ($kind, {SourceValues}, $card, $folder, $title, $replacing, $old, $new, $backup, $files, $folders, $started, $restores, $times, $cardTimes);
             SELECT last_insert_rowid();
             """;
         command.Parameters.AddWithValue("$kind", job.Kind.ToString());
@@ -567,6 +609,13 @@ public sealed class SaveBackupStore
         command.Parameters.AddWithValue("$files", JsonSerializer.Serialize(job.Files.Select(file => new JobFile(file.Name, file.Size))));
         command.Parameters.AddWithValue("$folders", JsonSerializer.Serialize(job.CardFolders));
         command.Parameters.AddWithValue("$started", job.Started.UtcTicks);
+        command.Parameters.AddWithValue("$restores", job.Restores ? 1 : 0);
+        command.Parameters.AddWithValue(
+            "$times",
+            job.Times is { } times ? JsonSerializer.Serialize(times.Select(time => new JobTime(time.Name, time.Created.Ticks, time.Modified.Ticks))) : DBNull.Value);
+        command.Parameters.AddWithValue(
+            "$cardTimes",
+            job.CardTimes is { } seen ? JsonSerializer.Serialize(seen.Select(folder => new JobTime(folder.Name, 0, folder.Modified.Ticks))) : DBNull.Value);
         return Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
     }
 
@@ -598,7 +647,17 @@ public sealed class SaveBackupStore
                 reader.IsDBNull(13) ? null : reader.GetString(13),
                 [.. (JsonSerializer.Deserialize<List<JobFile>>(reader.GetString(14)) ?? []).Select(file => (file.Name, file.Size))],
                 JsonSerializer.Deserialize<List<string>>(reader.GetString(15)) ?? [],
-                Time(reader.GetInt64(16))));
+                Time(reader.GetInt64(16)))
+            {
+                Restores = reader.GetInt64(17) != 0,
+                Times = reader.IsDBNull(18)
+                    ? null
+                    : [.. (JsonSerializer.Deserialize<List<JobTime>>(reader.GetString(18)) ?? [])
+                        .Select(time => (time.Name, new DateTime(time.Created, DateTimeKind.Utc), new DateTime(time.Modified, DateTimeKind.Utc)))],
+                CardTimes = reader.IsDBNull(19)
+                    ? null
+                    : [.. (JsonSerializer.Deserialize<List<JobTime>>(reader.GetString(19)) ?? []).Select(folder => (folder.Name, new DateTime(folder.Modified, DateTimeKind.Utc)))],
+            });
         }
 
         return jobs;
@@ -713,4 +772,7 @@ public sealed class SaveBackupStore
 
     // A file a job writes, as its record keeps it.
     private sealed record JobFile(string Name, long Size);
+
+    // An entry's times a save's write gives it, as its record keeps them (UTC ticks); the folder's own under the empty name.
+    private sealed record JobTime(string Name, long Created, long Modified);
 }

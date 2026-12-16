@@ -266,6 +266,11 @@ public sealed class Ps2CardReaderTests : IDisposable
         var row = Assert.Single(read.Cards[0].Saves);
         Assert.True(row.HoldsFolder);
         Assert.Equal(CardTexts.HoldsFolder, row.Problem);
+
+        // J4: its tree as the card lists it, every file and folder in it, for the proof that a whole-card backup keeps it.
+        Assert.Equal(
+            CardJobRunnerTests.TreeOf(save).OrderBy(entry => entry.Path, StringComparer.Ordinal),
+            row.Tree!.OrderBy(entry => entry.Path, StringComparer.Ordinal));
         Assert.True(row.CanDelete);
         Assert.Equal("Homebrew", row.Sys!.Title);
         Assert.Null(copy.Save);

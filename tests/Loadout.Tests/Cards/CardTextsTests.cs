@@ -134,9 +134,10 @@ public sealed class CardTextsTests
         Assert.Equal(("_Copy", "_Move", "To"), (CardTexts.CopyConfirm, CardTexts.MoveConfirm, CardTexts.ToPicker));
 
         // The box and its reasons; the reasons for a folder another tab owns are CardRules.Lock's, pinned in CardRulesTests.
-        // Its access key D, as the dialog's Copy takes C. Ticked, the owner's call 8's words.
-        Assert.Equal("_Delete them from memory card 1 once copied (a backup stays on this PC)", CardTexts.DeleteAfterBox(2, Card1));
-        Assert.Equal("_Delete it from PCSX2's Mcd001 once copied (a backup stays on this PC)", CardTexts.DeleteAfterBox(1, Mcd001));
+        // Its access key E, as the dialog's Copy takes C, Move M and the delete-only move's button D (I8). Ticked, the owner's
+        // call 8's words.
+        Assert.Equal("D_elete them from memory card 1 once copied (a backup stays on this PC)", CardTexts.DeleteAfterBox(2, Card1));
+        Assert.Equal("D_elete it from PCSX2's Mcd001 once copied (a backup stays on this PC)", CardTexts.DeleteAfterBox(1, Mcd001));
         Assert.Equal(("Move 2 saves to another card", "Move KINGDOM HEARTS II to another card"), (CardTexts.MoveTitle([Kh2, Ffx]), CardTexts.MoveTitle([Kh2])));
         Assert.Equal("_Delete from memory card 1", CardTexts.DeleteFromConfirm(Card1));
         Assert.Equal(
@@ -509,6 +510,9 @@ public sealed class CardTextsTests
         Assert.Equal("Saved 27 Nov 2026, 14:05 · 184 KB · the same as on the card", CardTexts.RestoreOption(Nov27, 184, asOnCard: true, first: false));
         Assert.Equal("Saved 20 Nov 2026, 21:30 · 180 KB", CardTexts.RestoreOption(Nov20, 180, asOnCard: false, first: false));
         Assert.Equal("Saved 2 Mar 2025, 10:12 · 170 KB · the oldest", CardTexts.RestoreOption(Mar2, 170, asOnCard: false, first: true));
+        Assert.Equal(
+            "Saved 2 Mar 2025, 10:12 · backed up " + CardTexts.When(Nov27) + " · 170 KB · the oldest",
+            CardTexts.RestoreOption(Mar2, 170, asOnCard: false, first: true, backedUp: new DateTimeOffset(Nov27)));
         Assert.Equal("Backed up from memory card 1.", CardTexts.BackedUpFrom(Card1));
         Assert.Equal("This backup is the same as the save on the card.", CardTexts.SameAsOnCard);
         Assert.Equal("It needs 413 KB, and 284 KB is free once the save it replaces is gone.", CardTexts.BackupNoRoom(413, 284, replaces: true));
@@ -742,6 +746,36 @@ public sealed class CardTextsTests
         Assert.Equal(
             (HalfWrittenBody + " The save it replaced is backed up on this PC, saved 12 Oct 2026, 19:02. " + StayCard, "_Delete it and restore the one before", "_Keep it"),
             (CardTexts.HalfWritten(Kh2, 1, Oct12).Body, CardTexts.HalfWritten(Kh2, 1, Oct12).Confirm, CardTexts.HalfWritten(Kh2, 1, Oct12).Cancel));
+        // I3: Windows' common failures in Loadout's words; any other keeps its own message.
+        Assert.Equal("Windows doesn't let Loadout change PCSX2's Mcd001: it may be read-only or open in another program", CardTexts.WindowsFailure(new UnauthorizedAccessException("Access to the path is denied."), "PCSX2's Mcd001"));
+        Assert.Equal("USBSTICK (X:) is full", CardTexts.WindowsFailure(new IOException("There is not enough space on the disk.", unchecked((int)0x80070070)), "OPL's card for Bully SE", "USBSTICK (X:)"));
+        Assert.Equal("USBSTICK (X:) is full", CardTexts.WindowsFailure(new IOException("The disk is full.", unchecked((int)0x80070027)), "OPL's card for Bully SE", "USBSTICK (X:)"));
+        Assert.Equal(
+            "The disk that holds the saves backups folder is full",
+            CardTexts.WindowsFailure(new SaveBackupException("There is not enough space on the disk.", new IOException("There is not enough space on the disk.", unchecked((int)0x80070070))), CardTexts.SavesBackupsFolder));
+        Assert.Equal("Another program has PCSX2's Mcd001 open", CardTexts.WindowsFailure(new IOException("in use", unchecked((int)0x80070020)), "PCSX2's Mcd001"));
+        Assert.Equal("PCSX2's Mcd001 isn't there any more", CardTexts.WindowsFailure(new DirectoryNotFoundException("Could not find a part of the path."), "PCSX2's Mcd001"));
+
+        // M5: a read Windows doesn't allow has words of its own (a read-only file reads).
+        Assert.Equal(
+            "Loadout couldn't read PCSX2's Mcd001: Windows doesn't let Loadout open PCSX2's Mcd001.",
+            CardTexts.CardNotRead("PCSX2's Mcd001", new UnauthorizedAccessException("Access to the path is denied.")));
+        Assert.Equal(
+            "another program has PCSX2's Mcd001 open, so the one there can't be backed up first",
+            CardTexts.ThereNotBackedUpFor(new SaveRead("BASLUS-21005KH2S00", null, "Another program has PCSX2's Mcd001 open") { CardFailed = true }));
+        Assert.Equal(CardTexts.ThereNotBackedUp, CardTexts.ThereNotBackedUpFor(new SaveRead("BASLUS-21005KH2S00", null, "It isn't a save.")));
+        Assert.Null(CardTexts.WindowsFailure(new IOException("Not one of Windows' own errors", unchecked((int)0x800A0020)), "PCSX2's Mcd001"));
+        Assert.Null(CardTexts.WindowsFailure(new Loadout.Bay.LoadoutBayException("Loadout Bay closed the connection."), "memory card 1"));
+
+        // J3: a save Restore… was writing is spoken of as a restore.
+        Assert.Equal(
+            "KINGDOM HEARTS II is backed up on this PC, so deleting this copy loses nothing. Restore it again afterwards. The PS2 went off or the connection was lost while Loadout was restoring it to memory card 2, so the copy there may be incomplete. The save it replaced is backed up on this PC, saved 12 Oct 2026, 19:02. " + StayCard,
+            CardTexts.HalfWritten(Kh2, 1, Oct12, backedUp: true, restoring: true).Body);
+        Assert.StartsWith(
+            "The PS2 went off or the connection was lost while Loadout was restoring KINGDOM HEARTS II to memory card 2, so the save there may be incomplete.",
+            CardTexts.HalfWritten(Kh2, 1, replacedSaved: null, restoring: true).Body,
+            StringComparison.Ordinal);
+        Assert.Contains("Copy it again afterwards.", CardTexts.HalfWritten(Kh2, 1, Oct12, backedUp: true).Body, StringComparison.Ordinal);
         Assert.Equal(new CardNews(CardNewsKind.Ok, "The incomplete KINGDOM HEARTS II is deleted from memory card 2", ""), CardTexts.HalfWrittenDeleted(Kh2, 1, restored: false));
         Assert.Equal("The incomplete KINGDOM HEARTS II is deleted from memory card 2 and the one before is restored", CardTexts.HalfWrittenDeleted(Kh2, 1, restored: true).Headline);
         Assert.Equal(

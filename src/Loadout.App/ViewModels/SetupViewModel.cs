@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Globalization;
 using System.Windows.Input;
+using System.Windows.Threading;
 using Loadout.Apps;
 using Loadout.Bay;
 using Loadout.Core;
@@ -160,6 +161,14 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     // replaces it, and whether it was shown so yet. Once seen, it is that tab's news as any other's (C15-10).
     private bool _cardNewsKept;
     private bool _cardNewsSeen = true;
+    private bool _pageShown;
+
+    // A wait for the moment of the Memory cards tab's news before what was held follows it (AfterCardNews), how long that news
+    // has been on screen, and the timer that counts it, which runs only while one waits.
+    private (PageStatus? Follows, TimeSpan Moment, Action Then)? _after;
+    private TimeSpan _afterShown;
+    private DispatcherTimer? _afterTimer;
+    private static readonly TimeSpan AfterTick = TimeSpan.FromMilliseconds(250);
 
     // The Memory cards tab, which the page's read also reads the PS2's cards for.
     private readonly CardsTabViewModel _cards;
@@ -422,8 +431,19 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
     /// </summary>
     public bool IsIdle => _work is null && !_finding && !_updatingBay && !_puttingBay;
 
-    /// <summary>True while PS2 Setup is the page shown; MainViewModel sets it as the page changes.</summary>
-    public bool IsPageShown { get; set; }
+    /// <summary>
+    /// True while PS2 Setup is the page shown; MainViewModel sets it as the page changes. Memory cards watches for PCSX2 closing
+    /// or starting while it is shown (<see cref="CardsTabViewModel.Watching"/>).
+    /// </summary>
+    public bool IsPageShown
+    {
+        get => _pageShown;
+        set
+        {
+            _pageShown = value;
+            _cards.Watching(value && _tab == CardsIndex);
+        }
+    }
 
     public bool IsFinding => _finding;
 
@@ -447,11 +467,13 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(TabContent));
                 OnPropertyChanged(nameof(ShowsEmpty));
 
-                // Memory cards opens: this PC's cards are read.
+                // Memory cards opens: this PC's cards are read, and PCSX2 is watched while it is shown.
                 if (_tab == CardsIndex)
                 {
                     _cards.Opening();
                 }
+
+                _cards.Watching(IsPageShown && _tab == CardsIndex);
 
                 // Each tab's news is its own: the tab shown says its own, or the page's while it has none; Memory cards' news
                 // that came by itself as the automatic backup's does.
@@ -805,17 +827,54 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
     /// <summary>
     /// The Memory cards tab's news that was held while the page ran something (Core's <see cref="Loadout.Cards.HeldNews"/>, in
-    /// the log since), once the page has told how that ended: after that tab's own news there is (<see cref="CardNewsThere"/>)
-    /// when that came meanwhile (<paramref name="after"/>), else in its place; and shown as news that came by itself is
-    /// (<see cref="ShowCardNews"/>): never over a warning or an error of the page's own, such as that Loadout Bay couldn't be
-    /// reached, nor over a save cut short.
+    /// the log since), once the page has told how that ended and that news had its moment: on its own, with its own kind, never
+    /// joined to another (Tester J's J5); and shown as news that came by itself is (<see cref="ShowCardNews"/>): never over a
+    /// warning or an error of the page's own, such as that Loadout Bay couldn't be reached, nor over a save cut short.
     /// </summary>
-    internal void ShowHeldNews(Loadout.Cards.CardNews held, bool after)
+    internal void ShowHeldNews(Loadout.Cards.CardNews held)
     {
         ArgumentNullException.ThrowIfNull(held);
-        KeepCardNews(after && _news[CardsIndex] is { } there && there.Headline != held.Headline
-            ? there with { Detail = Loadout.Cards.CardTexts.AfterNews(there.Detail, held) }
-            : PageStatus.Of(held));
+        KeepCardNews(PageStatus.Of(held));
+    }
+
+    /// <summary>
+    /// Once the Memory cards tab's news there is now has been on screen for <paramref name="moment"/> (shown on that tab while
+    /// PS2 Setup is the page shown), <paramref name="then"/> runs; at once when other news takes its place first, so what waited
+    /// is dropped (Core's <see cref="Loadout.Cards.HeldNews.Next"/> decides). One at a time: a later call takes an earlier's place.
+    /// </summary>
+    internal void AfterCardNews(TimeSpan moment, Action then)
+    {
+        ArgumentNullException.ThrowIfNull(then);
+        _after = (_news[CardsIndex], moment, then);
+        _afterShown = TimeSpan.Zero;
+        _afterTimer ??= new DispatcherTimer(AfterTick, DispatcherPriority.Background, (_, _) => AfterTicked(), Dispatcher.CurrentDispatcher);
+        _afterTimer.Start();
+    }
+
+    // A tick of the wait for a news' moment: it counts while that news is on screen, also with the automatic backup's warning
+    // after it, and ends early when other news took its place.
+    private void AfterTicked()
+    {
+        if (_after is not { } after)
+        {
+            _afterTimer?.Stop();
+            return;
+        }
+
+        var onScreen = ReferenceEquals(_status, after.Follows) || (_appended is { } appended && ReferenceEquals(appended.Kept, after.Follows) && ReferenceEquals(_status, appended.Shown));
+        if (_tab == CardsIndex && IsPageShown && onScreen)
+        {
+            _afterShown += AfterTick;
+        }
+
+        if (ReferenceEquals(_news[CardsIndex], after.Follows) && _afterShown < after.Moment)
+        {
+            return;
+        }
+
+        _after = null;
+        _afterTimer?.Stop();
+        after.Then();
     }
 
     /// <summary>The Memory cards tab's own news there is now; null for none.</summary>

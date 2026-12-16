@@ -506,7 +506,127 @@ public sealed class CardPutRightTests : IDisposable
 
         Assert.Empty(Jobs().OpenForConsole(Key(bay)));
         Assert.Equal(save.ContentHash, OnCard(card, Kh2).ContentHash);
+
+        // J7: the save gets the times its write meant to give it, not the PS2 clock's of the cut.
+        Assert.Equal(Times(save), Times(OnCard(card, Kh2)));
     }
+
+    [Fact]
+    public async Task AWholeSaveOfAnOlderRecordGetsTheTimesOfTheBackupThatHoldsIt()
+    {
+        // J7: a record that doesn't keep the times (made before they were kept): those of the save a backup holds.
+        var card = new FakeCard().WithSave(Other);
+        using var bay = CardBay(card);
+        var save = SaveBackupsTests.Kh2Save();
+        Backups().BackUp(save, SaveBackupsTests.Card1, null);
+
+        // R3: a newer backup of another save's folder with the same files and other times is no source of this one's times.
+        var at = new DateTime(2020, 1, 2, 3, 4, 0, DateTimeKind.Utc);
+        Backups().BackUp(SaveBackupsTests.Kh2Save(saved: at, folder: "BASLUS-21005KH2S01"), SaveBackupsTests.Card1, null);
+        await CutRealWriteAsync(bay, [new WriteSave(save) { Title = Title }], BayWire.CommandPathSetInfo, 1);
+        using (var connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + Path.Combine(Data, "loadout.sqlite")))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE card_jobs SET times = NULL;";
+            Assert.Equal(1, command.ExecuteNonQuery());
+        }
+
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        Assert.NotEqual(Times(save), Times(OnCard(card, Kh2)));
+        Assert.Equal("Memory card 1 was changed after all", Assert.Single(await FindAsync(bay)).News!.Headline);
+        Assert.Equal(Times(save), Times(OnCard(card, Kh2)));
+    }
+
+    [Fact]
+    public async Task TheTimesGoOnlyToTheCardTheJobWroteTo()
+    {
+        // M2 of the review of fix round 10a: after the cut another card goes in, with the same folders, its own copy of the
+        // save (the same bytes, saved in 2020) and its own other save. Folder names alone don't prove the card: nothing is
+        // written to it, and its save keeps its times.
+        var card = new FakeCard().WithSave(Other);
+        using var bay = CardBay(card);
+        var save = SaveBackupsTests.Kh2Save();
+        await CutRealWriteAsync(bay, [new WriteSave(save) { Title = Title }], BayWire.CommandPathSetInfo, 1);
+
+        var at = new DateTime(2020, 1, 2, 3, 4, 0, DateTimeKind.Utc);
+        SaveContent Then(SaveContent each) => each with { Created = at, Modified = at, Files = [.. each.Files.Select(file => file with { Created = at, Modified = at })] };
+        var other = new FakeCard().WithSave(Then(Other)).WithSave(Then(save));
+        bay.Cards[0] = other;
+        var before = bay.PathRequests.Count;
+        Assert.Equal("Memory card 1 was changed after all", Assert.Single(await FindAsync(bay)).News!.Headline);
+        Assert.DoesNotContain(bay.PathRequests.Skip(before), request => request.Command == BayWire.CommandPathSetInfo);
+        Assert.Equal(Times(Then(save)), Times(OnCard(other, Kh2)));
+    }
+
+    [Fact]
+    public async Task AReplaceFoundWholeGetsItsTimesOnTheSameCard()
+    {
+        // M2: a restore's replace, cut before its times were set: the folder it replaced changed with it, so only the card's
+        // other saves prove the card, and its times are set.
+        var before = SaveBackupsTests.Kh2Save(1, October);
+        var card = new FakeCard().WithSave(Other).WithSave(before);
+        using var bay = CardBay(card);
+        var replaced = Backups().BackUp(before, Slot(bay), Title);
+        var save = SaveBackupsTests.Kh2Save(2);
+        await CutRealWriteAsync(
+            bay, [new DeleteSave(Kh2) { Title = Title, BackupFile = replaced.File }, new WriteSave(save) { Title = Title, Restores = true }], BayWire.CommandPathSetInfo, 1);
+
+        Assert.Equal("Memory card 1 was changed after all", Assert.Single(await FindAsync(bay)).News!.Headline);
+        Assert.Equal(Times(save), Times(OnCard(card, Kh2)));
+    }
+
+    [Fact]
+    public async Task ACardWithNothingElseToProveItGetsNoTimes()
+    {
+        // M2: a card holding no other save gives nothing that proves it is the one written to: nothing is written.
+        var card = new FakeCard();
+        using var bay = CardBay(card);
+        var save = SaveBackupsTests.Kh2Save();
+        await CutRealWriteAsync(bay, [new WriteSave(save) { Title = Title }], BayWire.CommandPathSetInfo, 1);
+
+        var before = bay.PathRequests.Count;
+        Assert.Equal("Memory card 1 was changed after all", Assert.Single(await FindAsync(bay)).News!.Headline);
+        Assert.DoesNotContain(bay.PathRequests.Skip(before), request => request.Command == BayWire.CommandPathSetInfo);
+    }
+
+    [Fact]
+    public async Task ALostConnectionWhileTheTimesAreSetKeepsTheRecordForTheNextConnect()
+    {
+        // M3: lost at the times' PATH_SETINFO, the put-right says so and keeps the record; the next Connect sets them.
+        var card = new FakeCard().WithSave(Other);
+        using var bay = CardBay(card);
+        var save = SaveBackupsTests.Kh2Save();
+        await CutRealWriteAsync(bay, [new WriteSave(save) { Title = Title }], BayWire.CommandPathSetInfo, 1);
+
+        bay.HangUpOn = (BayWire.CommandPathSetInfo, bay.Commands.Count(seen => seen == BayWire.CommandPathSetInfo) + 1);
+        await Assert.ThrowsAsync<CardPutRightCutException>(() => FindAsync(bay));
+        Heal(bay);
+        Assert.Single(Jobs().OpenForConsole(Key(bay)));
+
+        Assert.Equal("Memory card 1 was changed after all", Assert.Single(await FindAsync(bay)).News!.Headline);
+        Assert.Empty(Jobs().OpenForConsole(Key(bay)));
+        Assert.Equal(Times(save), Times(OnCard(card, Kh2)));
+    }
+
+    [Fact]
+    public async Task ACutRestoreIsAskedOfAsARestore()
+    {
+        // J3: the question after a cut Restore… speaks of restoring it.
+        var card = new FakeCard().WithSave(Other);
+        using var bay = CardBay(card);
+        var save = SaveBackupsTests.Kh2Save();
+        Backups().BackUp(save, SaveBackupsTests.Card1, null);
+        await CutRealWriteAsync(bay, [new WriteSave(save) { Title = Title, Restores = true }], BayWire.CommandPathWrite, 1);
+
+        var question = Assert.Single(await FindAsync(bay)).Question!;
+        Assert.Contains("Restore it again afterwards.", question.Body, StringComparison.Ordinal);
+        Assert.Contains("while Loadout was restoring it to memory card 1", question.Body, StringComparison.Ordinal);
+    }
+
+    // A save's times, the folder's first, then each file's by name.
+    private static List<(string Name, DateTime Created, DateTime Modified)> Times(SaveContent save) =>
+        [(string.Empty, save.Created, save.Modified), .. save.Files.OrderBy(file => file.Name, StringComparer.Ordinal).Select(file => (file.Name, file.Created, file.Modified))];
 
     [Fact]
     public async Task AFullSetOfFilesThatIsntTheSaveStillAsks()
@@ -519,9 +639,13 @@ public sealed class CardPutRightTests : IDisposable
         // Every name at its size, but not the bytes written.
         card.Put(Kh2 + "/data.bin", new byte[3_000], DateTime.UtcNow);
 
+        var before = bay.PathRequests.Count;
         var finding = Assert.Single(await FindAsync(bay));
 
         Assert.Equal("A save on memory card 1 may not be whole", finding.Question!.Title);
+
+        // R5 of the review of fix round 10a: times go only to a save found whole by its hash, never to one like it.
+        Assert.DoesNotContain(bay.PathRequests.Skip(before), request => request.Command == BayWire.CommandPathSetInfo);
     }
 
     public static TheoryData<string> NotTheCard => ["another folder gone", "a file not written", "a file larger"];

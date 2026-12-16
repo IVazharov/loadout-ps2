@@ -159,7 +159,8 @@ public sealed class DriveCard(DriveTarget drive, string cardName, CardSource sou
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    return DriveThere() ? [.. folders.Select(folder => new SaveRead(folder, null, ex.Message))] : throw Gone(ex);
+                    var why = CardTexts.WindowsFailure(ex, Source.SentenceName, reading: true) ?? ex.Message;
+                    return DriveThere() ? [.. folders.Select(folder => new SaveRead(folder, null, why) { CardFailed = true })] : throw Gone(ex);
                 }
 
                 return CardImage.ReadSaves(file, folders);

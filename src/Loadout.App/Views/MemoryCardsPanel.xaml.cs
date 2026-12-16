@@ -1,22 +1,106 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace Loadout.App;
 
 /// <summary>
 /// The panel of PS2 Setup's tab "Memory cards" (<see cref="CardsTabViewModel"/>): the card list's keys (Left and Right on a
-/// group's heading fold and unfold it), its headings never selected, and its right-click menu; on the right, the selected
+/// group's heading fold and unfold it, as a click on it does), its headings never selected, and its right-click menu; on the
+/// right, the selected
 /// card's heading with its links, its toolbar with its filter box (Ctrl+F, Esc), and its save list with SAVE DETAILS
 /// (<see cref="SaveListPanel"/>), or its empty state. The splitter beside the list sets its width, which the window's layout keeps (Core's <see cref="Loadout.Cards.CardListWidth"/>).
+/// After a question closes, by keyboard or mouse, the keyboard goes back where it was.
 /// </summary>
 public partial class MemoryCardsPanel : UserControl
 {
+    // Where the keyboard last was in the panel, and the heading of a group that folds a press began on.
+    private IInputElement? _lastFocus;
+    private CardGroup? _pressedHeading;
+
     public MemoryCardsPanel()
     {
         InitializeComponent();
-        Loaded += (_, _) => ListColumn.Width = new GridLength(Loadout.Cards.CardListWidth.Parse(KeptWidth()));
+        Loaded += (_, _) =>
+        {
+            ListColumn.Width = new GridLength(Loadout.Cards.CardListWidth.Parse(KeptWidth()));
+            QuestionDialog.StaticPropertyChanged += OnQuestionChanged;
+        };
+        Unloaded += (_, _) => QuestionDialog.StaticPropertyChanged -= OnQuestionChanged;
+        PreviewGotKeyboardFocus += (_, e) => _lastFocus = e.NewFocus;
+    }
+
+    // A question closed: once the window is back, the keyboard goes where it was, the control that opened the question, or the
+    // save list when that can't take it now, as a button a job turned off (Tester I's I14). Never over a place the question's
+    // answer or WPF gave it meanwhile: only when nothing in the window has it, as after a click on the question's button.
+    private void OnQuestionChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(QuestionDialog.IsOpen) && !QuestionDialog.IsOpen && IsVisible)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, KeyboardBack);
+        }
+    }
+
+    private void KeyboardBack()
+    {
+        if (!IsVisible || QuestionDialog.IsOpen || Window.GetWindow(this) is not { IsActive: true } window
+            || (Keyboard.FocusedElement is DependencyObject now && !ReferenceEquals(now, window) && window.IsAncestorOf(now)))
+        {
+            return;
+        }
+
+        if (_lastFocus is UIElement { IsVisible: true, IsEnabled: true, Focusable: true } last && IsAncestorOf(last) && last.Focus())
+        {
+            return;
+        }
+
+        if (SavesPanel.IsVisible)
+        {
+            SavesPanel.FocusSaves();
+        }
+        else
+        {
+            CardList.Focus();
+        }
+    }
+
+    // A click on the heading of a group that folds (OPL's game cards') opens or closes it, as its chevron does (Tester I's I6):
+    // pressed and let go on the same heading, never on the chevron, whose click is its own.
+    private void CardList_OnPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e) =>
+        _pressedHeading = e.ClickCount == 1 ? FoldingHeadingAt(e.OriginalSource as DependencyObject) : null;
+
+    private void CardList_OnPreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        var heading = FoldingHeadingAt(e.OriginalSource as DependencyObject);
+        if (heading is not null && ReferenceEquals(heading, _pressedHeading))
+        {
+            heading.IsFolded = !heading.IsFolded;
+        }
+
+        _pressedHeading = null;
+    }
+
+    // The group whose heading is under the mouse, when it folds and the mouse isn't on its chevron; null otherwise.
+    private CardGroup? FoldingHeadingAt(DependencyObject? source)
+    {
+        for (var node = source; node is not null; node = node is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(node) : LogicalTreeHelper.GetParent(node))
+        {
+            switch (node)
+            {
+                case ToggleButton:
+                    return null;
+                case ListBoxItem { DataContext: CardGroup { Folds: true } group } when ItemsControl.ItemsControlFromItemContainer(node) == CardList:
+                    return group;
+                case ListBoxItem:
+                    return null;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Ctrl+F: the keyboard goes to the filter box, its text selected; false while it doesn't show (a card with no saves).</summary>

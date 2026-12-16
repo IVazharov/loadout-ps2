@@ -151,6 +151,8 @@
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                  AutomationProperties.Name="Memory cards"
                  PreviewKeyDown="CardList_OnPreviewKeyDown"
+                 PreviewMouseLeftButtonDown="CardList_OnPreviewMouseLeftButtonDown"
+                 PreviewMouseLeftButtonUp="CardList_OnPreviewMouseLeftButtonUp"
                  SelectionChanged="CardList_OnSelectionChanged"
                  ContextMenuOpening="CardList_OnContextMenuOpening">
             <ListBox.ContextMenu>

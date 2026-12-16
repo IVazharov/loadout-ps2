@@ -279,16 +279,17 @@ public static partial class CardActions
         var readable = selected.Where(row => row is { Problem: null, HoldsFolder: false }).ToList();
         var forGood = selected.Where(row => row is not { Problem: null, HoldsFolder: false }).ToList();
         var asked = readable.Count == 0 ? null : CardTexts.DeleteQuestion(Titles(readable, titleOf), card, on.Card.Kind, Items(readable, titleOf));
-        // The owner's call 6: only a card image's backup of the whole card, its image copied as it is, keeps every save on it,
-        // so only a card image's "for good" question offers it first; a memory card's and PCSX2's folder card's is built from
-        // the saves that read and may leave one out (the review of fix round 7a's C1). The runner finds each save in the
-        // backup before it says the backup holds it.
+        // The owner's call 6: a card image's backup of the whole card, its image copied as it is, keeps every save on it; a
+        // memory card's and PCSX2's folder card's is built from the saves that read, folders inside saves included, so there it
+        // is offered for saves with a folder inside that read, never for one that doesn't (task 18's fix round 10a, I7 and J4;
+        // the review of fix round 7a's C1). The runner finds each save in the backup before it says the backup holds it.
         var last = forGood.Count == 0 ? null : CardTexts.DeleteForGoodQuestion(
             Titles(forGood, titleOf),
             forGood.Sum(row => row.Kb),
             forGood is [{ HoldsFolder: true }],
             Items(forGood, titleOf),
-            wholeCardKeeps: on.Card.Kind is CardKind.Pcsx2File or CardKind.OplOnHdd or CardKind.OplOnDrive);
+            wholeCardKeeps: on.Card.Kind is CardKind.Pcsx2File or CardKind.OplOnHdd or CardKind.OplOnDrive
+                || (on.Card.Kind is CardKind.Ps2Slot or CardKind.Pcsx2Folder && forGood.TrueForAll(row => row.HoldsFolder && row.Problem is null or CardTexts.HoldsFolder)));
         var second = asked is null ? null : last;
         return new DeletePlan(asked ?? last!, second, new DeleteChoice(on, readable, forGood) { ForGoodQuestion = second, ForGoodAsked = last });
     }
@@ -347,7 +348,7 @@ public static partial class CardActions
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(titleOf);
         readTells = false;
-        var list = backups.Of(folder, source);
+        var list = backups.Versions(folder, source);
         if (list.Count == 0)
         {
             throw new ArgumentException("Restore… is off for a save with no backup from that card.", nameof(folder));
@@ -355,7 +356,7 @@ public static partial class CardActions
 
         var here = card is not null && card.Card.Source.Is(source) ? card : null;
         var row = here?.Read.Saves.FirstOrDefault(save => save.Folder == folder);
-        var title = row is not null ? SaveNames.Title(row.Sys, row.Folder, titleOf) : list[0].Title;
+        var title = SaveNames.RestoreTitle(row, list, titleOf);
         var kind = here?.Card.Kind ?? KindOf(source.Kind);
         var name = here?.Card.Source.SentenceName ?? source.SentenceName;
         var asked = CardTexts.RestoreQuestion(title, name, kind, row is not null);
@@ -434,12 +435,20 @@ public static partial class CardActions
             NoteWarns = shown.NoteWarns,
             Picker = new CardPicker(
                 CardTexts.BackupPicker,
-                [.. list.Select((backup, index) => CardTexts.RestoreOption(backup.Saved, backup.Kb, told[index], backup.IsFirst) + (backup.Incomplete ? CardTexts.MayBeIncompleteOption : string.Empty))],
+                BackupOptions(list, (backup, index, alike) => CardTexts.RestoreOption(backup.Saved, backup.Kb, told[index], backup.IsFirst, alike ? backup.Made : null) + (backup.Incomplete ? CardTexts.MayBeIncompleteOption : string.Empty)),
                 enabled,
                 first),
             Show = Show,
         };
         return new RestorePlan(question, list, option => option >= 0 && option < list.Count && enabled[option] ? new RestoreChoice(here!, list[option]) : null);
+    }
+
+    // I4 (task 18's fix round 10a): a picker's backups that would read alike, by when they were saved and their size, each say
+    // when they were backed up; the others don't.
+    private static List<string> BackupOptions(IReadOnlyList<SaveBackupRecord> list, Func<SaveBackupRecord, int, bool, string> option)
+    {
+        var plain = list.Select(backup => CardTexts.RestoreOption(backup.Saved, backup.Kb, asOnCard: false, first: false)).ToList();
+        return [.. list.Select((backup, index) => option(backup, index, plain.Count(other => other == plain[index]) > 1))];
     }
 
     /// <summary>

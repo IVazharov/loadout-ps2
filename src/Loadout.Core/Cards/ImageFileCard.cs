@@ -193,7 +193,9 @@ public sealed class ImageFileCard(string path, CardSource source, CardKind kind,
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                return [.. folders.Select(folder => new SaveRead(folder, null, ex.Message))];
+                // I1: Windows' common failures in Loadout's words; Logs keeps Windows' own where the job notes it.
+                var why = CardTexts.WindowsFailure(ex, Source.SentenceName, reading: true) ?? ex.Message;
+                return [.. folders.Select(folder => new SaveRead(folder, null, why) { CardFailed = true })];
             }
 
             return file is null ? [.. folders.Select(folder => new SaveRead(folder, null, CardTexts.Pcsx2WritingIt))] : CardImage.ReadSaves(file, folders);
