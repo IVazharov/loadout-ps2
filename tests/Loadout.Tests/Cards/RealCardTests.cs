@@ -760,7 +760,7 @@ public sealed class RealCardTests : IDisposable
     {
         // The Godfather's save holds a name Loadout Bay can't take: only listed, never deleted.
         var godfather = Save("BASLUS-20000GODFATHER", "Loadout test 7", ("icon.sys", 964));
-        var card = new FakeCard().WithSave(godfather).WithFile("BASLUS-20000GODFATHER/1: The Sicilian Gambit", new byte[300]);
+        var card = new FakeCard().WithSave(godfather).WithFile("BASLUS-20000GODFATHER/1? The Sicilian Gambit", new byte[300]);
         using var bay = Bay(card);
         var read = await ReadAsync(bay);
         Assert.False(read.Saves[0].CanDelete);
@@ -770,7 +770,37 @@ public sealed class RealCardTests : IDisposable
             () => Card(bay, read).ApplyAsync([new DeleteSave("BASLUS-20000GODFATHER") { BackupFile = BackupFile }], null, CancellationToken.None));
 
         Assert.Equal((commands, requests), (bay.Commands.Count, bay.PathRequests.Count));
-        Assert.Equal(["icon.sys", "1: The Sicilian Gambit"], card.Names("BASLUS-20000GODFATHER"));
+        Assert.Equal(["icon.sys", "1? The Sicilian Gambit"], card.Names("BASLUS-20000GODFATHER"));
+    }
+
+    [Fact]
+    public async Task ASaveWithAColonInItsNamesIsWrittenReadBackKeptWholeAndDeleted()
+    {
+        // H2: a ':' inside a card's names, which Loadout Bay takes since 0.12.0-dev.231: the save goes on the card under its
+        // own names, a whole-card copy keeps it, and it is deleted as any save.
+        var card = new FakeCard();
+        using var bay = Bay(card);
+        var read = await ReadAsync(bay);
+        var save = Save("BESLES-54135GTA:", "Loadout test 21", ("icon.sys", 964), ("1: The Sicilian Gambit", 300));
+
+        await Card(bay, read).ApplyAsync([new WriteSave(save)], null, CancellationToken.None);
+
+        Assert.Equal(["1: The Sicilian Gambit", "icon.sys"], card.Names("BESLES-54135GTA:"));
+        Assert.Contains(bay.PathRequests, request => request.Command == BayWire.CommandPathMkdir && request.Path == "mc0:/BESLES-54135GTA%3A");
+        Assert.Contains(bay.PathRequests, request => request.Command == BayWire.CommandPathCommit && request.Path == "mc0:/BESLES-54135GTA%3A/1%3A The Sicilian Gambit");
+        Assert.Empty(Jobs().OpenFor(Card1));
+
+        read = await ReadAsync(bay);
+        var row = Assert.Single(read.Saves);
+        Assert.Null(row.Problem);
+        var whole = await Card(bay, read).ReadWholeAsPs2Async(new Steps(), CancellationToken.None);
+        Assert.Empty(whole.Unread);
+        Assert.Equal(save.ContentHash, Assert.Single(McImage.Open(whole.Image).ReadAll().Folders).ContentHash);
+
+        await Card(bay, read).ApplyAsync([new DeleteSave("BESLES-54135GTA:") { BackupFile = BackupFile }], null, CancellationToken.None);
+
+        Assert.DoesNotContain("BESLES-54135GTA:", card.Names(string.Empty));
+        Assert.Empty(Jobs().OpenFor(Card1));
     }
 
     [Fact]
@@ -784,7 +814,7 @@ public sealed class RealCardTests : IDisposable
             .WithFolder("BESLES-50288C<")
             .WithFile("BESLES-50288C</data.bin", new byte[100])
             .WithSave(godfather)
-            .WithFile("BASLUS-20000GODFATHER/1: The Sicilian Gambit", new byte[300])
+            .WithFile("BASLUS-20000GODFATHER/1? The Sicilian Gambit", new byte[300])
             .WithFile("ROOT.DAT", [1, 2, 3]);
         using var bay = Bay(card);
         var read = await ReadAsync(bay);
@@ -1046,17 +1076,73 @@ public sealed class RealCardTests : IDisposable
     [InlineData(BayWire.StatusStale)]
     public async Task AFormatTheCardWentFromKeepsItsRecord(int status)
     {
-        // mcFormat's own failures come as these too: the format may have begun.
+        // The format may have begun.
         var card = new FakeCard().WithSave(Game(Save1, "Loadout test 1"));
         using var bay = Bay(card);
         var read = await ReadAsync(bay);
         bay.FormatStatus = (status, string.Empty);
+        bay.BeforeCommand = command => card.TakenOut |= command == BayWire.CommandCardFormat && status == BayWire.StatusNoDevice;
 
         var ex = await Assert.ThrowsAsync<CardTakenOutException>(() => Card(bay, read).FormatAsync("backup.ps2", CancellationToken.None));
 
         Assert.Empty(ex.Done);
         Assert.Equal("memory card 1", ex.Current);
-        Assert.Equal(CardJobKind.FormatRealCard, Assert.Single(Jobs().OpenFor(Card1)).Kind);
+        var job = Assert.Single(Jobs().OpenFor(Card1));
+        Assert.Equal((CardJobKind.FormatRealCard, CardJobEnd.TakenOut), (job.Kind, job.Ended));
+    }
+
+    // mcFormat's own failure comes as no card too, the card in its slot all the time (fix round 16's re-review, M1): the format
+    // failed then, and nothing says that the card was taken out. CARD_INFO failing too tells neither.
+    [Theory]
+    [InlineData("as it was")]
+    [InlineData("not formatted")]
+    [InlineData("formatted")]
+    [InlineData("can't tell")]
+    public async Task AFormatThatFailsAsWithNoCardWhileTheCardIsInItsSlotNeverSaysItWasTakenOut(string then)
+    {
+        var card = new FakeCard().WithSave(Game(Save1, "Loadout test 1"));
+        using var bay = Bay(card);
+        var read = await ReadAsync(bay);
+        bay.FormatStatus = (BayWire.StatusNoDevice, string.Empty);
+        bay.BeforeCommand = command =>
+        {
+            if (command != BayWire.CommandCardFormat)
+            {
+                return;
+            }
+
+            switch (then)
+            {
+                case "not formatted":
+                    card.Kind = BayCardKind.Ps2Unformatted;
+                    break;
+                case "formatted":
+                    card.Remove(Save1);
+                    break;
+                case "can't tell":
+                    bay.CardInfoStatus = BayWire.StatusIo;
+                    break;
+            }
+        };
+
+        var format = Card(bay, read).FormatAsync("backup.ps2", CancellationToken.None);
+
+        switch (then)
+        {
+            case "formatted":
+                await format;
+                Assert.Empty(Jobs().OpenFor(Card1));
+                break;
+            case "can't tell":
+                await Assert.ThrowsAsync<CardTakenOutException>(() => format);
+                Assert.Equal(CardJobEnd.NotKnown, Assert.Single(Jobs().OpenFor(Card1)).Ended);
+                break;
+            default:
+                var ex = await Assert.ThrowsAsync<LoadoutBayException>(() => format);
+                Assert.Equal(then == "not formatted" ? CardTexts.FormatDidntFinish(0) : CardTexts.CardError(0), ex.Message);
+                Assert.Equal(then == "not formatted" ? [CardJobEnd.Failed] : [], Jobs().OpenFor(Card1).Select(job => job.Ended));
+                break;
+        }
     }
 
     [Fact]

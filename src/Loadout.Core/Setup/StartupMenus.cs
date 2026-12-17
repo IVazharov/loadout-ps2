@@ -399,8 +399,7 @@ public static class StartupMenus
 
         if (LauncherConfigs.OnMultiInstallCard(info, file.Path))
         {
-            return ((file.Launcher == FreeMcBoot ? FreeMcBoot + " " + place : file.Path.StartsWith("mc0:", StringComparison.OrdinalIgnoreCase) ? "Memory card 1" : "Memory card 2")
-                + " is a multi-install, for several PS2 models, and Loadout leaves such a card as it is.", true, false);
+            return (MenuTexts.MultiInstallCard(LauncherConfigs.MultiInstallCardName(file.Path)), true, false);
         }
 
         if (file.File.Class == BayPathClass.Never)

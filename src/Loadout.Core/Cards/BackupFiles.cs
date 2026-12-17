@@ -173,6 +173,25 @@ internal static class BackupFiles
         }
     }
 
+    /// <summary>
+    /// Deletes a file still being written that a crash left, written last <see cref="PartialAge"/> or longer before
+    /// <paramref name="now"/>; one younger may be another Loadout's, and stays.
+    /// </summary>
+    internal static void TryDeleteLeft(string file, DateTimeOffset now)
+    {
+        try
+        {
+            if (File.GetLastWriteTimeUtc(file) <= (now - PartialAge).UtcDateTime)
+            {
+                TryDelete(file);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Left for the next listing.
+        }
+    }
+
     /// <summary>Deletes a file if it can; false when it can't now. A file that isn't there is no failure.</summary>
     internal static bool TryDelete(string file)
     {
@@ -210,15 +229,24 @@ internal static class BackupFiles
         }
     }
 
-    /// <summary>Deletes the files a crash left half written in a folder and the folders in it.</summary>
-    internal static void Sweep(string folder)
+    /// <summary>
+    /// How long a file still being written is left alone by a listing: one younger may be another Loadout's, writing it now
+    /// (two Loadouts at once); one older is what a crash left.
+    /// </summary>
+    internal static TimeSpan PartialAge { get; } = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// Deletes the files a crash left half written in a folder and the folders in it, those written last
+    /// <see cref="PartialAge"/> or longer before <paramref name="now"/>.
+    /// </summary>
+    internal static void Sweep(string folder, DateTimeOffset now)
     {
         try
         {
             var options = new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 1, IgnoreInaccessible = true, MatchCasing = MatchCasing.CaseInsensitive };
             foreach (var file in Directory.EnumerateFiles(folder, "*" + Partial, options).ToList())
             {
-                TryDelete(file);
+                TryDeleteLeft(file, now);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

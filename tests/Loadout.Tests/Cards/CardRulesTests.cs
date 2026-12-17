@@ -359,11 +359,13 @@ public sealed class CardRulesTests
         Assert.Equal(" · left out: Loadout Bay can't write a save named BESLES-50288C<", CardRules.LeftOut(card, Card1, "BESLES-50288C<", ["icon.sys"], targetIsRealCard: true));
         Assert.Null(CardRules.LeftOut(image, "PCSX2's Mcd001", "BESLES-50288C<", ["icon.sys"], targetIsRealCard: false));
 
-        // GTA III's file ends in dots, which a card keeps (T9-A); Vice City's has a ':'.
+        // GTA III's file ends in dots, which a card keeps (T9-A); Vice City's has a ':', which a card keeps too (H2).
         Assert.Null(CardRules.LeftOut(card, Card1, "BASLUS-20062GTA30000", ["icon.sys", "1 'THE EXCHANGE'..."], targetIsRealCard: true));
+        Assert.Null(CardRules.LeftOut(card, Card1, "BESLES-54135GTA30001", ["icon.sys", "1: The Sicilian Gambit"], targetIsRealCard: true));
+        Assert.Null(CardRules.LeftOut(card, Card1, "BESLES-54135GTA:", ["icon.sys"], targetIsRealCard: true));
         Assert.Equal(
-            " · left out: Loadout Bay can't write its file 1: The Sicilian Gambit",
-            CardRules.LeftOut(card, Card1, "BESLES-54135GTA30001", ["icon.sys", "1: The Sicilian Gambit"], targetIsRealCard: true));
+            " · left out: Loadout Bay can't write its file 1: The Sicilian Gambit?",
+            CardRules.LeftOut(card, Card1, "BESLES-54135GTA30001", ["icon.sys", "1: The Sicilian Gambit?"], targetIsRealCard: true));
         Assert.Null(CardRules.LeftOut(image, "PCSX2's Mcd001", "BESLES-54135GTA30001", ["icon.sys", "1: The Sicilian Gambit"], targetIsRealCard: false));
     }
 
@@ -385,7 +387,10 @@ public sealed class CardRulesTests
     [InlineData("BESLES-50288C<", false)]
     [InlineData("BASLUS-20062GTA30000", true)]
     [InlineData("1 'THE EXCHANGE'...", true)]
-    [InlineData("1: The Sicilian Gambit", false)]
+    [InlineData("1: The Sicilian Gambit", true)]
+    [InlineData("SAVE:", true)]
+    [InlineData(":", true)]
+    [InlineData("A:B<", false)]
     [InlineData("A#B", true)]
     [InlineData("Funk's Goin' On.x", true)]
     [InlineData("SAVE.", true)]
@@ -664,10 +669,10 @@ public sealed class CardRulesTests
     [MemberData(nameof(ImageKinds))]
     public void OnAnImageWithASystemUpdateItsBootIsLockedAsTheGuardLocksIt(CardKind kind)
     {
-        const string reason = "The PS2 can start from a file inside this folder on this memory card.";
+        const string reason = "The PS2 can start from this folder.";
         var card = Facts(kind, "BAEXEC-SYSTEM/osdmain.elf", "BOOT/BOOT.ELF", Save);
         Assert.Equal(reason, card.GuardNever["BOOT"]);
-        Assert.Equal(new SaveLock(SaveLockKind.Locked, reason, "The PS2 can start from a file inside this folder on this memory card" + Kept, null), CardRules.Lock(card, "BOOT"));
+        Assert.Equal(new SaveLock(SaveLockKind.Locked, reason, "The PS2 can start from this folder" + Kept, null), CardRules.Lock(card, "BOOT"));
         Assert.Equal(" · left out: it's locked on PCSX2's Mcd001", CardRules.LeftOut(card, "PCSX2's Mcd001", "BOOT", ["BOOT.ELF"], targetIsRealCard: false));
 
         // Also where the card has no BOOT yet, and for any region's system update.

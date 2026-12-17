@@ -5,8 +5,8 @@ namespace Loadout.App;
 
 /// <summary>
 /// SAVE DETAILS under the save list (Core's <see cref="SaveDetailsView"/>): the save's icon at 96 × 96 over its
-/// <c>icon.sys</c>'s background colours, the title's two lines, the muted lines under them, a locked row's reason in full, and
-/// whether "Show the backups" and "Restore…" show; for several, their count and KB; for none, what to do. It stays the same
+/// <c>icon.sys</c>'s background colours, the plain card icon until it is there, the title's two lines, the muted lines under
+/// them, a locked row's reason in full, and whether "Show the backups" and "Restore…" show; for several, their count and KB; for none, what to do. It stays the same
 /// object, so the panel never jumps.
 /// </summary>
 public sealed class SaveDetails : ObservableObject
@@ -15,7 +15,6 @@ public sealed class SaveDetails : ObservableObject
     private ImageSource? _icon;
     private ImageSource? _background;
     private double _backgroundOpacity;
-    private bool _showsPlainIcon;
 
     public SaveDetailsKind Kind => _view.Kind;
 
@@ -82,25 +81,16 @@ public sealed class SaveDetails : ObservableObject
         OnPropertyChanged(string.Empty);
     }
 
-    /// <summary>True for a save whose icon can't be drawn: the plain card icon stands for it, over no colours (the UX review's UX-019).</summary>
-    public bool ShowsPlainIcon
-    {
-        get => _showsPlainIcon;
-        private set
-        {
-            if (SetField(ref _showsPlainIcon, value))
-            {
-                OnPropertyChanged(nameof(ShowsPicture));
-            }
-        }
-    }
+    /// <summary>True until the save's icon is there, and for one that can't be drawn: the plain card icon, over no colours (<see cref="SaveDetailsPicture"/>).</summary>
+    public bool ShowsPlainIcon => _view.PictureWith(_icon is not null) == SaveDetailsPicture.PlainCard;
 
-    /// <summary>True while the icon shows over its background, not the plain card icon.</summary>
-    public bool ShowsPicture => !_showsPlainIcon;
+    /// <summary>True while the icon shows, over its background.</summary>
+    public bool ShowsPicture => _view.PictureWith(_icon is not null) == SaveDetailsPicture.Icon;
 
-    internal void ShowIcon(ImageSource? icon, bool plain)
+    internal void ShowIcon(ImageSource? icon)
     {
         Icon = icon;
-        ShowsPlainIcon = plain;
+        OnPropertyChanged(nameof(ShowsPlainIcon));
+        OnPropertyChanged(nameof(ShowsPicture));
     }
 }

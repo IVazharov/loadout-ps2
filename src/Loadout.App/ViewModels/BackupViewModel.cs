@@ -2593,20 +2593,9 @@ public sealed class BackupViewModel : ObservableObject, IDisposable
         }
     }
 
-    // The backup folder, with the picked copies' files picked in it when there are some.
-    private void OpenFolder()
-    {
-        var folder = _settings.BackupFolder;
-        var files = _picked.SelectMany(row => FilesOf(row.Backup)).Where(File.Exists).ToList();
-        if (files.Count > 0)
-        {
-            ShellFolder.ShowFiles(files);
-        }
-        else if (folder.Length > 0 && Directory.Exists(folder))
-        {
-            Process.Start("explorer.exe", "\"" + folder + "\"");
-        }
-    }
+    // The backup folder, with the picked copies' files picked in it when there are some; the files and the folder asked for,
+    // and File Explorer opened, off the UI thread.
+    private void OpenFolder() => _ = ShellFolder.ShowFilesOrFolderAsync([.. _picked.SelectMany(row => FilesOf(row.Backup))], _settings.BackupFolder);
 
     // The files a copy is kept as: its chd, or its iso, or a CD's bin and cue.
     private static IEnumerable<string> FilesOf(DiscBackup backup) =>

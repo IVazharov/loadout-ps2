@@ -298,6 +298,9 @@ public sealed class ShownSavesTests
         Assert.Equal([Ffx], ShownSaves.WrittenBy(new AddChoice(target, [content])));
         Assert.Equal([Kh2], ShownSaves.WrittenBy(new CopyChoice(new CopyFrom(target, null), target, [row], DeleteAfter: true) { AlreadyThere = [Save(Homebrew, "Homebrew")] }));
         Assert.Equal([Ffx], ShownSaves.WrittenBy(new RestoreChoice(target, Backed(Ffx, "FFX", CardSource.OfSlot("c0ffee", 0)).Newest)));
+        Assert.Equal(
+            [Ffx, Kh2],
+            ShownSaves.WrittenBy(new PutBackChoice(target, [Backed(Ffx, "FFX", CardSource.OfSlot("c0ffee", 0)).Newest, Backed(Kh2, "KH2", CardSource.OfSlot("c0ffee", 0)).Newest])));
         Assert.Empty(ShownSaves.WrittenBy(new DeleteChoice(target, [row], [])));
         Assert.Empty(ShownSaves.WrittenBy(new BackUpChoice(target, [row])));
     }

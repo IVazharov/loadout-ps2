@@ -103,20 +103,52 @@ public static class PathCommands
     private static async Task<int> ListAsync(string host, string folder)
     {
         using var bay = await LoadoutBayClient.ConnectAsync(host);
-        var entries = await bay.ListPathAsync(folder);
+        return await ListAsync(bay, folder, Console.Out);
+    }
+
+    /// <summary><c>path list</c> over <paramref name="bay"/>, printed to <paramref name="to"/>: every entry of the folder, whatever its name.</summary>
+    public static async Task<int> ListAsync(LoadoutBayClient bay, string folder, TextWriter to)
+    {
+        ArgumentNullException.ThrowIfNull(bay);
+        ArgumentNullException.ThrowIfNull(to);
+        var entries = await bay.ListPathAsync(folder, allNames: true);
         foreach (var entry in entries)
         {
-            var modified = entry.Modified is { } time ? time.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC" : "no time";
-            var mode = entry.Mode != 0 ? string.Create(CultureInfo.InvariantCulture, $" | mode 0x{entry.Mode:X4}") : string.Empty;
-            Console.WriteLine(entry.IsFolder
-                ? $"  {entry.Name}/ | folder | {modified}{mode}"
-                : string.Create(CultureInfo.InvariantCulture, $"  {entry.Name} | {entry.Size} bytes | {modified}{mode}"));
+            to.WriteLine(ListLine(folder, entry));
         }
 
-        Console.WriteLine(string.Create(
+        to.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
             $"{entries.Count} entries; the PC's clock says {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC."));
         return 0;
+    }
+
+    /// <summary>
+    /// An entry of a folder as <c>path list</c> prints it: its name as a path carries it (<see cref="BayPathEntry.Wire"/>), which
+    /// the other commands take as it stands, then its size, time and mode. A name a path must escape is said as it is too, when
+    /// it can be shown, and one that no path can carry there (<see cref="BayWire.IsPath"/>) as one no command takes.
+    /// </summary>
+    public static string ListLine(string folder, BayPathEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(folder);
+        ArgumentNullException.ThrowIfNull(entry);
+        var modified = entry.Modified is { } time ? time.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC" : "no time";
+        var mode = entry.Mode != 0 ? string.Create(CultureInfo.InvariantCulture, $" | mode 0x{entry.Mode:X4}") : string.Empty;
+        var line = entry.IsFolder
+            ? $"  {entry.Wire}/ | folder | {modified}{mode}"
+            : string.Create(CultureInfo.InvariantCulture, $"  {entry.Wire} | {entry.Size} bytes | {modified}{mode}");
+        List<string> about = [];
+        if (entry.Wire != entry.Name && !entry.Name.Any(char.IsControl))
+        {
+            about.Add("its name is " + BayWire.NameText(entry.Name));
+        }
+
+        if (!BayWire.IsPath((folder.EndsWith('/') ? folder : folder + "/") + entry.Wire))
+        {
+            about.Add("no path can carry it, so no command takes it");
+        }
+
+        return about.Count == 0 ? line : line + " | " + string.Join("; ", about);
     }
 
     private static async Task<int> ClassAsync(string host, string path)

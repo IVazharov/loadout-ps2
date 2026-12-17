@@ -300,7 +300,7 @@ public static class LauncherConfigs
             var has = 0;
             foreach (var (launcher, _) in EffectiveFiles(info))
             {
-                var text = Encoding.Latin1.GetString(await bay.ReadPathAsync(launcher.ConfigPath, cancellationToken).ConfigureAwait(false));
+                var text = Encoding.Latin1.GetString(await WholeFile.ReadAsync(bay, launcher.ConfigPath, cancellationToken).ConfigureAwait(false));
                 if (HasBayEntry(launcher.Kind, text, bayPath))
                 {
                     has++;
@@ -369,7 +369,7 @@ public static class LauncherConfigs
             string text;
             try
             {
-                content = await bay.ReadPathAsync(launcher.ConfigPath, cancellationToken).ConfigureAwait(false);
+                content = await WholeFile.ReadAsync(bay, launcher.ConfigPath, cancellationToken).ConfigureAwait(false);
                 text = Encoding.Latin1.GetString(content);
             }
             catch (LoadoutBayException ex)
@@ -492,7 +492,7 @@ public static class LauncherConfigs
         string text;
         try
         {
-            text = Encoding.Latin1.GetString(await bay.ReadPathAsync(launcher.ConfigPath, cancellationToken).ConfigureAwait(false));
+            text = Encoding.Latin1.GetString(await WholeFile.ReadAsync(bay, launcher.ConfigPath, cancellationToken).ConfigureAwait(false));
         }
         catch (LoadoutBayException ex) when (ex.Status != 0)
         {
@@ -527,7 +527,7 @@ public static class LauncherConfigs
         {
             return new BayEntrySpot(
                 name, launcher.Kind, launcher.ConfigPath, false, key,
-                name + " " + Place(launcher.ConfigPath) + " is a multi-install, for several PS2 models, and Loadout leaves such a card as it is.",
+                MenuTexts.MultiInstallCard(MultiInstallCardName(launcher.ConfigPath)),
                 Blocks: true);
         }
 
@@ -584,6 +584,10 @@ public static class LauncherConfigs
             marker.StartsWith(card + "/SYS-CONF/", StringComparison.OrdinalIgnoreCase)
             && (marker.EndsWith("/FMCBUINST.dat", StringComparison.OrdinalIgnoreCase) || marker.EndsWith("/uninstall.dat", StringComparison.OrdinalIgnoreCase)));
     }
+
+    /// <summary>The memory card a file <see cref="OnMultiInstallCard"/> finds is on, in a sentence: "memory card 1".</summary>
+    internal static string MultiInstallCardName(string configPath) =>
+        configPath.StartsWith("mc1:", StringComparison.OrdinalIgnoreCase) ? "memory card 2" : "memory card 1";
 
     private static BayEntryResult Refused(string reason) => new(false, false, [], reason);
 

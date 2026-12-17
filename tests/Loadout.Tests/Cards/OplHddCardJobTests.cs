@@ -63,6 +63,7 @@ public sealed class OplHddCardJobTests : IDisposable
         Assert.Equal(
             [
                 BayWire.CommandHello,
+                BayWire.CommandPathList,
                 BayWire.CommandPathRead,
                 BayWire.CommandPathDelete,
                 BayWire.CommandPathWrite,

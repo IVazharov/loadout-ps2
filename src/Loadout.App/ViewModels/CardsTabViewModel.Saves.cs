@@ -361,7 +361,7 @@ public sealed partial class CardsTabViewModel
 
         Details.Update(view.Details, _background);
         var alone = card is not null && view.Details.Kind is SaveDetailsKind.One or SaveDetailsKind.Locked && rows is [var only] ? only : null;
-        Details.ShowIcon(alone is null ? null : DetailsIcon(card!, alone), alone is not null && _saveItems.GetValueOrDefault(alone.Key) is { ShowsPlainIcon: true });
+        Details.ShowIcon(alone is null ? null : DetailsIcon(card!, alone));
     }
 
     // The command's one object, made the first time it is asked for.

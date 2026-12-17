@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Loadout.Bay;
 using Loadout.Persistence;
 
@@ -33,13 +34,19 @@ public sealed class CardPutRightCancelledException(IReadOnlyList<CardFinding> fo
 /// <summary>
 /// Puts right, at the next Connect to a PS2, the card writes that were cut short (the spec's "After a write that was cut
 /// short"), by their records (<see cref="CardJobs.OpenForConsole"/>): OPL's card on the hard disk without a question
-/// (<see cref="OplHddCard.PutRightAsync"/>); on the memory cards, a record is matched by its slot, the folders the card's
-/// top folder had at the write (all still there but the save's own) and the save's own files (a part of the record's, none
-/// larger), else it waits; a save that isn't whole asks before anything is deleted, and Keep never deletes. Nothing is read
-/// for a PS2 without a console key, nor when it has no record.
+/// (<see cref="OplHddCard.PutRightAsync"/>); on the memory cards, a record is matched by its slot and the card's other top
+/// folders with the times they had at the change (all still so, and one at least), else it waits; only the change's own
+/// remnant, proven by its files' bytes, asks before anything is deleted, a save changed after the cut is left as it is, and
+/// Keep never deletes. Nothing is read for a PS2 without a console key, nor when it has no record.
 /// </summary>
 public static class CardPutRight
 {
+    private const string IconSysName = "icon.sys";
+
+    // The mode bit of a file the card's driver closed after its last byte ("closed"): cleared at the file's first write after it
+    // is opened, set only by the close, once its bytes and their clusters are on the card. ROM 1.x's driver never sets it.
+    private const ushort ClosedBit = 0x0080;
+
     private static readonly string[] Roots = ["mc0:/", "mc1:/"];
 
     private enum Verdict
@@ -52,6 +59,23 @@ public static class CardPutRight
 
         /// <summary>The user is asked; the record stays until the answer.</summary>
         Ask,
+    }
+
+    // Whether a save's folder holds the cut remnant of a record's write (OwnPart), or a part of the save a record's backup holds
+    // (Among).
+    private enum Part
+    {
+        /// <summary>It doesn't: something else was saved or put there since.</summary>
+        No,
+
+        /// <summary>
+        /// It can't be told: the card reads a file there less far than it lists it, which may be a whole one on a card with a
+        /// read fault; or the record was kept without <see cref="CardJobRecord.FileCuts"/>, the last file there shorter.
+        /// </summary>
+        CantTell,
+
+        /// <summary>It does.</summary>
+        Own,
     }
 
     // What a slot holds now: a card the record may be matched with, or why not.
@@ -70,23 +94,45 @@ public static class CardPutRight
     /// <list type="bullet">
     /// <item>OPL's card on the hard disk: as <see cref="OplHddCard.PutRightAsync"/> says, its news a finding; a PS2 without
     /// OPL's partition keeps the record.</item>
+    /// <item>A memory card's record of a save waits unless the card is proven the one changed: each other top folder the
+    /// record saw is there with the time it had, and it saw one at least; a write's record keeps its files' hashes too (final
+    /// review A's C1). Every file of the save's folder is read; one that can't be opened, or a folder that can't be listed, is
+    /// the record's Error. A file the card gives less of than it lists, twice (<see cref="Ps2CardReader.ReadFileAsync"/>: its
+    /// driver hides a read it fails, on an unreadable page or a dirty contact, as it hides one past what a cut left), can't be
+    /// told from a game's whole one by its bytes: the record waits, but for the write's last file there, below (I1 of fix round
+    /// 15's re-review). A record that waits, for this or any other reason, still notes what the save's folder holds as
+    /// incomplete (<see cref="SaveBackups.MarkIncomplete"/>) when its bytes prove it the change's own part, so the automatic backup keeps
+    /// it apart: never a whole save; the write's first files in its order by their hashes, the last one there possibly as a
+    /// cut leaves it (below), but with nothing there to prove it by its bytes (an empty folder or first file) only when the
+    /// write had an icon.sys and the folder holds none, which is no save the PS2 loads (CR3 of fix round 13's re-review); or a
+    /// part of the replaced or deleted save, byte for byte as its backup holds it, one file whole at least (CR1 of fix round
+    /// 12's re-review). A folder that doesn't read then notes nothing and says nothing, and one noted as it read whole isn't read
+    /// again while it lists the same (<see cref="CardJobRecord.NotedListing"/>).</item>
     /// <item>A save's write on a memory card: the save's folder gone closes it (a replace with Warn
     /// <see cref="CardTexts.ReplaceCut"/>, which promises the replaced save's backup only when its file reads now); its files
     /// the whole save (read, their <see cref="SaveContent.ContentHash"/> the record's <see cref="CardJobRecord.NewHash"/>),
     /// with Ok <see cref="CardTexts.ChangedAfterAll"/> (G13), or for a replace the untouched save it replaced (by its backup's
-    /// recorded ContentHash), with no news, close it; a part of the new
-    /// save's files, or of the replaced save's, is the question <see cref="CardTexts.HalfWritten"/> ("… and restore the one
+    /// recorded ContentHash), with no news, close it; the cut's own remnant, the new save's first files in the write's order
+    /// (icon.sys last) by their hashes, the last one there possibly under way and shorter (CR2 of fix round 12's re-review), at
+    /// a size a cut leaves it at and by the hash of so much of it (<see cref="CardJobRecord.FileCuts"/>; I2 of fix round 14's
+    /// re-review: a game may save a shorter file in place), or a part of the replaced save's by its backup's bytes, is the
+    /// question <see cref="CardTexts.HalfWritten"/> ("… and restore the one
     /// before" for a replace, whose backup must read, but never for one known to be incomplete), that part noted as incomplete
     /// (<see cref="SaveBackups.MarkIncomplete"/>), and Delete it its default when the save is whole on the other memory card or
-    /// in a backup on this PC (the owner's call 2 of task 18's fix round 7a).</item>
+    /// in a backup on this PC (the owner's call 2 of task 18's fix round 7a). The write's last file there, listed at such a size
+    /// or its own but read less far, is asked of too, with Keep the default and no word of the other copies, as it may be a
+    /// game's; but never one the card's driver closed after its last byte, which a file under way never is: then, as for a record
+    /// kept without the cuts' hashes whose last file there is shorter, the record can't tell, and waits. Anything else closes it
+    /// with Warn <see cref="CardTexts.ChangedAfterCut"/>, the save there left as it is and nothing noted as incomplete.</item>
     /// <item>A save's delete: the folder gone (with Ok <see cref="CardTexts.DeletedAfterAll"/>, H4), or all of it there as its
-    /// backup holds it, closes it, as does any other end of a "for good" delete (no backup); a part of its files is the question <see cref="CardTexts.HalfDeleted"/>, when its
-    /// backup reads, that part noted as incomplete, and with "Leave it as it is" for "Restore it" when that backup is known to
+    /// backup holds it, closes it, as does any other end of a "for good" delete (no backup); a part of its files, each its
+    /// backup's byte for byte, is the question <see cref="CardTexts.HalfDeleted"/>, when its backup reads, that part noted as
+    /// incomplete; one with a file the card doesn't read whole waits; any other file there closes it with Warn <see cref="CardTexts.ChangedAfterCut"/>, the save left as it is; and with "Leave it as it is" for "Restore it" when that backup is known to
     /// be incomplete (call 2).</item>
-    /// <item>A format: no card keeps it; the folders as before, or none, close it; anything else (not formatted, a top folder
-    /// that can't be listed, other folders) closes it with Warn <see cref="CardTexts.FormatCutShort"/>.</item>
-    /// <item>Anything else (another card, a folder holding a file not written or a larger one, a backup that doesn't read
-    /// now) keeps the record, with no news.</item>
+    /// <item>A format: no card keeps it; the folders as before, or none, close it; a card not formatted, or one with other
+    /// folders proven by the record's times, closes it with Warn <see cref="CardTexts.FormatCutShort"/>; anything else (a top
+    /// folder that can't be listed, another card) keeps it.</item>
+    /// <item>Anything else (another card, a backup that doesn't read now) keeps the record, with no news.</item>
     /// </list>
     /// Every record is judged on its own. When two or more records of the same memory card and save (an answer's own change
     /// cut short leaves one more) each give a finding, only the oldest's is given, as it knows the cut it is putting right,
@@ -211,7 +257,7 @@ public static class CardPutRight
         CardRead read;
         using (var bay = await connect(ct).ConfigureAwait(false))
         {
-            if ((await JudgeAsync(bay, job, slot, new Looks(bay), backups).ConfigureAwait(false)).Verdict != Verdict.Ask)
+            if ((await JudgeAsync(bay, job, slot, new Looks(bay), jobs, backups).ConfigureAwait(false)).Verdict != Verdict.Ask)
             {
                 throw new CardChangedException(CardTexts.ChangedSinceAsked(slot));
             }
@@ -249,9 +295,11 @@ public static class CardPutRight
                 return CardTexts.HalfDeletedFinished(job.Title, slot);
             }
 
-            // The rest replaced by the whole save, as one replace.
+            // The rest replaced by the whole save, as one replace, whose delete names the save's own backup, so a cut inside it
+            // names the save being restored (triage 19); a rest that differs keeps its own backup all the same.
             var (record, save) = whole!.Value;
-            await card.ApplyAsync([delete, new WriteSave(save) { Title = job.Title }], null, ct).ConfigureAwait(false);
+            await card.ApplyAsync([new DeleteSave(job.Folder) { Title = job.Title, BackupFile = job.BackupFile }, new WriteSave(save) { Title = job.Title }], null, ct)
+                .ConfigureAwait(false);
             jobs.Close(job);
             return CardTexts.HalfDeletedRestored(job.Title, record.Saved, slot);
         }
@@ -309,7 +357,9 @@ public static class CardPutRight
         }
     }
 
-    // What of a save's folder reads now, through RealCard's read (which stops at a card swapped meanwhile).
+    // What of a save's folder reads now, through RealCard's read (which stops at a card swapped meanwhile): the bytes of a file
+    // the card reads only a part of too, which no other job takes for a save (SaveRead.Part), as what they are of is a part
+    // already, kept apart as incomplete.
     private static async Task<SaveRead> RemnantAsync(RealCard card, string folder, CancellationToken ct)
     {
         SaveRead? read = null;
@@ -321,7 +371,7 @@ public static class CardPutRight
                 return Task.CompletedTask;
             },
             ct).ConfigureAwait(false);
-        return read ?? new SaveRead(folder, null, CardTexts.NameUnread);
+        return read is { Part: { } part } ? read with { Save = part } : read ?? new SaveRead(folder, null, CardTexts.NameUnread);
     }
 
     // One record, as FindAsync says.
@@ -341,7 +391,7 @@ public static class CardPutRight
             return null;
         }
 
-        var judged = await JudgeAsync(bay, job, slot, looks, backups).ConfigureAwait(false);
+        var judged = await JudgeAsync(bay, job, slot, looks, jobs, backups).ConfigureAwait(false);
         switch (judged.Verdict)
         {
             case Verdict.Close:
@@ -354,8 +404,12 @@ public static class CardPutRight
         }
     }
 
-    // A memory card's record against the card in its slot now.
-    private static async Task<Judged> JudgeAsync(LoadoutBayClient bay, CardJobRecord job, int slot, Looks looks, SaveBackups backups)
+    // A memory card's record against the card in its slot now. Before any question or closing news the card must be the one
+    // the job changed (final review A's C1): every other top folder its record saw is there with the time it had, and it saw
+    // one at least, as the times J7 sets go only to such a card; a save's write must keep its files' hashes too. Else, and
+    // for a record kept before those (only Loadout's development builds made one), it waits: Leave… is its way out. A save's
+    // record that waits still notes what its bytes prove the change's own part as incomplete (CR1 of fix round 12's re-review).
+    private static async Task<Judged> JudgeAsync(LoadoutBayClient bay, CardJobRecord job, int slot, Looks looks, CardJobs jobs, SaveBackups backups)
     {
         var now = await looks.SlotAsync(slot).ConfigureAwait(false);
         if (job.Kind == CardJobKind.FormatRealCard)
@@ -369,8 +423,11 @@ public static class CardPutRight
         }
 
         var folders = top.Where(entry => entry.IsFolder).Select(entry => entry.Name).ToHashSet(StringComparer.Ordinal);
-        if (job.CardFolders.Any(name => name != job.Folder && !folders.Contains(name)))
+        if (!Proven(job, top)
+            || job.Kind == CardJobKind.WriteRealCard && job.FileHashes is null
+            || job.CardFolders.Any(name => name != job.Folder && !folders.Contains(name)))
         {
+            await NoteWhileWaitingAsync(bay, job, slot, folders, jobs, backups).ConfigureAwait(false);
             return new Judged(Verdict.Waits);
         }
 
@@ -390,91 +447,306 @@ public static class CardPutRight
         {
             // Nothing written, or its clean-up finished; a replace's save is gone, and nothing is written unasked. Its backup
             // is promised only when its file reads now.
-            return new Judged(Verdict.Close, job.Replacing ? CardTexts.ReplaceCut(job.Title, slot, replaced is { Usable: true } ? replaced.Saved : null) : null);
+            return new Judged(Verdict.Close, job.Replacing ? CardTexts.ReplaceCut(job.Title, slot, replaced is { Usable: true } ? replaced.Saved : null, job.Ended) : null);
         }
 
-        if (await FilesAsync(bay, job.Folder, slot).ConfigureAwait(false) is not { } inside)
+        // Every file is read: nothing of the folder is judged by its names and sizes alone. A folder Loadout Bay fails to list, or
+        // a file it can't open, gives this record's Error, the record kept, as nothing can be proven of it.
+        if (await FilesAsync(bay, job.Folder, slot).ConfigureAwait(false) is not { } inside
+            || await ReadFolderAsync(bay, job.Folder, slot, inside).ConfigureAwait(false) is not { } read)
         {
             return new Judged(Verdict.Waits);
         }
 
         // The whole save closes it, whatever became of the replaced one's backup.
-        var files = Listed(inside);
-        IReadOnlyList<SaveFile>? read = null;
-        if (SameFiles(files, job.Files))
+        var hash = WholeHash(job.Folder, read, inside);
+        if (hash is not null && hash == job.NewHash)
         {
-            read = await ReadFolderAsync(bay, job.Folder, slot, inside).ConfigureAwait(false);
-            if (Hash(job.Folder, read) is { } whole && whole == job.NewHash)
-            {
-                // The save was written in full before the cut, which the user was told may have failed (G13). A cut before its
-                // times were set leaves the PS2's clock's: they get the times the write meant to give them (J7).
-                await TimesAsync(bay, job, slot, inside, top, backups).ConfigureAwait(false);
-                return new Judged(Verdict.Close, CardTexts.ChangedAfterAll(job.Source.SentenceName));
-            }
+            // The save was written in full before the cut, which the user was told may have failed (G13). A cut before its
+            // times were set leaves the PS2's clock's: they get the times the write meant to give them (J7).
+            await TimesAsync(bay, job, slot, inside, top, backups).ConfigureAwait(false);
+            return new Judged(Verdict.Close, CardTexts.ChangedAfterAll(job.Source.SentenceName, job.Ended));
         }
 
         // The save it replaced, untouched, by its backup's record (whether the backup's file reads now or not): the replace's
-        // delete never began. A file Loadout Bay fails to read is no part of that save, and the judgement goes on.
-        if (replaced is not null)
+        // delete never began.
+        if (replaced is not null && hash == replaced.ContentHash)
         {
-            try
-            {
-                read ??= await ReadFolderAsync(bay, job.Folder, slot, inside).ConfigureAwait(false);
-            }
-            catch (LoadoutBayException ex) when (!Ps2CardReader.Lost(ex))
-            {
-                read = null;
-            }
-
-            if (Hash(job.Folder, read) is { } untouched && untouched == replaced.ContentHash)
-            {
-                return new Judged(Verdict.Close);
-            }
+            return new Judged(Verdict.Close);
         }
 
         // Anything else of a replace is judged against the save it replaced too, which its backup must give.
-        if (job.Replacing && replaced is not { Usable: true })
+        SaveContent? old = null;
+        if (job.Replacing)
         {
-            return new Judged(Verdict.Waits);
+            try
+            {
+                old = replaced is { Usable: true } ? backups.Read(replaced) : null;
+            }
+            catch (InvalidDataException)
+            {
+                old = null;
+            }
+
+            if (old is null)
+            {
+                // Nothing proves a part of the save it replaced now, so the record waits; the new save's own part, which its
+                // bytes prove, is noted all the same (CR1).
+                if (ProvenPart(job, read, inside, null))
+                {
+                    MarkPart(job.Folder, read, inside, backups);
+                }
+
+                return new Judged(Verdict.Waits);
+            }
         }
 
-        var old = job.Replacing ? backups.Read(replaced!) : null;
-        IReadOnlyList<(string Name, long Size)>? oldFiles = old is null ? null : [.. old.Files.Select(file => (file.Name, (long)file.Data.Length))];
-        if (!PartOf(files, job.Files) && !(oldFiles is not null && PartOf(files, oldFiles)))
+        // Only the cut's own remnant is asked of (final review A's C1): the write's first files in its order, the last one there
+        // possibly under way, or a part of the save it replaced. Anything else was changed after the cut (the game saved there,
+        // another card has the folder): it is left as it is, nothing noted as incomplete, and the record closes, naming the
+        // replaced save's backup. A record that can't tell waits, as nothing proves the save there changed either.
+        var part = OwnPart(read, inside, job);
+        var before = old is null ? Part.No : Among(read, inside, old.Files);
+        if (part != Part.Own && before != Part.Own)
         {
-            return new Judged(Verdict.Waits);
+            return part == Part.CantTell || before == Part.CantTell
+                ? new Judged(Verdict.Waits)
+                : new Judged(Verdict.Close, CardTexts.ChangedAfterCut(job.Title, slot, deleting: false, job.Restores, replaced?.Saved, job.Ended));
         }
 
         // The owner's call 2: what the cut left is known to be incomplete, whatever the answer, so no backup of it stands for the
         // save; the save whole elsewhere makes Delete it the default; and a save it replaced that is itself known to be
-        // incomplete is never offered back.
-        await MarkPartAsync(bay, job.Folder, slot, inside, read, backups).ConfigureAwait(false);
-        var stillOn = await StillOnOtherCardAsync(bay, job, slot, looks).ConfigureAwait(false);
-        var backedUp = stillOn is null && job.NewHash is { } hash && backups.HoldsWhole(hash);
-        return new Judged(Verdict.Ask, Question: CardTexts.HalfWritten(job.Title, slot, replaced?.Saved, replaced?.Incomplete == true, stillOn, backedUp, job.Restores));
+        // incomplete is never offered back. But a file that reads less far than it lists may be one a game saved whole, on a card
+        // with a read fault (I1 of fix round 15's re-review): nothing then says that deleting it loses nothing, and Keep is the
+        // default, wherever the copy is whole besides.
+        MarkPart(job.Folder, read, inside, backups);
+        var readsShort = AnyReadsShort(read, inside);
+        var stillOn = readsShort ? null : await StillOnOtherCardAsync(bay, job, slot, looks).ConfigureAwait(false);
+        var backedUp = !readsShort && stillOn is null && job.NewHash is { } newHash && backups.HoldsWhole(newHash);
+        return new Judged(Verdict.Ask, Question: CardTexts.HalfWritten(job.Title, slot, replaced?.Saved, replaced?.Incomplete == true, stillOn, backedUp, job.Restores, job.Ended));
     }
 
-    // Notes the part of a save a cut left on the card as incomplete (call 2), as read already or read now; a part that doesn't
-    // read, or a note that can't be kept, is left: the question is asked all the same.
-    private static async Task MarkPartAsync(LoadoutBayClient bay, string folder, int slot, IReadOnlyList<BayPathEntry> inside, IReadOnlyList<SaveFile>? read, SaveBackups backups)
+    // The cut's own remnant of a save's write (CR2 of fix round 12's re-review): the write's first files in its order (the
+    // record's, icon.sys last), each its own by the record's hash, but the last one there, which may instead be the file under
+    // way (UnderWay). Loadout Bay writes the files one at a time in that order, each in chunks to its own name, so a cut leaves
+    // the ones before whole, at most the one under way short, and nothing after it: a file after a short one, a file missing
+    // before one there, or one the write doesn't write, isn't the cut's. An empty folder is what a cut before the first file
+    // leaves. One before the last that the card reads less far than it lists, at its own size, may be whole on the card: that
+    // alone proves nothing either way.
+    private static Part OwnPart(IReadOnlyList<SaveFile> read, IReadOnlyList<BayPathEntry> inside, CardJobRecord job)
     {
+        var there = job.Files.TakeWhile(named => read.Any(file => file.Name == named.Name)).Count();
+        if (there != read.Count)
+        {
+            return Part.No;
+        }
+
+        var part = Part.Own;
+        for (var i = 0; i < there; i++)
+        {
+            var file = read.First(each => each.Name == job.Files[i].Name);
+            var entry = Listed(inside, file);
+            if (Own(job, file, entry))
+            {
+                continue;
+            }
+
+            var one = i == there - 1 ? UnderWay(job, file, entry, job.Files[i].Size)
+                : ReadsShort(file, entry) && entry.Size == job.Files[i].Size ? Part.CantTell
+                : Part.No;
+            if (one == Part.No)
+            {
+                return Part.No;
+            }
+
+            part = one == Part.CantTell ? Part.CantTell : part;
+        }
+
+        return part;
+    }
+
+    // The last file there, not whole: the one the cut found under way (I2 of fix round 14's re-review). The card's driver writes
+    // a file's size in its folder at each write it gets, so a cut leaves it at one of the sizes the record keeps
+    // (BayWire.CardFileCuts) with the write's bytes so far, which their hash proves: a game that loads such a folder may save a
+    // shorter file of its own in place. The driver may also have put the size on the card before the bytes and the list of where
+    // they are: it then reads the file less far than it lists it, with no error, the size one of those or the file's whole one.
+    // So does a card with a read fault a game's whole file, though (I1 of fix round 15's re-review): one its driver closed after
+    // its last byte was never under way, and can't be told from the game's or the write's own whole one by its bytes; one
+    // without that mark (every file of ROM 1.x's driver) is taken for the one under way, for a question with Keep the default.
+    private static Part UnderWay(CardJobRecord job, SaveFile file, BayPathEntry entry, long size)
+    {
+        var readsShort = ReadsShort(file, entry);
+        if (entry.Size > size || entry.Size == size && !readsShort)
+        {
+            return Part.No;
+        }
+
+        if (job.FileCuts is not { } cuts)
+        {
+            return Part.CantTell;
+        }
+
+        return entry.Size != size && !cuts.Any(cut => cut.Name == file.Name && cut.Length == entry.Size && (readsShort || IsHash(cut.Hash, file.Data))) ? Part.No
+            : readsShort && (entry.Mode & ClosedBit) != 0 ? Part.CantTell
+            : Part.Own;
+    }
+
+    // A file the write wrote, by its name and the record's hash of its bytes, all of those it lists.
+    private static bool Own(CardJobRecord job, SaveFile file, BayPathEntry entry) =>
+        !ReadsShort(file, entry) && job.FileHashes!.Any(own => own.Name == file.Name && IsHash(own.Hash, file.Data));
+
+    private static bool IsHash(string hash, byte[] data) => string.Equals(hash, Convert.ToHexStringLower(SHA256.HashData(data)), StringComparison.OrdinalIgnoreCase);
+
+    // A file of the folder as it listed, at a size that may be more than reads.
+    private static BayPathEntry Listed(IReadOnlyList<BayPathEntry> inside, SaveFile file) => inside.First(entry => entry.Name == file.Name);
+
+    private static bool ReadsShort(SaveFile file, BayPathEntry entry) => file.Data.Length < entry.Size;
+
+    private static bool AnyReadsShort(IReadOnlyList<SaveFile> read, IReadOnlyList<BayPathEntry> inside) => read.Any(file => ReadsShort(file, Listed(inside, file)));
+
+    // CR1 of fix round 12's re-review: a save's record that waits (its card not proven, or a record without what proves it)
+    // still notes what the cut left as incomplete when the folder's bytes prove it the change's own, so the automatic backup
+    // keeps it apart and it never stands for the save's newest whole version. Such bytes are only Loadout's own cut change, so
+    // the note hides no other save. Nothing else changes: the record waits, and a folder or a backup that doesn't read notes
+    // nothing and says nothing; a lost connection throws, as every read here does. A folder noted is listed only, not read
+    // again, while it lists as it did then (fix round 13's re-review): its files' names, sizes and times. One with a file the
+    // card read only a part of is read again each time, though noted: the bytes noted aren't those it gives once it reads.
+    private static async Task NoteWhileWaitingAsync(
+        LoadoutBayClient bay, CardJobRecord job, int slot, HashSet<string> folders, CardJobs jobs, SaveBackups backups)
+    {
+        if (job.Kind is not (CardJobKind.WriteRealCard or CardJobKind.DeleteRealCard) || !folders.Contains(job.Folder))
+        {
+            return;
+        }
+
+        var saved = job.Kind == CardJobKind.DeleteRealCard || job.Replacing ? SavedOf(job, backups) : null;
+        if (job.FileHashes is null && saved is null)
+        {
+            return;
+        }
+
+        IReadOnlyList<BayPathEntry>? inside;
+        IReadOnlyList<SaveFile>? read;
+        string listing;
         try
         {
-            read ??= await ReadFolderAsync(bay, folder, slot, inside).ConfigureAwait(false);
-
-            // An empty folder, what a cut during the first file leaves, is noted too: it is no version (fix round 10c's C1).
-            if (read is not null)
+            inside = await FilesAsync(bay, job.Folder, slot).ConfigureAwait(false);
+            if (inside is null || (listing = Ps2CardReader.ListingOf(inside)) == job.NotedListing)
             {
-                backups.MarkIncomplete(new SaveContent(folder, 0, default, default, read));
+                return;
             }
+
+            read = await ReadFolderAsync(bay, job.Folder, slot, inside).ConfigureAwait(false);
         }
         catch (LoadoutBayException ex) when (!Ps2CardReader.Lost(ex))
         {
-            // Not read: nothing to note.
+            return;
+        }
+
+        if (read is not null && ProvenPart(job, read, inside, saved) && MarkPart(job.Folder, read, inside, backups) && !AnyReadsShort(read, inside))
+        {
+            jobs.NoteListing(job, listing);
+        }
+    }
+
+    // What a save's folder holds is, by its bytes alone, the cut change's own part (CR1): never a whole save (the write's, or
+    // the one it replaced or deleted); the write's first files in its order by their hashes (OwnPart), one of them, whole or
+    // under way, proven by its bytes; or a part of the save the job's backup holds (Among), one file whole at least. Saved is
+    // the save a replace replaced or a delete deleted, as its backup holds it, or null.
+    // With nothing there to prove it by (an empty folder, a first file still empty or that doesn't read as far as it lists),
+    // the write's first files are noted only when the write had an icon.sys and the folder has none (CR3 of fix round 13's
+    // re-review): no save the PS2's browser loads, so the note hides none.
+    private static bool ProvenPart(CardJobRecord job, IReadOnlyList<SaveFile> read, IReadOnlyList<BayPathEntry> inside, SaveContent? saved)
+    {
+        if (WholeHash(job.Folder, read, inside) is { } hash && (hash == job.NewHash || hash == saved?.ContentHash))
+        {
+            return false;
+        }
+
+        if (job.Kind == CardJobKind.WriteRealCard && job.FileHashes is not null && OwnPart(read, inside, job) == Part.Own
+            && (read.Any(file => Listed(inside, file) is var entry && (Own(job, file, entry) || file.Data.Length > 0 && !ReadsShort(file, entry))) || WithoutItsIconSys(job, read)))
+        {
+            return true;
+        }
+
+        return saved is not null
+            && Among(read, inside, saved.Files) == Part.Own
+            && read.Any(file => saved.Files.Any(own => own.Name == file.Name && own.Data.AsSpan().SequenceEqual(file.Data)));
+    }
+
+    // CR3: the write had an icon.sys and the folder holds none.
+    private static bool WithoutItsIconSys(CardJobRecord job, IReadOnlyList<SaveFile> read) =>
+        job.Files.Any(named => named.Name == IconSysName) && !read.Any(file => file.Name == IconSysName);
+
+    // The save a job's backup holds (the replaced or deleted save's) when its file reads now; else null.
+    private static SaveContent? SavedOf(CardJobRecord job, SaveBackups backups)
+    {
+        try
+        {
+            return BackupOf(job, backups) is { Usable: true } record ? backups.Read(record) : null;
+        }
+        catch (InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    // A part of a save as its backup holds it: each file that save's of the same name, byte for byte, but for one at most
+    // whose bytes begin that file's and stop short, the file a write of that save had under way (an answer's own write of it,
+    // cut, as "Restore it" and "Delete it and restore the one before" make). One the card reads less far than it lists, at a
+    // size that save's file had room for, can't be told by the bytes it gives, none at the least: it may be a game's, saved over
+    // what the cut left (I1 of fix round 15's re-review), and the questions asked of such a part have no answer that keeps it.
+    // The answer's own cut write has a record of its own, which asks of it as of any.
+    private static Part Among(IReadOnlyList<SaveFile> read, IReadOnlyList<BayPathEntry> inside, IReadOnlyList<SaveFile> files)
+    {
+        var (underWay, part) = (0, Part.Own);
+        foreach (var file in read)
+        {
+            if (files.FirstOrDefault(own => own.Name == file.Name) is not { } own)
+            {
+                return Part.No;
+            }
+
+            var entry = Listed(inside, file);
+            if (entry.Size > own.Data.Length || !own.Data.AsSpan().StartsWith(file.Data))
+            {
+                return Part.No;
+            }
+
+            if (ReadsShort(file, entry))
+            {
+                part = Part.CantTell;
+            }
+            else if (file.Data.Length < own.Data.Length && ++underWay > 1)
+            {
+                return Part.No;
+            }
+        }
+
+        return part;
+    }
+
+    // Notes the part of a save a cut left on the card as incomplete (call 2), as read; an empty folder, what a cut during the
+    // first file leaves, is noted too: it is no version (fix round 10c's C1). A note that can't be kept is left: the question
+    // is asked all the same. True when it is kept. One with a file that reads short is noted with its folder as listed too, so a
+    // job that backs up what it deletes or replaces can take that very part (SaveRead.OrKnownPart).
+    private static bool MarkPart(string folder, IReadOnlyList<SaveFile> read, IReadOnlyList<BayPathEntry> inside, SaveBackups backups)
+    {
+        try
+        {
+            var part = new SaveContent(folder, 0, default, default, read);
+            backups.MarkIncomplete(part);
+            if (AnyReadsShort(read, inside))
+            {
+                backups.MarkIncomplete(part, Ps2CardReader.PartKeyOf(part, inside));
+            }
+
+            return true;
         }
         catch (SaveBackupException)
         {
             // Not kept: the question goes on.
+            return false;
         }
     }
 
@@ -493,7 +765,8 @@ public static class CardPutRight
         try
         {
             return await FilesAsync(bay, job.Folder, other).ConfigureAwait(false) is { } inside
-                && Hash(job.Folder, await ReadFolderAsync(bay, job.Folder, other, inside).ConfigureAwait(false)) == hash
+                && await ReadFolderAsync(bay, job.Folder, other, inside).ConfigureAwait(false) is { } read
+                && WholeHash(job.Folder, read, inside) == hash
                     ? other
                     : null;
         }
@@ -519,50 +792,71 @@ public static class CardPutRight
             return new Judged(Verdict.Close);
         }
 
-        if (await FilesAsync(bay, job.Folder, slot).ConfigureAwait(false) is not { } inside || BackupOf(job, backups) is not { } backup)
+        // Every file is read, as for a write; a file Loadout Bay can't open gives this record's Error, the record kept.
+        if (await FilesAsync(bay, job.Folder, slot).ConfigureAwait(false) is not { } inside
+            || BackupOf(job, backups) is not { } backup
+            || await ReadFolderAsync(bay, job.Folder, slot, inside).ConfigureAwait(false) is not { } read)
         {
             return new Judged(Verdict.Waits);
         }
 
-        var files = Listed(inside);
-        if (!PartOf(files, job.Files))
+        // All of it there as its backup holds it: nothing was deleted.
+        if (WholeHash(job.Folder, read, inside) == backup.ContentHash)
+        {
+            return new Judged(Verdict.Close);
+        }
+
+        SaveContent? saved;
+        try
+        {
+            saved = backup.Usable ? backups.Read(backup) : null;
+        }
+        catch (InvalidDataException)
+        {
+            saved = null;
+        }
+
+        if (saved is null)
         {
             return new Judged(Verdict.Waits);
         }
 
-        if (SameFiles(files, job.Files))
+        // Only the cut's own remnant is asked of (final review A's C1): each file the deleted save's, byte for byte, as its
+        // backup holds it. Anything else was changed after the cut: it is left as it is, nothing noted as incomplete.
+        var rest = Among(read, inside, saved.Files);
+        if (rest == Part.No)
         {
-            // All of it there: nothing was deleted when it is the save its backup holds, or, for the rest of a save deleted on
-            // the strength of that save's backup (an answer cut before its delete began), each file that save's, byte for byte.
-            var read = await ReadFolderAsync(bay, job.Folder, slot, inside).ConfigureAwait(false);
-            if (read is not null && Hash(job.Folder, read) == backup.ContentHash)
-            {
-                return new Judged(Verdict.Close);
-            }
-
-            var saved = read is not null && backup.Usable ? backups.Read(backup) : null;
-            return saved is not null && read!.All(file => saved.Files.Any(own => own.Name == file.Name && own.Data.AsSpan().SequenceEqual(file.Data)))
-                ? new Judged(Verdict.Close)
-                : new Judged(Verdict.Waits);
+            return new Judged(Verdict.Close, CardTexts.ChangedAfterCut(job.Title, slot, deleting: true, restoring: false, backup.Saved, job.Ended));
         }
 
-        if (!backup.Usable)
+        // All the files the record names there, each that save's: the rest of a save deleted on the strength of that save's
+        // backup, whose answer was cut before its delete began. Nothing was deleted.
+        if (SameFiles(Listed(inside), job.Files))
+        {
+            return new Judged(Verdict.Close);
+        }
+
+        // Some of them gone, and one left that the card doesn't read whole: it may be a game's, saved since.
+        if (rest == Part.CantTell)
         {
             return new Judged(Verdict.Waits);
         }
 
         // Call 2: what is left of the save is incomplete, and a save whose backup is known to be incomplete isn't offered back.
-        await MarkPartAsync(bay, job.Folder, slot, inside, null, backups).ConfigureAwait(false);
-        return new Judged(Verdict.Ask, Question: CardTexts.HalfDeleted(job.Title, slot, backup.Incomplete));
+        MarkPart(job.Folder, read, inside, backups);
+        return new Judged(Verdict.Ask, Question: CardTexts.HalfDeleted(job.Title, slot, backup.Incomplete, job.Ended));
     }
 
-    // A format, by the card in its slot now: see FindAsync.
+    // A format, by the card in its slot now: see FindAsync. Its Warn goes only to the card the format was for (final review
+    // A's C1): one that lists other folders is proven by the record's times, as a save's record is, and another card waits;
+    // one that isn't formatted, the cut format's usual end, holds no save, so the Warn loses nothing there; one whose top
+    // folder doesn't list may hold saves and can't be proven, so it waits.
     private static Judged Formatted(CardJobRecord job, int slot, SlotNow now)
     {
         switch (now.State)
         {
-            case SlotState.NotThere:
-                return new Judged(Verdict.Waits);
+            case SlotState.NotFormatted:
+                return new Judged(Verdict.Close, CardTexts.FormatCutShort(slot, BackedUp(job), job.Ended));
             case SlotState.Ready:
                 var folders = now.Top!.Where(entry => entry.IsFolder).Select(entry => entry.Name).Order(StringComparer.Ordinal).ToList();
                 if (folders.Count == 0 || folders.SequenceEqual(job.CardFolders.Order(StringComparer.Ordinal)))
@@ -570,11 +864,20 @@ public static class CardPutRight
                     return new Judged(Verdict.Close);
                 }
 
-                break;
+                return Proven(job, now.Top!) ? new Judged(Verdict.Close, CardTexts.FormatCutShort(slot, BackedUp(job), job.Ended)) : new Judged(Verdict.Waits);
+            default:
+                return new Judged(Verdict.Waits);
         }
-
-        return new Judged(Verdict.Close, CardTexts.FormatCutShort(slot));
     }
+
+    // A format's backup is promised only when its record names one whose file is there (final review A's M1).
+    private static bool BackedUp(CardJobRecord job) => job.BackupFile is { } file && File.Exists(file);
+
+    // The card a job changed, by its record: each other top folder the record saw is there with the time it had, and the
+    // record saw one at least (fix round 10c's M2, final review A's C1). Folder names alone don't prove a card.
+    private static bool Proven(CardJobRecord job, IReadOnlyList<BayPathEntry> top) =>
+        job.CardTimes is { Count: > 0 } seen
+        && seen.All(folder => top.Any(entry => entry.IsFolder && entry.Name == folder.Name && entry.Modified == folder.Modified));
 
     // The save's folder listed with all names; null when it holds a folder, or its name is one no path carries.
     private static async Task<IReadOnlyList<BayPathEntry>?> FilesAsync(LoadoutBayClient bay, string folder, int slot)
@@ -598,8 +901,7 @@ public static class CardPutRight
     private static async Task TimesAsync(
         LoadoutBayClient bay, CardJobRecord job, int slot, IReadOnlyList<BayPathEntry> inside, IReadOnlyList<BayPathEntry> top, SaveBackups backups)
     {
-        if (job.CardTimes is not { Count: > 0 } seen
-            || !seen.All(folder => top.Any(entry => entry.IsFolder && entry.Name == folder.Name && entry.Modified == folder.Modified)))
+        if (!Proven(job, top))
         {
             return;
         }
@@ -640,15 +942,14 @@ public static class CardPutRight
 
     private static List<(string Name, long Size)> Listed(IReadOnlyList<BayPathEntry> inside) => [.. inside.Select(entry => (entry.Name, (long)entry.Size))];
 
-    // Every file one of those named, at most its size.
-    private static bool PartOf(List<(string Name, long Size)> files, IReadOnlyList<(string Name, long Size)> of) =>
-        files.All(file => of.Any(named => named.Name == file.Name && file.Size <= named.Size));
-
     // Exactly the files named, at their sizes.
     private static bool SameFiles(List<(string Name, long Size)> files, IReadOnlyList<(string Name, long Size)> of) =>
         files.Count == of.Count && files.All(file => of.Any(named => named.Name == file.Name && file.Size == named.Size));
 
-    // The save's folder's files read whole; null when a name is one no path carries. Loadout Bay's failure throws.
+    // The save's folder's files, each read as far as the card gives it, twice when that is less than it lists (ReadsShort); null
+    // when a name is one no path carries, and when another card was put in meanwhile: a read isn't refused for that, so its
+    // bytes would come from both, and CARD_INFO's sign of it is where it shows (fix round 16's re-review, M8). Loadout Bay's
+    // failure throws.
     private static async Task<IReadOnlyList<SaveFile>?> ReadFolderAsync(LoadoutBayClient bay, string folder, int slot, IReadOnlyList<BayPathEntry> inside)
     {
         var path = PathOf(Roots[slot], folder)!;
@@ -660,14 +961,29 @@ public static class CardPutRight
                 return null;
             }
 
-            files.Add(new SaveFile(entry.Name, await bay.ReadPathAsync(path + "/" + entry.Wire, CancellationToken.None).ConfigureAwait(false), 0, default, default));
+            files.Add(new SaveFile(
+                entry.Name, await Ps2CardReader.ReadFileAsync(bay, path + "/" + entry.Wire, entry.Size, CancellationToken.None).ConfigureAwait(false), 0, default, default));
         }
 
-        return files;
+        return await SwappedAsync(bay, slot).ConfigureAwait(false) ? null : files;
     }
 
-    // What files read hold (SaveContent.ContentHash), whatever their folder; null for none read.
-    private static string? Hash(string folder, IReadOnlyList<SaveFile>? files) => files is null ? null : new SaveContent(folder, 0, default, default, files).ContentHash;
+    private static async Task<bool> SwappedAsync(LoadoutBayClient bay, int slot)
+    {
+        try
+        {
+            return (await bay.GetCardInfoAsync(CancellationToken.None).ConfigureAwait(false))[slot].Swapped;
+        }
+        catch (LoadoutBayException ex) when (!Ps2CardReader.Lost(ex))
+        {
+            return false;
+        }
+    }
+
+    // What a folder's files hold (SaveContent.ContentHash), whatever the folder; null when the card gives less of one than it
+    // lists, as it is then no save's whole.
+    private static string? WholeHash(string folder, IReadOnlyList<SaveFile> files, IReadOnlyList<BayPathEntry> inside) =>
+        AnyReadsShort(files, inside) ? null : new SaveContent(folder, 0, default, default, files).ContentHash;
 
     // The record of the backup a job names (the replaced or deleted save's), whether its file reads or not; null when none.
     private static SaveBackupRecord? BackupOf(CardJobRecord job, SaveBackups backups) =>

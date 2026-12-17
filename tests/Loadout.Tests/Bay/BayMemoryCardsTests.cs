@@ -255,6 +255,38 @@ public sealed class BayMemoryCardsTests : IDisposable
         Assert.Equal(3, whole.Saves);
     }
 
+    // A card the hard disk gives only a part of, with no error (fileXio hides it), isn't backed up as it reads, nor then replaced:
+    // read once more, and short again it is left, its saves with it (fix round 16's I2).
+    [Theory]
+    [InlineData(1)]
+    [InlineData(int.MaxValue)]
+    public async Task ACardThatReadsShortIsNeverReplacedOnTheStrengthOfThatPart(int times)
+    {
+        using var bay = new FakeLoadoutBay(disk: Disk);
+        var card = CardFixtureBuilder.WithoutEcc(CardFixtureBuilder.Saves);
+        bay.Files[(BayFolder.Vmc, Kh2Card + ".bin")] = card;
+        var given = new List<byte[]>();
+        bay.FailReads("Vmc/" + Kh2Card + ".bin", 5_000_000, times);
+
+        var run = await ReplaceKh2Async(bay, (_, bytes, _) =>
+        {
+            given.Add(bytes);
+            return Task.CompletedTask;
+        });
+
+        if (times == 1)
+        {
+            Assert.Equal(card, Assert.Single(given));
+            Assert.Contains("was replaced with a new, empty 8 MB card", run.Results[0].Message, StringComparison.Ordinal);
+            return;
+        }
+
+        Assert.Empty(given);
+        Assert.Equal(card, bay.Files[(BayFolder.Vmc, Kh2Card + ".bin")]);
+        Assert.DoesNotContain(BayWire.CommandFileDelete, bay.Commands);
+        Assert.EndsWith(" Its memory card could not be made: The PS2's hard disk driver reported an error.", run.Results[0].Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task ABackupThatFailsReplacesNothingAndTheQueueGoesOn()
     {

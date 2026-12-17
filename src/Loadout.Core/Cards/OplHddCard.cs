@@ -79,7 +79,8 @@ public sealed class OplHddCard : ICard
 
     /// <summary>
     /// The saves from the card read whole over one connection (<see cref="CardImage.ReadSaves(byte[], IReadOnlyList{string})"/>):
-    /// each one's contents, or why it can't be copied; a card Loadout Bay fails to read gives each its failure.
+    /// each one's contents, or why it can't be copied; a card Loadout Bay fails to read, or gives less of than its folder lists
+    /// (<see cref="Ps2CardReader.ReadFileAsync"/>), gives each its failure.
     /// </summary>
     public async Task ReadSavesAsync(IReadOnlyList<string> folders, Func<SaveRead, Task> eachSave, CancellationToken ct)
     {
@@ -109,7 +110,7 @@ public sealed class OplHddCard : ICard
     /// <summary>
     /// Makes the changes in one write, as the class says. Throws, nothing changed: <see cref="CardChangedException"/> while
     /// a change that didn't finish has its record open, for a card Loadout Bay can't read or name, one whose name FILE_RUNS
-    /// can't take (<see cref="CardTexts.OplNameUncounted"/>), and one that isn't as read (as <see cref="CardImage.Change"/>,
+    /// can't take (<see cref="CardTexts.OplNameOnlyRead"/>), and one that isn't as read (as <see cref="CardImage.Change"/>,
     /// with <see cref="CardNoRoomException"/> and <see cref="McChangeException"/>); <see cref="SaveBackupException"/> when
     /// the card's backup can't be kept; a Loadout Bay too old (<see cref="LoadoutBayException.NeedsNewerBay"/>);
     /// <see cref="CardReadLostException"/> for the connection lost, or a reply that never came, while it reads the card for its
@@ -200,10 +201,7 @@ public sealed class OplHddCard : ICard
         int? runs = null;
         try
         {
-            var listed = await bay.ListPathAsync(vmcFolder, CancellationToken.None).ConfigureAwait(false);
-            there = listed.Any(entry => !entry.IsFolder && entry.Name == fileName)
-                ? await bay.ReadPathAsync(path, CancellationToken.None).ConfigureAwait(false)
-                : null;
+            there = await ThereAsync(bay, vmcFolder, path, fileName, CancellationToken.None).ConfigureAwait(false);
             hash = there is null ? null : Sha256(there);
             if (Is(hash, job.NewHash) || Is(hash, job.OldHash))
             {
@@ -307,7 +305,7 @@ public sealed class OplHddCard : ICard
             byte[]? still;
             try
             {
-                still = await ThereAsync(bay, vmcFolder, path, fileName).ConfigureAwait(false);
+                still = await ThereAsync(bay, vmcFolder, path, fileName, CancellationToken.None).ConfigureAwait(false);
             }
             catch (LoadoutBayException look) when (look.Status != 0)
             {
@@ -324,7 +322,7 @@ public sealed class OplHddCard : ICard
         try
         {
             await bay.WritePathAsync(path, image, confirmed: true, null, CancellationToken.None).ConfigureAwait(false);
-            back = await bay.ReadPathAsync(path, CancellationToken.None).ConfigureAwait(false);
+            back = await Ps2CardReader.ReadFileAsync(bay, path, image.Length, CancellationToken.None).ConfigureAwait(false);
         }
         catch (LoadoutBayException ex) when (ex.Status != 0)
         {
@@ -385,11 +383,21 @@ public sealed class OplHddCard : ICard
     // A path to a name in a folder, or null for one no path may carry.
     private static string? PathOf(string folder, string name) => Ps2CardReader.PathOf(folder + "/", name);
 
-    // The card's file when its folder lists it, read whole; null when it isn't there.
-    private static async Task<byte[]?> ThereAsync(LoadoutBayClient bay, string vmcFolder, string path, string fileName) =>
-        (await bay.ListPathAsync(vmcFolder, CancellationToken.None).ConfigureAwait(false)).Any(entry => !entry.IsFolder && entry.Name == fileName)
-            ? await bay.ReadPathAsync(path, CancellationToken.None).ConfigureAwait(false)
-            : null;
+    // The card's file when its folder lists it, read whole; null when it isn't there. One that reads less far than it lists is
+    // the hard disk's failure, which Loadout Bay gives without an error: never a card that was cut short, nor the whole one.
+    private static async Task<byte[]?> ThereAsync(LoadoutBayClient bay, string vmcFolder, string path, string fileName, CancellationToken ct)
+    {
+        if ((await bay.ListPathAsync(vmcFolder, allNames: true, ct).ConfigureAwait(false)).FirstOrDefault(entry => !entry.IsFolder && entry.Name == fileName) is not { } listed)
+        {
+            return null;
+        }
+
+        return await WholeFile.ReadAsync(bay, path, listed.Size, ct).ConfigureAwait(false);
+    }
+
+    // The same for a card that must be there: Loadout Bay's own failure for one that isn't.
+    private static async Task<byte[]> WholeAsync(LoadoutBayClient bay, string vmcFolder, string path, string fileName, CancellationToken ct) =>
+        await ThereAsync(bay, vmcFolder, path, fileName, ct).ConfigureAwait(false) ?? await bay.ReadPathAsync(path, ct).ConfigureAwait(false);
 
     // The job's backup when it reads and is the card its record names (its SHA-256 the record's OldHash); else null and the
     // Error that says why (C17-3): one that no longer matches or is gone keeps the record until the user uses the card as it
@@ -455,7 +463,8 @@ public sealed class OplHddCard : ICard
     {
         using var bay = await _connect(ct).ConfigureAwait(false);
         ThrowIfTooOld(bay);
-        return await bay.ReadPathAsync(PathOf(_vmcFolder, _cardName + FileExtension) ?? throw new CardChangedException(CardTexts.NameUnread), ct).ConfigureAwait(false);
+        var fileName = _cardName + FileExtension;
+        return await WholeAsync(bay, _vmcFolder, PathOf(_vmcFolder, fileName) ?? throw new CardChangedException(CardTexts.NameUnread), fileName, ct).ConfigureAwait(false);
     }
 
     // The card's file changed by change and written as the class says; progress hears when a write that failed is put back
@@ -470,7 +479,7 @@ public sealed class OplHddCard : ICard
 
         if (!BayWire.IsFileName(fileName))
         {
-            throw new CardChangedException(CardTexts.OplNameUncounted);
+            throw new CardChangedException(CardTexts.OplNameOnlyRead);
         }
 
         var path = PathOf(_vmcFolder, fileName) ?? throw new CardChangedException(CardTexts.NameUnread);
@@ -492,7 +501,7 @@ public sealed class OplHddCard : ICard
         byte[] old;
         try
         {
-            old = await bay.ReadPathAsync(path, ct).ConfigureAwait(false);
+            old = await WholeAsync(bay, _vmcFolder, path, fileName, ct).ConfigureAwait(false);
         }
         catch (LoadoutBayException ex) when (ex.Status != 0)
         {

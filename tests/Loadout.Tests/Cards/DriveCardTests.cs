@@ -123,6 +123,33 @@ public sealed class DriveCardTests : IDisposable
         Assert.Empty(Backups().WholeCards());
     }
 
+    // Final review B's note on part A: Loadout closed while it put a drive's card back as the drive was plugged in leaves the
+    // backup's sectors written over part of the half-written card; the next plug-in still takes that for Loadout's own
+    // half-write and puts the backup back.
+    [Fact]
+    public async Task APutBackCutByClosingLoadoutIsPutBackAgainAtTheNextPlugIn()
+    {
+        await Assert.ThrowsAsync<CardTakenOutException>(() => CutCard().ApplyAsync(AddKh2, null, None));
+
+        // The new card's sectors as the cut write and the cut put-back left them: the first put back, the last never written.
+        var expected = McChange.Apply(Old, AddKh2).Image;
+        var sectors = Enumerable.Range(0, Old.Length / 512).Where(sector => !Old.AsSpan(sector * 512, 512).SequenceEqual(expected.AsSpan(sector * 512, 512))).ToList();
+        Assert.True(sectors.Count >= 3);
+        var half = (byte[])Old.Clone();
+        foreach (var sector in sectors.Skip(1).SkipLast(1))
+        {
+            Array.Copy(expected, sector * 512, half, sector * 512, 512);
+        }
+
+        File.WriteAllBytes(CardFile, half);
+
+        var news = await Card().PutRightAsync(None);
+
+        Assert.Equal(new CardNews(CardNewsKind.Warn, "OPL's card for Kingdom Hearts II on USBSTICK (X:) is back as it was", BackAsItWas), news);
+        Assert.Equal(Old, File.ReadAllBytes(CardFile));
+        Assert.Empty(Jobs().OpenFor(Source));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -501,14 +528,16 @@ public sealed class DriveCardTests : IDisposable
         await Assert.ThrowsAsync<CardChangedException>(() => Card().ApplyAsync([new DeleteSave("BASLUS-99999GONE")], null, None));
         await Assert.ThrowsAsync<McChangeException>(() => Card().ApplyAsync([new WriteSave(TheSaves[0] with { Folder = "BASLUS-99906FOLDER", Folders = [TheSaves[1]] })], null, None));
 
-        // A card whose check fails, and a multi-install.
+        // A card whose check fails; and a multi-install, whose saves may change once its gate passed (Memory cards, task 19),
+        // but never a folder whose clusters another shares.
         File.WriteAllBytes(CardFile, WithoutEcc(Damaged(Saves, Damage.SizeDisagrees)));
         var damaged = await Card().ReadAsync(None);
         Assert.Equal("Loadout only reads this card: its files don't add up, so changing it could lose saves.", damaged.ReadOnlyReason);
         await Assert.ThrowsAsync<CardChangedException>(() => Card().ApplyAsync([new DeleteSave(Save3)], null, None));
         File.WriteAllBytes(CardFile, WithoutEcc(Damaged(Saves, Damage.MultiInstall)));
-        Assert.Equal("Loadout only reads this card: it holds a FreeMcBoot multi-install, for several PS2 models.", (await Card().ReadAsync(None)).ReadOnlyReason);
-        await Assert.ThrowsAsync<CardChangedException>(() => Card().ApplyAsync([new DeleteSave(Save3)], null, None));
+        Assert.Null((await Card().ReadAsync(None)).ReadOnlyReason);
+        await Assert.ThrowsAsync<McChangeException>(() => Card().ApplyAsync([new DeleteSave("BIEXEC-SYSTEM")], null, None));
+        await Assert.ThrowsAsync<McChangeException>(() => Card().ApplyAsync([new DeleteSave(Save3), new DeleteSave("BAEXEC-SYSTEM")], null, None));
 
         Assert.Equal(WithoutEcc(Damaged(Saves, Damage.MultiInstall)), File.ReadAllBytes(CardFile));
         Assert.Empty(Jobs().OpenFor(Source));
@@ -536,6 +565,33 @@ public sealed class DriveCardTests : IDisposable
         Assert.Equal(McChange.Format(Old, Started), File.ReadAllBytes(CardFile));
         Assert.Empty(Jobs().OpenFor(Source));
         Assert.Empty(Directory.EnumerateFiles(JobFolder));
+    }
+
+    // Final review A's I1: a drive's card changed between its whole read (its backup) and the format isn't formatted; as read,
+    // it is, and a delete of a save that isn't the one backed up changes nothing.
+    [Fact]
+    public async Task ACardChangedSinceItsBackupIsntFormattedNorItsSaveDeleted()
+    {
+        var card = Card();
+        var whole = await card.ReadWholeAsPs2Async(null, None);
+        var folder = CardFixtureBuilder.Save1;
+        File.WriteAllBytes(CardFile, McChange.Apply(Old, [new DeleteSave(folder)]).Image);
+        var changed = File.ReadAllBytes(CardFile);
+
+        await Assert.ThrowsAsync<CardChangedException>(() => card.FormatAsync(null, whole.Sign, None));
+        Assert.Equal(changed, File.ReadAllBytes(CardFile));
+
+        File.WriteAllBytes(CardFile, Old);
+        var there = CardImage.ReadSaves(Old, [folder])[0].Save!;
+        var other = McChange.Apply(Old, [new DeleteSave(folder), new WriteSave(there with { Files = [.. there.Files.Select(file => file with { Data = [.. file.Data.Select(b => (byte)(b ^ 0x5A))] })] })]).Image;
+        File.WriteAllBytes(CardFile, other);
+        await Assert.ThrowsAsync<CardChangedException>(() => card.ApplyAsync([new DeleteSave(folder) { ContentHash = there.ContentHash }], null, None));
+        Assert.Equal(other, File.ReadAllBytes(CardFile));
+        Assert.Empty(Jobs().OpenFor(Source));
+
+        File.WriteAllBytes(CardFile, Old);
+        await card.FormatAsync(null, (await card.ReadWholeAsPs2Async(null, None)).Sign, None);
+        Assert.Equal(McChange.Format(Old, Started), File.ReadAllBytes(CardFile));
     }
 
     [Fact]

@@ -126,7 +126,8 @@ public sealed partial class CardsTabViewModel
         var view = _selectedCard is { } card ? CardPane.Of(PaneInput(card)) : null;
         ShowsHeading = view is { Heading.Length: > 0 };
         Heading = view?.Heading ?? string.Empty;
-        HeadingLine = view?.Line ?? string.Empty;
+        // A unit never wraps alone onto a line of its own (Tester K's K3).
+        HeadingLine = CardTexts.Unbroken(view?.Line ?? string.Empty);
         HeadingLineIsWarn = view?.LineIsWarn ?? false;
         HeadingTip = view?.Tip;
         HeadingNote = view?.Note;

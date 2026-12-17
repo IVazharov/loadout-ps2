@@ -49,7 +49,11 @@ public sealed class CardJobsTests : IDisposable
     {
         var files = new List<(string Name, long Size)> { ("icon.sys", 964), ("BISLPM" + (char)0xE9, 3000), ("empty.dat", 0) };
         var job = new CardJobRecord(
-            0, CardJobKind.WriteRealCard, Card1, string.Empty, SaveBackupsTests.Kh2, "KINGDOM HEARTS II", true, "old-hash", "new-hash", null, files, [SaveBackupsTests.Kh2, "BOOT", "GTA3."], Started);
+            0, CardJobKind.WriteRealCard, Card1, string.Empty, SaveBackupsTests.Kh2, "KINGDOM HEARTS II", true, "old-hash", "new-hash", null, files, [SaveBackupsTests.Kh2, "BOOT", "GTA3."], Started)
+        {
+            FileHashes = [("icon.sys", "aa"), ("BISLPM" + (char)0xE9, "bb")],
+            FileCuts = [("icon.sys", 0, "cc"), ("icon.sys", 56, "dd"), ("BISLPM" + (char)0xE9, 0, "cc")],
+        };
 
         var opened = Jobs().Open(job, null, null);
 
@@ -61,6 +65,21 @@ public sealed class CardJobsTests : IDisposable
             (found.Kind, found.Source, found.CardName, found.Folder, found.Title, found.Replacing, found.OldHash, found.NewHash, found.BackupFile, found.Started));
         Assert.Equal(files, found.Files);
         Assert.Equal([SaveBackupsTests.Kh2, "BOOT", "GTA3."], found.CardFolders);
+        Assert.Equal(job.FileHashes, found.FileHashes);
+        Assert.Equal(job.FileCuts, found.FileCuts);
+
+        // How the job saw its change end is kept once it is noted, and only then.
+        Assert.Equal(CardJobEnd.NotKnown, found.Ended);
+        foreach (var end in new[] { CardJobEnd.Failed, CardJobEnd.TakenOut })
+        {
+            Jobs().NoteEnded(found, end);
+            Assert.Equal(end, Assert.Single(Jobs().OpenFor(Card1)).Ended);
+        }
+
+        // A record without them, as an older Loadout's, says so.
+        var without = Jobs().Open(job with { FileHashes = null, FileCuts = null }, null, null);
+        Assert.Null(Assert.Single(Jobs().OpenFor(Card1), each => each.Id == without.Id).FileCuts);
+        Jobs().Close(without);
 
         Jobs().Close(found);
 

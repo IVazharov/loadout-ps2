@@ -174,11 +174,46 @@ public sealed class FakeLoadoutBay : IDisposable
     /// <summary>Asked before PATH_READ of a path is served: a status to answer instead, such as -EIO, or 0 to serve it.</summary>
     public Func<string, int>? PathReadStatus { get; set; }
 
+    // The files FailReads made fail, each with where its reads end and how many of them still do.
+    private readonly Dictionary<string, (int At, int Times)> _readFaults = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Makes the next <paramref name="times"/> reads of a file (its path as requests carry it, or "Vmc/name.bin" for one of
+    /// <see cref="Files"/> read by its name) end after <paramref name="at"/> bytes with no error, though it lists at its whole size: what fileXio makes of a read the card's
+    /// driver failed partway, as on an unreadable page or a dirty contact. A read begins at offset 0.
+    /// </summary>
+    public void FailReads(string path, int at, int times = int.MaxValue) => _readFaults[path] = (at, times);
+
+    // How far a read of a file of so many bytes gives them: to its end, or only to where FailReads ends it.
+    private int ReadsTo(string path, uint offset, int length)
+    {
+        if (!_readFaults.TryGetValue(path, out var fault))
+        {
+            return length;
+        }
+
+        if (offset == 0)
+        {
+            if (fault.Times == 0)
+            {
+                _readFaults.Remove(path);
+                return length;
+            }
+
+            _readFaults[path] = (fault.At, fault.Times - 1);
+        }
+
+        return Math.Min(fault.At, length);
+    }
+
     /// <summary>
     /// Asked before each PATH_WRITE of a path is served: a status to answer instead, such as -ENOSPC for a full card, or 0
     /// to write it. The .part goes, as Loadout Bay deletes it.
     /// </summary>
     public Func<string, int>? PathWriteStatus { get; set; }
+
+    /// <summary>Asked before each PATH_DELETE on a fake memory card is served: a status to answer instead, nothing deleted, or 0.</summary>
+    public Func<string, int>? PathDeleteStatus { get; set; }
 
     /// <summary>False answers CARD_INFO and CARD_FORMAT as a Loadout Bay before 0.12.0-dev.134: it doesn't know them.</summary>
     public bool KnowsCards { get; set; } = true;
@@ -715,9 +750,11 @@ public sealed class FakeLoadoutBay : IDisposable
             return (BayWire.StatusNotFound, []);
         }
 
-        var offset = (int)Math.Min(BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(BayWire.FileFieldsBytes)), content.Length);
+        var asked = BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(BayWire.FileFieldsBytes));
+        var end = ReadsTo(key.Folder + "/" + key.Name, asked, content.Length);
+        var offset = (int)Math.Min(asked, end);
         var length = (int)Math.Min(BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(BayWire.FileFieldsBytes + 4)), BayWire.FileChunkMaxBytes);
-        return (0, content.AsSpan(offset, Math.Min(length, content.Length - offset)).ToArray());
+        return (0, content.AsSpan(offset, Math.Min(length, end - offset)).ToArray());
     }
 
     // Chunks go into <name>.part in order; offset 0 starts it again, as Loadout Bay does.
@@ -1259,8 +1296,9 @@ public sealed class FakeLoadoutBay : IDisposable
             return (BayWire.StatusNotFound, []);
         }
 
-        var start = (int)Math.Min(offset, (uint)content.Length);
-        return (0, content.AsSpan(start, (int)Math.Min(Math.Min(length, (uint)BayWire.FileChunkMaxBytes), (uint)(content.Length - start))).ToArray());
+        var end = ReadsTo(path, offset, content.Length);
+        var start = (int)Math.Min(offset, (uint)end);
+        return (0, content.AsSpan(start, (int)Math.Min(Math.Min(length, (uint)BayWire.FileChunkMaxBytes), (uint)(end - start))).ToArray());
     }
 
     // Chunks go into <name>.part in order; offset 0 starts it again, and a chunk at another offset deletes it.
@@ -1656,7 +1694,7 @@ public sealed class FakeLoadoutBay : IDisposable
                 entry[BayWire.PathNameBytes..],
                 (page[i].IsFolder ? BayWire.PathEntryFolder : 0) | (BayWire.IsPathName(page[i].Name) ? 0 : BayWire.PathEntryOddName)
                 | (card.GivesModes ? (uint)page[i].Mode << BayWire.PathEntryModeShift : 0));
-            BinaryPrimitives.WriteUInt32LittleEndian(entry[(BayWire.PathNameBytes + 4)..], (uint)page[i].Data.Length);
+            BinaryPrimitives.WriteUInt32LittleEndian(entry[(BayWire.PathNameBytes + 4)..], (uint)(page[i].Listed ?? page[i].Data.Length));
             BinaryPrimitives.WriteUInt32LittleEndian(entry[(BayWire.PathNameBytes + 8)..], Seconds(page[i].Modified));
         }
 
@@ -1681,8 +1719,9 @@ public sealed class FakeLoadoutBay : IDisposable
             return (BayWire.StatusNotFound, []);
         }
 
-        var start = (int)Math.Min(offset, (uint)file.Data.Length);
-        return (0, file.Data.AsSpan(start, (int)Math.Min(Math.Min(length, (uint)BayWire.FileChunkMaxBytes), (uint)(file.Data.Length - start))).ToArray());
+        var end = ReadsTo(path, offset, file.Data.Length);
+        var start = (int)Math.Min(offset, (uint)end);
+        return (0, file.Data.AsSpan(start, (int)Math.Min(Math.Min(length, (uint)BayWire.FileChunkMaxBytes), (uint)(end - start))).ToArray());
     }
 
     // The new card file flag: a new file in a folder (not at the card's root), in a place that is only the card's question,
@@ -1958,6 +1997,11 @@ public sealed class FakeLoadoutBay : IDisposable
         if (at.Length == 0)
         {
             return (BayWire.StatusInvalid, []);
+        }
+
+        if (PathDeleteStatus?.Invoke(path) is { } status and not 0)
+        {
+            return (status, []);
         }
 
         if ((_cardNewFile is { } file && file.Card == card && file.Path == at) || (_cardPart is { } part && part.Card == card && part.Path == at))
@@ -2613,11 +2657,23 @@ public sealed class FakeCard
         {
             file.Data = data;
             file.Modified = now;
+            file.Listed = null;
         }
         else
         {
             _entries.Add(new Entry(path, false, FileMode, now, now, data));
         }
+    }
+
+    /// <summary>
+    /// A file whose write the PS2's going off cut with its size on the card before all its bytes: listed at
+    /// <paramref name="listed"/> bytes, of which only <paramref name="reads"/> read, with no error, as the card's driver gives
+    /// it through fileXio.
+    /// </summary>
+    internal void PutUnreadable(string path, int listed, byte[] reads, DateTime now)
+    {
+        Put(path, reads, now);
+        Find(path)!.Listed = listed;
     }
 
     internal void PutFolder(string path, DateTime now) => _entries.Add(new Entry(path, true, FolderMode, now, now, []));
@@ -2713,6 +2769,9 @@ public sealed class FakeCard
         public DateTime Modified { get; set; } = modified;
 
         public byte[] Data { get; set; } = data;
+
+        /// <summary>The size the card lists for it when that isn't how far it reads (<see cref="PutUnreadable"/>); else null.</summary>
+        public int? Listed { get; set; }
 
         public string Name => Path[(Path.LastIndexOf('/') + 1)..];
     }

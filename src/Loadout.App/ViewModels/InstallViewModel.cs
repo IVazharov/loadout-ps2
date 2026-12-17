@@ -105,7 +105,7 @@ public sealed class InstallViewModel : ObservableObject, IDisposable
         CancelCommand = new RelayCommand(Cancel, () => _install is not null || _scansRunning > 0);
         SkipCheckCommand = new RelayCommand(SkipCheck);
         RemoveCommand = new RelayCommand(RemoveSelected);
-        ShowInFolderCommand = new RelayCommand(() => ShellFolder.ShowFiles(_selection.Select(item => item.SourceFile)));
+        ShowInFolderCommand = new RelayCommand(() => _ = ShellFolder.ShowFilesAsync([.. _selection.Select(item => item.SourceFile)]));
         InstallCommand = new AsyncRelayCommand(InstallAsync, OnInstallFailed);
         _status = QueueStatus();
     }

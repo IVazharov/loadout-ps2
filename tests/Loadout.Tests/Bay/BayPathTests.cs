@@ -411,8 +411,15 @@ public sealed class BayPathTests
     [InlineData("mc1:/../x")]
     [InlineData("mc0:/SAVE/%2E")]
     [InlineData("mc0:/BESLES-50288C%3C")]
-    [InlineData("mc0:/BESLES-54135GTA30001/1%3A The Sicilian Gambit")]
-    [InlineData("mc0:/SAVE/a%3A.")]
+    [InlineData("mass0:/A%3AB")]
+    [InlineData("mass0:/APPS%3A/x")]
+    [InlineData("mc0:/A:B")]
+    [InlineData("mc1:/SAVE/1: x")]
+    [InlineData("hdd0:+OPL/A:B")]
+    [InlineData("mc0:%3A/x")]
+    [InlineData("mc0::/x")]
+    [InlineData("mc0%3A/x")]
+    [InlineData("mc0:/SAVE/A%3AB%3C")]
     [InlineData("hdd0:+OPL./APPS")]
     [InlineData("hdd0:+OPL/APPS/x.")]
     [InlineData("mc0:/A#B")]
@@ -469,6 +476,11 @@ public sealed class BayPathTests
     [InlineData("mc1:/BOOT/BOOT.ELF..")]
     [InlineData("mc1:/BESLES-50000X%20/.x./ x")]
     [InlineData("mc0:/. x/%2E%20x")]
+    [InlineData("mc0:/BESLES-54135GTA30001/1%3A The Sicilian Gambit")]
+    [InlineData("mc0:/SAVE/a%3A.")]
+    [InlineData("MC1:/SAVE%3A/A%3AB%3a")]
+    [InlineData("mc0:/%3A")]
+    [InlineData("hdd0:+OPL/A%3AB")]
     [InlineData("mass0:/APPS/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
     public void APathInTheRulesIsTaken(string path)
     {
@@ -557,6 +569,8 @@ public sealed class BayPathTests
         Assert.Equal("A%23B%25", BayWire.EscapeName("A#B%"));
         Assert.Equal("%82%A0", BayWire.EscapeName("\u0082\u00A0"));
         Assert.Equal("1 %27THE EXCHANGE%27...", BayWire.EscapeName("1 'THE EXCHANGE'..."));
+        Assert.Equal("1%3A The Sicilian Gambit", BayWire.EscapeName("1: The Sicilian Gambit"));
+        Assert.Equal("1: The Sicilian Gambit", BayWire.UnescapeName("1%3A The Sicilian Gambit"));
         Assert.Equal("%00%2F%7F", BayWire.EscapeName("\0/\u007F"));
         Assert.Throws<ArgumentException>(() => BayWire.EscapeName("\u0100"));
     }
@@ -671,6 +685,30 @@ public sealed class BayPathTests
         Assert.Equal(BayWire.StatusInvalid, made.Status);
         Assert.Equal(BayWire.StatusInvalid, renamed.Status);
         Assert.DoesNotContain("mass0:/A%23C", bay.PathFolders);
+    }
+
+    [Fact]
+    public async Task ANameWithAColonIsReadMadeAndWrittenOnACardButNeverSentForTheStick()
+    {
+        // Tester H's H2: a game's file with a ':' in its name, which a memory card's driver keeps (since 0.12.0-dev.231).
+        using var bay = new FakeLoadoutBay();
+        bay.PathFolders.UnionWith(["mc0:", "mc1:", "mc0:/BESLES-54135GTA30001", "mass0:"]);
+        bay.PathFiles["mc0:/BESLES-54135GTA30001/1%3A The Sicilian Gambit"] = [7, 8];
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+
+        Assert.Equal([7, 8], await client.ReadPathAsync("mc0:/BESLES-54135GTA30001/1%3A The Sicilian Gambit"));
+        await client.MakeFolderAsync("mc1:/SAVE%3A", confirmed: true);
+        await client.WriteNewCardFileAsync("mc1:/SAVE%3A/A%3AB", new byte[] { 9 }, confirmed: true, null, CancellationToken.None);
+        await client.DeletePathAsync("mc0:/BESLES-54135GTA30001/1%3A The Sicilian Gambit", confirmed: true);
+        var commands = bay.Commands.Count;
+        await Assert.ThrowsAsync<ArgumentException>(() => client.MakeFolderAsync("mass0:/A%3AB", confirmed: true));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.ReadPathAsync("mass0:/APPS/A%3AB"));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.ReadPathAsync("mc0:/A:B"));
+
+        Assert.Contains("mc1:/SAVE%3A", bay.PathFolders);
+        Assert.Equal([9], bay.PathFiles["mc1:/SAVE%3A/A%3AB"]);
+        Assert.False(bay.PathFiles.ContainsKey("mc0:/BESLES-54135GTA30001/1%3A The Sicilian Gambit"));
+        Assert.Equal(commands, bay.Commands.Count);
     }
 
     // An app folder holding three files and two folders, which the fake counts two places a reply: three replies.
@@ -1112,7 +1150,7 @@ public sealed class BayPathTests
     public async Task PathTreeOnAFakeCardGivesTheStrictestPlaceInside()
     {
         using var bay = new FakeLoadoutBay();
-        const string Boot = "The PS2 can start from a file inside this folder on this memory card.";
+        const string Boot = "The PS2 can start from this folder.";
         bay.Cards[0] = new FakeCard { Places = path => path.StartsWith("BOOT/", StringComparison.Ordinal) ? (BayPathClass.Never, Boot) : (BayPathClass.Free, string.Empty) }
             .WithFolder("BOOT", Saved)
             .WithFile("BOOT/BOOT.ELF", new byte[10], Saved)
@@ -1127,6 +1165,39 @@ public sealed class BayPathTests
         Assert.Equal(new BayTreeCount(1, 0, 10, 0, 0, null, BayPathClass.Never, Boot, true), boot);
         Assert.Equal(new BayTreeCount(1, 0, 20, 0, 0, null, BayPathClass.Confirm, FakeCard.CardQuestion, true), save);
         Assert.Equal(BayPathClass.Never, refused.Class);
+    }
+
+    // What a write to a memory card cut by the PS2 going off may leave a file at: the first chunk is 65,400 bytes, not 64 KiB,
+    // and the card's driver gets each chunk as 56 bytes, then 16 KiB at a time, its folder entry's size written at each.
+    [Theory]
+    [InlineData(0, new int[0])]
+    [InlineData(56, new[] { 0 })]
+    [InlineData(964, new[] { 0, 56 })]
+    [InlineData(16_441, new[] { 0, 56, 16_440 })]
+    [InlineData(65_400, new[] { 0, 56, 16_440, 32_824, 49_208 })]
+    [InlineData(140_000, new[] { 0, 56, 16_440, 32_824, 49_208, 65_400, 65_456, 81_840, 98_224, 114_608, 130_936, 130_992 })]
+    public void ACutLeavesANewCardFileAtTheseSizesOnly(int size, int[] cuts)
+    {
+        Assert.Equal(cuts, BayWire.CardFileCuts(size));
+
+        // Loadout Bay's request buffer starts at a 64-byte boundary (control.c), the chunk after the fields in it.
+        Assert.Equal(64 - ((BayWire.PathFieldsBytes + 4) % 64), BayWire.CardFirstPieceBytes);
+    }
+
+    [Fact]
+    public async Task EachChunkOfANewCardFileEndsAtASizeACutLeavesItAt()
+    {
+        using var bay = new FakeLoadoutBay();
+        bay.Cards[0] = new FakeCard().WithFolder("SAVE", Saved);
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+        var content = new byte[(3 * BayWire.FileChunkMaxBytes) + 10];
+        var sent = new List<long>();
+
+        await client.WriteNewCardFileAsync("mc0:/SAVE/big.bin", content, confirmed: true, new SynchronousProgress<long>(sent.Add));
+
+        Assert.Equal(4, sent.Count);
+        Assert.Equal(content.Length, sent[^1]);
+        Assert.Subset(BayWire.CardFileCuts(content.Length).Select(cut => (long)cut).ToHashSet(), sent[..^1].ToHashSet());
     }
 
     private sealed class SynchronousProgress<T>(Action<T> report) : IProgress<T>

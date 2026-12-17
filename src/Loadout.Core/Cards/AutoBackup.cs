@@ -304,7 +304,7 @@ public static class AutoBackup
                         read =>
                         {
                             var title = titles.GetValueOrDefault(read.Folder) ?? BayWire.NameText(read.Folder);
-                            if (read.Save is not { Folders.Count: 0 } save)
+                            if (backups.ToKeep(read) is not { Folders.Count: 0 } save)
                             {
                                 run.Failed.Add(new AutoBackupRun.Failure(title, name, read.Save is null ? read.Problem ?? string.Empty : CardTexts.HoldsFolder, OnPc: false));
                             }

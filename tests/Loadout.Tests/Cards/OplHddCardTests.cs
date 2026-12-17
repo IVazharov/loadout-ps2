@@ -181,6 +181,7 @@ public sealed class OplHddCardTests : IDisposable
         Assert.Equal(
             [
                 BayWire.CommandHello,
+                BayWire.CommandPathList,
                 BayWire.CommandPathRead,
                 BayWire.CommandPathDelete,
                 BayWire.CommandPathWrite,
@@ -189,8 +190,11 @@ public sealed class OplHddCardTests : IDisposable
                 BayWire.CommandFileRuns,
             ],
             Steps(bay.Commands.Skip(from)));
+
+        // Its folder listed first, for the size the card must read at.
+        Assert.Equal((BayWire.CommandPathList, VmcFolder), (bay.PathRequests[pathsFrom].Command, bay.PathRequests[pathsFrom].Path));
         Assert.All(
-            bay.PathRequests.Skip(pathsFrom),
+            bay.PathRequests.Skip(pathsFrom + 1),
             request => Assert.Equal((CardFile, request.Command == BayWire.CommandPathRead ? 0u : BayWire.PathFlagConfirmed), (request.Path, request.Flags)));
 
         // The record and the card as it was, raw, were there before anything changed; the card is the new one, and the
@@ -441,19 +445,35 @@ public sealed class OplHddCardTests : IDisposable
         Assert.Empty(Jobs().OpenFor(Source));
     }
 
-    [Fact]
-    public async Task ANameFileRunsCantTakeIsNeverChanged()
+    [Theory]
+    [InlineData("My card")]
+    [InlineData("SLUS_207.45;_0")]
+    public async Task ANameFileRunsCantTakeIsNeverChanged(string name)
     {
         using var bay = OplBay(null);
-        const string Name = "My card";
-        bay.PathFiles[VmcFolder + "/" + Name + ".bin"] = Old;
-        var card = new OplHddCard(ct => LoadoutBayClient.ConnectAsync(Host, bay.Port, ct), VmcFolder, Name, Source, Jobs(), Backups());
+        var file = VmcFolder + "/" + BayWire.EscapeName(name + ".bin");
+        bay.PathFiles[file] = Old;
+        var card = new OplHddCard(ct => LoadoutBayClient.ConnectAsync(Host, bay.Port, ct), VmcFolder, name, Source, Jobs(), Backups());
 
         var ex = await Assert.ThrowsAsync<CardChangedException>(() => card.ApplyAsync(AddKh2, null, None));
 
-        Assert.Equal(CardTexts.OplNameUncounted, ex.Message);
+        Assert.Equal(CardTexts.OplNameOnlyRead, ex.Message);
         Assert.Empty(bay.PathRequests);
         Assert.Empty(Jobs().OpenFor(Source));
+
+        // Its saves are read and copied off it, and the whole card backed up; the toolbar says why nothing on it can be changed.
+        var target = CardActions.Target(card, await card.ReadAsync(None), []);
+        Assert.Equal((CardTexts.OplNameOnlyRead, CardTexts.OplNameOnlyRead), (target.CantTake, CardActions.ToolbarReason(target, target.Read.Saves, null, _ => null)));
+        Assert.EndsWith(" · only read", target.Option, StringComparison.Ordinal);
+        var reads = new List<SaveRead>();
+        await card.ReadSavesAsync([.. target.Read.Saves.Select(row => row.Folder)], read => { reads.Add(read); return Task.CompletedTask; }, None);
+        Assert.All(reads, read => Assert.NotNull(read.Save));
+        Assert.Equal(Old, (await card.ReadWholeAsPs2Async(null, None)).Image);
+        Assert.Equal(Old, bay.PathFiles[file]);
+
+        // Held to the size its folder lists as any card is, by that name too.
+        bay.FailReads(file, 5_000_000);
+        await Assert.ThrowsAsync<LoadoutBayException>(() => card.ReadWholeAsPs2Async(null, None));
     }
 
     [Theory]

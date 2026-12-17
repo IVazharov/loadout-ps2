@@ -122,7 +122,8 @@ public sealed class DriveCard(DriveTarget drive, string cardName, CardSource sou
 
     /// <summary>
     /// The card as its file holds it now (<see cref="CardImage.Read"/>): only read while a change to it that didn't finish
-    /// has its record open (<see cref="CardTexts.DriveNotPutRight"/>), and when its check fails or it holds a multi-install.
+    /// has its record open (<see cref="CardTexts.DriveNotPutRight"/>), and when its check fails (a multi-install only while
+    /// <see cref="CardRules.MultiInstallWritable"/> is false).
     /// Throws <see cref="CardTakenOutException"/> (<see cref="CardTakenOutException.BeforeChange"/>) when the drive is gone, as
     /// every read and change of the card does (Tester H's H7).
     /// </summary>
@@ -159,8 +160,7 @@ public sealed class DriveCard(DriveTarget drive, string cardName, CardSource sou
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    var why = CardTexts.WindowsFailure(ex, Source.SentenceName, reading: true) ?? ex.Message;
-                    return DriveThere() ? [.. folders.Select(folder => new SaveRead(folder, null, why) { CardFailed = true })] : throw Gone(ex);
+                    return DriveThere() ? [.. folders.Select(folder => SaveRead.CardFileUnread(folder, ex, Source.SentenceName))] : throw Gone(ex);
                 }
 
                 return CardImage.ReadSaves(file, folders);
@@ -182,7 +182,8 @@ public sealed class DriveCard(DriveTarget drive, string cardName, CardSource sou
         {
             try
             {
-                return CardImage.Whole(CardImage.ReadFile(_path));
+                var file = CardImage.ReadFile(_path);
+                return CardImage.Whole(file) with { Sign = CardImage.Sign(file) };
             }
             catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && !DriveThere())
             {
@@ -216,11 +217,14 @@ public sealed class DriveCard(DriveTarget drive, string cardName, CardSource sou
     /// writes (and throws as it does), when <see cref="CardRules.Format"/> allows it for the card as it is now;
     /// <paramref name="backupFile"/> isn't needed, as the job keeps its own.
     /// </summary>
-    public Task FormatAsync(string? backupFile, CancellationToken ct) => Task.Run(
+    public Task FormatAsync(string? backupFile, CancellationToken ct) => FormatAsync(backupFile, null, ct);
+
+    /// <summary>As the other, only while the file is still the one <paramref name="sign"/> was made of (final review A's I1).</summary>
+    public Task FormatAsync(string? backupFile, string? sign, CancellationToken ct) => Task.Run(
         () => Write(
             old =>
             {
-                var formatted = CardImage.Formatted(old, Kind, Clock.GetUtcNow());
+                var formatted = CardImage.Formatted(CardImage.Still(old, sign), Kind, Clock.GetUtcNow());
                 return new McChangeResult(formatted, Ranges(old, formatted));
             },
             ct),

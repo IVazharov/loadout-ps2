@@ -321,14 +321,8 @@ public sealed class SetupViewModel : ObservableObject, IDisposable
 
         return new QuestionLink(link.Text, () =>
         {
-            if (link.Select)
-            {
-                ShellFolder.ShowFiles([link.Path]);
-            }
-            else
-            {
-                System.Diagnostics.Process.Start("explorer.exe", "\"" + link.Path + "\"")?.Dispose();
-            }
+            // Asked for, and File Explorer opened, off the UI thread.
+            _ = link.Select ? ShellFolder.ShowFilesAsync([link.Path]) : ShellFolder.OpenFolderAsync(link.Path);
         });
     }
 

@@ -231,7 +231,7 @@ public partial class SaveListPanel : UserControl
         }
 
         var dropped = false;
-        Task? copying = null;
+        AsyncDrop? drop = null;
         try
         {
             if (saves.Files.Count > 0 && !letGo.IsCancellationRequested && Mouse.LeftButton == MouseButtonState.Pressed)
@@ -241,7 +241,7 @@ public partial class SaveListPanel : UserControl
                 data.SetData(OwnDrag, true);
 
                 // File Explorer copies them on its own thread, its questions too, so Loadout goes on at the drop (I1).
-                (dropped, copying) = SaveDragOut.Drag(data, DragDropEffects.Copy);
+                (dropped, drop) = SaveDragOut.Drag(data, DragDropEffects.Copy, tab.Log);
             }
         }
         catch (System.Runtime.InteropServices.COMException)
@@ -250,7 +250,7 @@ public partial class SaveListPanel : UserControl
         }
         finally
         {
-            tab.DragEnded(saves, dropped, copying);
+            tab.DragEnded(saves, dropped, drop);
         }
     }
 

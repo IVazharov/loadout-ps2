@@ -194,15 +194,17 @@ static int hex_value(char c)
     return -1;
 }
 
-// What a memory card's and the USB stick's drivers read as a pattern or refuse in a name.
-static int device_refuses(enum guard_device device, unsigned char c)
-{
-    return device != GUARD_HDD && (c < 0x20 || strchr("?*:\"<>|\\", c) != NULL);
-}
-
 static int on_card_device(enum guard_device device)
 {
     return device == GUARD_MC0 || device == GUARD_MC1;
+}
+
+// What a memory card's and the USB stick's drivers read as a pattern or refuse in a name. A ':' inside a name is the
+// stick's FAT's to refuse; a memory card's driver keeps it, as games make such files (the device's own ':' is before the
+// name, and the driver finds the device by the path's first ':').
+static int device_refuses(enum guard_device device, unsigned char c)
+{
+    return device != GUARD_HDD && (c < 0x20 || strchr("?*\"<>|\\", c) != NULL || (c == ':' && !on_card_device(device)));
 }
 
 // Decodes the length bytes of one name at s into out, which has room for size bytes and a NUL: 0 with *used, and
@@ -560,6 +562,37 @@ static int on_multi_install_card(const struct guard_setup *setup, const struct g
     return is_card(path) && setup->card_multi_install[path->device == GUARD_MC1];
 }
 
+// The first segment of inner starts with prefix, where '?' matches any one character of it.
+static int first_segment_starts(const char *inner, const char *prefix)
+{
+    for (size_t i = 0; prefix[i]; i++)
+        if (inner[i] == '\0' || inner[i] == '/' || (prefix[i] != '?' && (inner[i] | 0x20) != (prefix[i] | 0x20)))
+            return 0;
+    return 1;
+}
+
+// FreeMcBoot's folders on a multi-install card, whole: each region's B?EXEC-* (its system update, DVD player and any
+// other), B?DATA-SYSTEM, and the folders its installer writes, SYS-CONF, BOOT and APPS.
+static int multi_install_folder(const char *inner)
+{
+    static const char *const folders[] = {"B?DATA-SYSTEM", "SYS-CONF", "BOOT", "APPS"};
+
+    if (first_segment_starts(inner, "B?EXEC-"))
+        return 1;
+    for (size_t i = 0; i < sizeof(folders) / sizeof(folders[0]); i++)
+        if (first_segment_is(inner, folders[i]))
+            return 1;
+    return 0;
+}
+
+// The multi-install rule's reasons. The folders' (the spec's own words) and OPL's read right alone and with the tail
+// Loadout puts after a lock's reason (", so Loadout never changes, moves or deletes it.").
+#define MULTI_FOLDERS_REASON "FreeMcBoot's installer put this folder on the card for several PS2 models."
+#define MULTI_ROOT_REASON                                                                                              \
+    "FreeMcBoot is set up on this memory card for several PS2 models, so Loadout changes only the saves on it."
+#define MULTI_OPL_FILE_REASON "OPL keeps its settings in this file, on a card set up for several PS2 models."
+#define MULTI_OPL_FOLDER_REASON "OPL keeps its settings in this folder, on a card set up for several PS2 models."
+
 // The research report's list (section 5), the part that holds whatever else is found: the folders the BIOS and the
 // icon exploits start from, FreeMcBoot's drivers and records, OSDMenu's own OSDSYS and PS2BBL's drivers.
 static const char *card_fixed_never(const struct guard_path *path)
@@ -701,6 +734,32 @@ static int is_opl_conf(const struct guard_setup *setup, const struct guard_path 
            has_extension(name, ".cfg", path->wild);
 }
 
+// The multi-install rule (the spec's "Multi-install cards", the owner's answer 7): on a card that holds a FreeMcBoot
+// multi-install, Never for FreeMcBoot's folders, the card's root itself and a file there, OPL's settings files and a
+// delete of the folder that holds them, as a folder walk would find them inside; everything else is as on any card. A
+// place at the root is judged as a save's folder, which may be made, deleted or get its times set, but for a rename, as
+// a card renames only files: a command that finds a file there asks guard_root_file. The reason, or NULL.
+static const char *multi_install_never(const struct guard_setup *setup, const struct guard_path *path, enum guard_op op)
+{
+    if (!on_multi_install_card(setup, path))
+        return NULL;
+    if (path->inner[0] == '\0')
+        return MULTI_ROOT_REASON;
+    if (multi_install_folder(path->inner))
+        return MULTI_FOLDERS_REASON;
+    if (is_opl_conf(setup, path))
+        return MULTI_OPL_FILE_REASON;
+    if (op == GUARD_DELETE || op == GUARD_RENAME_FROM)
+    {
+        struct guard_path settings = {path->device, "", "OPL/conf_opl.cfg", 0};
+        if (inside(path, &settings))
+            return MULTI_OPL_FOLDER_REASON;
+    }
+    if (strchr(path->inner, '/') == NULL && (op == GUARD_RENAME_FROM || op == GUARD_RENAME_TO))
+        return MULTI_ROOT_REASON;
+    return NULL;
+}
+
 // Deleting or renaming away a folder takes everything in it along: the folder gets the strictest class
 // of the protected places inside it (Never over Confirm), with that place's reason.
 static enum guard_class ancestor_class(const struct guard_setup *setup, const struct guard_path *path, int protect_bay,
@@ -734,7 +793,7 @@ static enum guard_class ancestor_class(const struct guard_setup *setup, const st
         struct guard_path boot_file = {path->device, "", CARD_BOOT_FILE, 0};
         if (inside(path, &boot_file))
         {
-            set_reason(reason, reason_size, "The PS2 can start from a file inside this folder on this memory card.");
+            set_reason(reason, reason_size, "The PS2 can start from this folder.");
             return GUARD_NEVER;
         }
     }
@@ -753,16 +812,18 @@ static enum guard_class classify_rules(const struct guard_setup *setup, const st
                                        int protect_bay, char *reason, size_t reason_size)
 {
     const char *never = device_never(setup, path);
+    const char *multi = multi_install_never(setup, path, op);
 
     if (listed(setup->never, setup->never_count, path))
     {
         set_reason(reason, reason_size, "A launcher loads this driver when the PS2 starts.");
         return GUARD_NEVER;
     }
-    // Before the settings files: on a multi-install card they are read-only too.
-    if (on_multi_install_card(setup, path))
+    // Before the settings files: on a multi-install card FreeMcBoot's are Never too. A place every card protects keeps
+    // its own reason.
+    if (multi)
     {
-        set_reason(reason, reason_size, "This memory card holds several ways to start the PS2, so Loadout only reads it.");
+        set_reason(reason, reason_size, never ? never : multi);
         return GUARD_NEVER;
     }
     // A launcher's settings file is Confirm even where its folder is Never; making things beside it stays Never.
@@ -840,11 +901,31 @@ enum guard_class guard_classify(const struct guard_setup *setup, const struct gu
     return found;
 }
 
+enum guard_class guard_root_file(const struct guard_setup *setup, const struct guard_path *path, char *reason,
+                                 size_t reason_size)
+{
+    set_reason(reason, reason_size, "");
+    if (!on_multi_install_card(setup, path) || strchr(path->inner, '/') != NULL)
+        return GUARD_FREE;
+    set_reason(reason, reason_size, MULTI_ROOT_REASON);
+    return GUARD_NEVER;
+}
+
 enum guard_class guard_classify_boot(const struct guard_setup *setup, const struct guard_path *path, char *reason,
                                      size_t reason_size)
 {
+    char why[GUARD_REASON_MAX];
+    enum guard_class found;
+
     set_reason(reason, reason_size, "");
-    return classify_rules(setup, path, GUARD_WRITE, 0, reason, reason_size);
+    found = classify_rules(setup, path, GUARD_WRITE, 0, reason, reason_size);
+    // Loadout Bay's own update is a file.
+    if (found != GUARD_NEVER && guard_root_file(setup, path, why, sizeof(why)) == GUARD_NEVER)
+    {
+        set_reason(reason, reason_size, why);
+        return GUARD_NEVER;
+    }
+    return found;
 }
 
 // OSDMenu's USB paths as its launcher's normalizePath reads them: mass or usb, then one character or none, then ':'.

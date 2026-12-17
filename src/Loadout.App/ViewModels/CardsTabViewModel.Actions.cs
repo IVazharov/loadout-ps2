@@ -249,13 +249,16 @@ public sealed partial class CardsTabViewModel
         }
     }
 
+    /// <summary>A line for Logs, from the save list's drag.</summary>
+    public void Log(string line) => _services.Log.Add(line);
+
     /// <summary>
     /// The drag of these saves is over: dropped nowhere, their files go at once; dropped, File Explorer still copies them, so
-    /// they go once its copy on its own thread ended (<paramref name="copying"/>, Windows' asynchronous drop), or after
-    /// <see cref="SaveDrag.Keep"/> where the target copied otherwise. The news says what it left out once the others were
+    /// they go once it says its copy on its own thread ended (<paramref name="drop"/>, Windows' asynchronous drop), or after
+    /// <see cref="SaveDrag.Keep"/> where the target never says it. The news says what it left out once the others were
     /// dropped, or when none could be dragged; nothing for a drag given up, which took nothing anywhere.
     /// </summary>
-    public void DragEnded(DraggedSaves saves, bool dropped, Task? copying = null)
+    public void DragEnded(DraggedSaves saves, bool dropped, AsyncDrop? drop = null)
     {
         ArgumentNullException.ThrowIfNull(saves);
         if (saves.LeftOut is { } leftOut && (dropped || saves.Files.Count == 0))
@@ -270,10 +273,9 @@ public sealed partial class CardsTabViewModel
 
         _ = Task.Run(async () =>
         {
-            await _drag.Ended(saves.Files, dropped, copying).ConfigureAwait(false);
-            if (dropped && copying is null)
+            var gone = _drag.Ended(saves.Files, dropped, drop);
+            if (dropped && await Task.WhenAny(gone, Task.Delay(SaveDrag.Keep + TimeSpan.FromSeconds(1))).ConfigureAwait(false) != gone)
             {
-                await Task.Delay(SaveDrag.Keep + TimeSpan.FromSeconds(1)).ConfigureAwait(false);
                 _drag.Clean();
             }
         });
@@ -373,12 +375,12 @@ public sealed partial class CardsTabViewModel
     }
 
     // The news link Put it back after a delete of one save (the owner's call 4): Restore… of that save back to its card, as
-    // from Backups on this PC, with its usual question, its newest backup the default.
+    // from Backups on this PC, with its usual question, its newest backup the default, by what the card holds after the delete.
     private async Task PutBackAsync(CardSource card, string folder)
     {
         try
         {
-            await RestoreFromAsync(folder, card);
+            await RestoreFromAsync(folder, card, afterTheNews: true);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -386,15 +388,70 @@ public sealed partial class CardsTabViewModel
         }
     }
 
-    // Restore… of a save of a card, by its folder, back to that card as it is listed now (none when it isn't here).
-    private Task RestoreFromAsync(string folder, CardSource source)
+    // The news link Put them back after a delete of several saves (the owner's call "Put back several"): each put back on its
+    // card from the backup that delete made, after one question in Restore…'s style, in one job, as Restore… puts back one, by
+    // what the card holds after the delete; their backups stay on this PC from before the plan finds them until the job is over.
+    private async Task PutThemBackAsync(CardSource source, IReadOnlyList<(string Folder, string ContentHash)> saves)
     {
-        var at = Targets().FirstOrDefault(target => target.Target.Card.Kind != CardKind.WholeBackup && target.Target.Card.Source.Is(source));
-        return RestoreFromAsync((at.Target, at.Key, folder, source));
+        try
+        {
+            var at = CardAt(source);
+            if (Begin(CardBay.AtPress(CardCommand.Restore, at.Target), at.Key) is not { } job)
+            {
+                return;
+            }
+
+            await LiveAsync(job, CardWork.Restore, saves.Count, at.Target, () => CardJobLife.HoldingAsync(() => _services.Backups.Use(saves), async () =>
+            {
+                var card = await AfterTheNewsAsync(source, job);
+
+                // Each backup's file is read to tell it still holds its save: off the UI thread, behind the job's busy line.
+                var plan = await Task.Run(() => CardActions.PlanPutBack(_services.Backups, card, source, saves, _services.TitleOf));
+                _setup.CardJobAsks();
+                if (plan.Refusal is not null)
+                {
+                    _setup.Confirm(CardQuestions.ToQuestion(plan.Question));
+                    return null;
+                }
+
+                if (!_setup.Confirm(CardQuestions.ToQuestion(plan.Question)) || plan.Choice(0, false) is not PutBackChoice choice)
+                {
+                    return null;
+                }
+
+                AddDrive(job, at.Key);
+                return await RunAsync(job, choice, CardCancelKind.Restore, choice.Card);
+            }));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Unexpected(ex);
+        }
+    }
+
+    // The card with this source as it is listed now; none when it isn't here.
+    private (CardTarget? Target, string? Key) CardAt(CardSource source) =>
+        Targets().FirstOrDefault(target => target.Target.Card.Kind != CardKind.WholeBackup && target.Target.Card.Source.Is(source));
+
+    // The card a news link goes back to, as it is after the change the news told of, whose link shows while the cards are
+    // still being read again (the calls review's I1): a memory card in the PS2 once that read lists it, any other card read now
+    // (CardsReadAgain), the job's busy line saying so from the click on.
+    private Task<CardTarget?> AfterTheNewsAsync(CardSource source, CardJob job) => Ps2Again.CardAsync(
+        () => CardAt(source).Target,
+        card => ReadToRestoreAsync(card, CardAt(source).Key, job, now: true),
+        () => Progressed(job, CardTexts.ReadingCard(source.SentenceName, 0, 0)),
+        job.Stop.Token);
+
+    // Restore… of a save of a card, by its folder, back to that card as it is listed now, or (afterTheNews) as it is after the
+    // change a news link followed.
+    private Task RestoreFromAsync(string folder, CardSource source, bool afterTheNews = false)
+    {
+        var at = CardAt(source);
+        return RestoreFromAsync((at.Target, at.Key, folder, source), afterTheNews);
     }
 
     // Restore… planned, asked and run for a save of a card.
-    private async Task RestoreFromAsync((CardTarget? Card, string? Key, string Folder, CardSource Source) restore)
+    private async Task RestoreFromAsync((CardTarget? Card, string? Key, string Folder, CardSource Source) restore, bool afterTheNews = false)
     {
         if (Begin(CardBay.AtPress(CardCommand.Restore, restore.Card), restore.Key) is not { } job)
         {
@@ -404,7 +461,7 @@ public sealed partial class CardsTabViewModel
         // The save's backups stay on this PC from before the plan lists them until the job is over, as in Copy to….
         await LiveAsync(job, CardWork.Restore, 1, restore.Card, () => CardJobLife.HoldingAsync(() => _services.Backups.UseAllOf(restore.Folder, restore.Source), async () =>
         {
-            var card = await ReadToRestoreAsync(restore.Card, restore.Key, job);
+            var card = afterTheNews ? await AfterTheNewsAsync(restore.Source, job) : await ReadToRestoreAsync(restore.Card, restore.Key, job);
             var progress = Progress(job);
             RestorePlan plan;
             try
@@ -438,12 +495,12 @@ public sealed partial class CardsTabViewModel
     }
 
     // F12: the card Restore… goes back to, read now when the background read hasn't come to it yet (OPL's card on the PS2, a
-    // drive's or PCSX2's card), in the job; a memory card only ever by the page's read (C17-1); else as last read, or null for
-    // a card that isn't here.
-    private async Task<CardTarget?> ReadToRestoreAsync(CardTarget? target, string? key, CardJob job)
+    // drive's or PCSX2's card), or whatever was read of it (now), in the job; a memory card only ever by the page's read
+    // (C17-1); else as last read, or null for a card that isn't here.
+    private async Task<CardTarget?> ReadToRestoreAsync(CardTarget? target, string? key, CardJob job, bool now = false)
     {
         if (target is null || key is null || target.Card.Kind == CardKind.Ps2Slot
-            || _itemsByKey.GetValueOrDefault(key) is not { Read: null } item || IsMissing(item))
+            || _itemsByKey.GetValueOrDefault(key) is not { } item || (item.Read is not null && !now) || IsMissing(item))
         {
             return target;
         }
@@ -513,7 +570,7 @@ public sealed partial class CardsTabViewModel
             var saves = reads.Select(each => each.Read.Save).OfType<SaveContent>().ToList();
             return await CardJobLife.HoldingAsync(() => _services.Backups.Use([.. saves.Select(save => (save.Folder, save.ContentHash))]), async () =>
             {
-                var plan = await CardActions.PlanAddAsync(to, reads, _services.TitleOf, Progress(job), job.Stop.Token);
+                var plan = await CardActions.PlanAddAsync(to, reads, _services.TitleOf, Progress(job), job.Stop.Token, _services.Backups.IsIncomplete);
                 _setup.CardJobAsks();
                 if (plan.Choice(0, false) is not AddChoice choice)
                 {
@@ -577,7 +634,9 @@ public sealed partial class CardsTabViewModel
             return;
         }
 
-        await LiveAsync(job, CardWork.BackUp, 1, null, async () =>
+        // The save's backups stay on this PC from before the picker lists them until the job is over, as in Restore…, so the
+        // automatic backup's trim never takes the one picked (final review B's M1).
+        await LiveAsync(job, CardWork.BackUp, 1, null, () => CardJobLife.HoldingAsync(() => _services.Backups.UseAllOf(one.Folder, source), async () =>
         {
             var plan = await Task.Run(() => CardActions.PlanKeep(_services.Backups, one.Folder, source, one.Name));
             _setup.CardJobAsks();
@@ -590,7 +649,7 @@ public sealed partial class CardsTabViewModel
             return _setup.Answer(CardQuestions.ToQuestion(plan.Question)) is { } answer && plan.Choice(answer.Option, false) is KeepBackupChoice choice
                 ? await RunAsync(job, choice, CardCancelKind.Reading, null)
                 : null;
-        });
+        }));
     }
 
     // Delete this backup…: the whole-card backup shown, for good, after its Destructive question. No Cancel.
@@ -609,15 +668,8 @@ public sealed partial class CardsTabViewModel
         });
     }
 
-    // Open the folder: the saves folder in File Explorer, when it is there.
-    private void OpenFolder()
-    {
-        var folder = _services.SavesFolder();
-        if (Directory.Exists(folder))
-        {
-            System.Diagnostics.Process.Start("explorer.exe", "\"" + folder + "\"")?.Dispose();
-        }
-    }
+    // Open the folder: the saves folder in File Explorer, when it is there, asked for and opened off the UI thread.
+    private void OpenFolder() => _ = SafelyAsync(ShellFolder.OpenFolderAsync(_services.SavesFolder()));
 
     // Show in folder: File Explorer at a card's file or folder, a whole-card backup, or the files an export wrote, selected; a
     // read, so whatever runs.

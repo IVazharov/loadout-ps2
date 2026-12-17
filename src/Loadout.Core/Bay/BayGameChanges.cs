@@ -162,8 +162,8 @@ public static class BayGameChanges
     {
         var name = OplGameSettings.FileName(discId);
         var files = await bay.ListFilesAsync(BayFolder.Cfg, cancellationToken).ConfigureAwait(false);
-        return files.Any(file => file.Name == name)
-            ? OplGameSettings.Parse(await bay.ReadFileAsync(BayFolder.Cfg, name, cancellationToken).ConfigureAwait(false))
+        return files.FirstOrDefault(file => file.Name == name) is { } listed
+            ? OplGameSettings.Parse(await WholeFile.ReadAsync(bay, BayFolder.Cfg, listed, cancellationToken).ConfigureAwait(false))
             : OplGameSettings.Empty;
     }
 }

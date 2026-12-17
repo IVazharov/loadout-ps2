@@ -1159,6 +1159,77 @@ public sealed class Pcsx2FolderCardTests : IDisposable
         return reads;
     }
 
+    // Final review A's I1 on a folder card: Delete… of one save backed up and one for good; while the "for good" question is
+    // open the game saves the first anew. The yes changes nothing.
+    [Fact]
+    public async Task AFolderCardChangedWhileAJobsQuestionIsOpenIsLeftAsItWas()
+    {
+        CopyFixture();
+        var (runner, _) = Runner();
+        var card = Card();
+        var read = await card.ReadAsync(None);
+        var target = CardActions.Target(card, read, [], "Folder card · slot 2");
+        SortedDictionary<string, string>? changed = null;
+
+        var news = await runner.RunAsync(
+            new DeleteChoice(target, [read.Saves.Single(row => row.Folder == Bwnetcnf)], [read.Saves.Single(row => row.Folder == DataSystem)])
+            {
+                ForGoodQuestion = new CardQuestion("Delete for good?", "body", CardQuestionKind.Warn, true, true, "_Delete for good", "_Cancel"),
+            },
+            _ =>
+            {
+                changed = GameSavesAnew(Bwnetcnf);
+                return Task.FromResult<int?>(0);
+            },
+            new InlineProgress<CardNews>(_ => { }),
+            None);
+
+        Assert.Equal("PCSX2's Mcd002 changed since Loadout read it", news.Headline);
+        Assert.Equal(changed, Tree());
+    }
+
+    // The same between Format…'s whole-card backup and the format.
+    [Fact]
+    public async Task AFolderCardChangedBetweenItsBackupAndItsFormatIsntFormatted()
+    {
+        CopyFixture();
+        var (_, backups) = Runner();
+        var store = new SaveBackupStore(Path.Combine(_root, "data", "loadout.sqlite"));
+        SortedDictionary<string, string>? changed = null;
+        var runner = new CardJobRunner(backups, new CardJobs(store, Path.Combine(_root, "data")), new OperationLog(), new StillClock(Now))
+        {
+            // Asked just before the format, after the backup: the game saves meanwhile.
+            Pcsx2Running = () =>
+            {
+                changed ??= GameSavesAnew(Bwnetcnf);
+                return false;
+            },
+        };
+        var card = Card();
+        var target = CardActions.Target(card, await card.ReadAsync(None), [], "Folder card · slot 2");
+
+        var news = await runner.RunAsync(
+            new FormatChoice(target, new FormatVerdict(null, [])),
+            question => throw new InvalidOperationException("No question was expected: " + question.Title),
+            new InlineProgress<CardNews>(_ => { }),
+            None);
+
+        Assert.Equal("PCSX2's Mcd002 changed since Loadout read it", news.Headline);
+        Assert.Equal(changed, Tree());
+        Assert.Equal(2, (await card.ReadAsync(None)).Saves.Count);
+    }
+
+    // The game saves a save anew in the card's folder, as PCSX2 would, each file's bytes other at its size; gives the tree then.
+    private SortedDictionary<string, string> GameSavesAnew(string folder)
+    {
+        foreach (var file in Directory.GetFiles(Path.Combine(CardFolder, folder)))
+        {
+            File.WriteAllBytes(file, [.. File.ReadAllBytes(file).Select(b => (byte)(b ^ 0x5A))]);
+        }
+
+        return Tree();
+    }
+
     private void CopyFixture() => CopyDirectory(Fixture, CardFolder);
 
     // A folder card PCSX2's format would leave: its superblock, nothing else.

@@ -187,10 +187,12 @@
                                 </DataTemplate>
                             </GridViewColumn.CellTemplate>
                         </GridViewColumn>
+                        <!-- The name gives way down to 112, so at the window's narrowest (960) the size and Saved show whole with no
+                             scroll bar beside the list at its usual width (Tester K's K3). -->
                         <GridViewColumn Header="Name"
                                         local:GameColumnSort.SortPath="Name"
                                         c:TableColumns.Id="name"
-                                        c:TableColumns.MinWidth="160"
+                                        c:TableColumns.MinWidth="112"
                                         c:TableColumns.MaxAutoWidth="520"
                                         c:TableColumns.MeasurePath="Name">
                             <GridViewColumn.CellTemplate>
@@ -316,7 +318,7 @@
                         <TextBlock Text="{x:Static cards:CardTexts.RestoreLink}" />
                     </Button>
                 </StackPanel>
-                <!-- The icon at 96 x 96 over the browser's background, as the PS2 shows it. -->
+                <!-- The icon at 96 x 96 over the browser's background, as the PS2 shows it; the background only with the icon. -->
                 <Grid DockPanel.Dock="Left"
                       Width="96"
                       Height="96"
@@ -331,7 +333,7 @@
                            Stretch="Uniform"
                            RenderOptions.BitmapScalingMode="HighQuality"
                            AutomationProperties.Name="{Binding Details.IconName}" />
-                    <!-- An icon that can't be drawn: the plain card icon, as in the list, never an empty square of its colours. -->
+                    <!-- Until the icon is read, and when it can't be drawn: the plain card icon, never a square of its colours alone. -->
                     <Path Width="48"
                           Height="56"
                           Stretch="Uniform"

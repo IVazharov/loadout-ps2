@@ -21,18 +21,25 @@ public sealed record McChangeResult(byte[] Image, IReadOnlyList<(long Offset, in
 /// </summary>
 public static class McChange
 {
+    // Loadout Bay's reasons on a FreeMcBoot multi-install card (task 19b): one of FreeMcBoot's folders, and the card's root.
+    private const string FreeMcBoots = "FreeMcBoot's installer put this folder on the card for several PS2 models.";
+
+    private const string OnlySaves = "FreeMcBoot is set up on this memory card for several PS2 models, so Loadout changes only the saves on it.";
+
     /// <summary>
     /// The card after the changes, made in order on a copy (the image given is never changed). Throws
     /// <see cref="McChangeException"/> when the card isn't one whose check passes, when a save doesn't fit in its free room
     /// (<see cref="McImage.FreeKb"/>), when a written save's folder is there already or has folders inside, when a deleted one
-    /// isn't there or shares a cluster with another entry (a FreeMcBoot multi-install's folders), or for a name a card can't
-    /// hold.
+    /// isn't there or shares a cluster with another entry (a FreeMcBoot multi-install's folders), for a name a card can't
+    /// hold, and on a FreeMcBoot multi-install for a change that names one of FreeMcBoot's folders or a file at the card's
+    /// root (<see cref="LeaveFreeMcBoots"/>).
     /// </summary>
     public static McChangeResult Apply(byte[] image, IReadOnlyList<CardOp> ops)
     {
         ArgumentNullException.ThrowIfNull(image);
         ArgumentNullException.ThrowIfNull(ops);
         var before = WholeCard(image);
+        LeaveFreeMcBoots(before, ops);
         var writer = new McWriter((byte[])image.Clone());
         foreach (var op in ops)
         {
@@ -61,11 +68,16 @@ public static class McChange
     /// An empty card of the same size, as <see cref="VmcImage.Create"/> makes one, with ECC when the card has it; whatever
     /// the card held, damaged or not. Page 1, the second half of the superblock's cluster, is kept as it is: MCMAN doesn't
     /// read it, and PCSX2 keeps a checksum of its own there. Throws <see cref="McFormatException"/> for a file that isn't
-    /// the size of a card.
+    /// the size of a card, and <see cref="McChangeException"/> for a card whose check finds a FreeMcBoot multi-install.
     /// </summary>
     public static byte[] Format(byte[] image, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(image);
+        if (IsMultiInstall(image))
+        {
+            throw new McChangeException(OnlySaves);
+        }
+
         var (megabytes, ecc) = McSuperblock.SizeOf(image.Length);
         var card = EmptyCard(megabytes, ecc, now);
         var stride = McLayout.PageStride(ecc);
@@ -189,6 +201,60 @@ public static class McChange
         }
 
         return card.Check.Ok ? card : throw new McChangeException($"The card is only read: {card.Check.Problem}");
+    }
+
+    /// <summary>
+    /// On a FreeMcBoot multi-install, whatever the rules above let through, FreeMcBoot's part of what Loadout Bay's guard
+    /// refuses on a memory card in the PS2 (task 19b): a change (a delete, a write, so a replace too) of one of FreeMcBoot's
+    /// folders in any spelling (<see cref="CardRules.IsFreeMcBoots"/>), or of a name a file at the card's root has, throws
+    /// <see cref="McChangeException"/> before anything changes. Any other card, and a save beside them, as any card. Unlike
+    /// the guard, it leaves OPL's settings files and the <c>OPL</c> folder alone: on a card image that folder is an ordinary
+    /// save, as the rules list it there; only on a memory card in the PS2 does OPL's settings tab own it.
+    /// </summary>
+    private static void LeaveFreeMcBoots(McImage card, IReadOnlyList<CardOp> ops)
+    {
+        if (!card.Check.MultiInstall)
+        {
+            return;
+        }
+
+        var rootFiles = card.List(string.Empty).Where(entry => !entry.IsFolder).Select(entry => entry.Name).ToList();
+        foreach (var op in ops)
+        {
+            var name = op switch
+            {
+                DeleteSave delete => delete.Folder,
+                WriteSave write => write.Save.Folder,
+                _ => null,
+            };
+            if (name is null)
+            {
+                continue;
+            }
+
+            if (CardRules.IsFreeMcBoots(name))
+            {
+                throw new McChangeException(FreeMcBoots);
+            }
+
+            if (rootFiles.Exists(file => CardRules.SameName(name, file)))
+            {
+                throw new McChangeException(OnlySaves);
+            }
+        }
+    }
+
+    // Whether a card's check finds a FreeMcBoot multi-install; false for a file that doesn't open as a card.
+    private static bool IsMultiInstall(byte[] image)
+    {
+        try
+        {
+            return McImage.Open(image).Check.MultiInstall;
+        }
+        catch (McFormatException)
+        {
+            return false;
+        }
     }
 
     private static McImage ReadsWhole(byte[] image)

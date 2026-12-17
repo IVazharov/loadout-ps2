@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -122,6 +123,9 @@ public static class Ps2CardReader
     /// modified time, as a listing gives no other. A save whose name, or a name in it, Loadout Bay can't take, one with a
     /// folder inside and one Loadout Bay fails to read are its <see cref="SaveRead.Problem"/>, none of them copied in part; a
     /// row the read already found so (<see cref="CardTexts.NameUnread"/>, <see cref="CardTexts.FileNameUnread"/>) sends nothing.
+    /// A file that reads less far than it lists, twice (<see cref="ReadFileAsync"/>), fails the save too, with
+    /// <see cref="CardTexts.ReadShort"/>: no backup, copy or delete goes by a part of it. What did read is its
+    /// <see cref="SaveRead.Part"/>, for the put-right alone.
     /// </summary>
     public static async Task<SaveRead> ReadSaveAsync(LoadoutBayClient bay, int slot, SaveRow row, CancellationToken ct)
     {
@@ -160,16 +164,19 @@ public static class Ps2CardReader
 
             var own = (await bay.ListPathAsync(root, allNames: true, ct).ConfigureAwait(false)).FirstOrDefault(entry => entry.IsFolder && entry.Name == row.Folder);
             var files = new List<SaveFile>();
+            var whole = true;
             foreach (var file in inside)
             {
-                var data = await bay.ReadPathAsync(path + "/" + file.Wire, ct).ConfigureAwait(false);
+                var data = await ReadFileAsync(bay, path + "/" + file.Wire, file.Size, ct).ConfigureAwait(false);
+                whole &= data.Length >= file.Size;
                 var time = file.Modified ?? BayWire.PathEpoch;
                 files.Add(new SaveFile(file.Name, data, file.Mode == 0 ? SaveFileReader.UsualFileMode : file.Mode, time, time));
             }
 
             var folderTime = own?.Modified ?? row.Modified ?? BayWire.PathEpoch;
             var mode = own is { Mode: not 0 } ? own.Mode : SaveFileReader.UsualFolderMode;
-            return new SaveRead(row.Folder, new SaveContent(row.Folder, mode, folderTime, folderTime, files), null);
+            var save = new SaveContent(row.Folder, mode, folderTime, folderTime, files);
+            return whole ? new SaveRead(row.Folder, save, null) : new SaveRead(row.Folder, null, CardTexts.ReadShort(slot)) { Part = save, PartKey = PartKeyOf(save, inside) };
         }
         catch (LoadoutBayException ex) when (!Lost(ex))
         {
@@ -211,9 +218,14 @@ public static class Ps2CardReader
             return CardImage.CantRead(ex.Message, null);
         }
 
-        return card is null
-            ? CardImage.CantRead(CardTexts.OplFileGone, null)
-            : await ListedAsync(card, ct).ConfigureAwait(false);
+        if (card is null)
+        {
+            return CardImage.CantRead(CardTexts.OplFileGone, null);
+        }
+
+        // OplHddCard writes a card under a name that FILE_RUNS takes alone.
+        var read = await ListedAsync(card, ct).ConfigureAwait(false);
+        return BayWire.IsFileName(cardName + CardFileExtension) ? read : read with { ReadOnlyReason = read.ReadOnlyReason ?? CardTexts.OplNameOnlyRead };
     }
 
     /// <summary>The card a save of the memory card in <paramref name="slot"/> keeps its icons under in an <see cref="IconCache"/>.</summary>
@@ -267,7 +279,7 @@ public static class Ps2CardReader
 
         try
         {
-            return Drawn(await bay.ReadPathAsync(path, ct).ConfigureAwait(false), row, root, icon, size, cache);
+            return Drawn(await ReadFileAsync(bay, path, icon.Size, ct).ConfigureAwait(false), row, root, icon, size, cache);
         }
         catch (LoadoutBayException ex) when (!Lost(ex))
         {
@@ -330,6 +342,35 @@ public static class Ps2CardReader
     // A read's failure as the save list says it: a read that met the card driver's "another card" as a read (the client's
     // -ESTALE text speaks of a change), any other as Loadout Bay's message.
     private static string ReadProblem(LoadoutBayException ex, int slot) => ex is BayCardSwappedException ? CardTexts.SwappedWhileRead(slot) : ex.Message;
+
+    /// <summary>
+    /// A file read as its folder lists it, at <paramref name="listed"/> bytes. A read the card's driver fails partway, on an
+    /// unreadable page or a dirty contact, comes short with no error (fileXio gives what it had so far, 0 bytes when the first
+    /// piece fails), so one that ends before the size listed is made once more, from the file's start, and that one is given.
+    /// Short again, it isn't the file, and the caller must not take it for the whole one.
+    /// </summary>
+    internal static async Task<byte[]> ReadFileAsync(LoadoutBayClient bay, string path, long listed, CancellationToken ct)
+    {
+        var read = await bay.ReadPathAsync(path, ct).ConfigureAwait(false);
+        return read.Length >= listed ? read : await bay.ReadPathAsync(path, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A part of a save that the card reads no further, as the put-right notes it beside its bytes' own hash
+    /// (<see cref="SaveBackups.MarkIncomplete(SaveContent, string)"/>): what did read and its folder as listed, each file's name,
+    /// size, time and mode, so a game's save over it is never taken for it, whatever the card then gives of that.
+    /// </summary>
+    internal static string PartKeyOf(SaveContent part, IReadOnlyList<BayPathEntry> inside) => "part:" + part.ContentHash + ":" + ListingOf(inside);
+
+    /// <summary>
+    /// A save's folder as listed, to tell it unchanged: each file's name, size, time and mode, as the SHA-256 (lower-case hex) of
+    /// those in the names' order. The mode tells a game's file from a part where the PS2's clock has stopped: its card driver
+    /// marks a file it closed (0x0080), which no part is.
+    /// </summary>
+    internal static string ListingOf(IReadOnlyList<BayPathEntry> inside) => Convert.ToHexStringLower(SHA256.HashData(Encoding.Latin1.GetBytes(string.Join(
+        "\n",
+        inside.OrderBy(entry => entry.Name, StringComparer.Ordinal)
+            .Select(entry => string.Create(CultureInfo.InvariantCulture, $"{entry.Name}\0{entry.Size}\0{entry.Modified?.Ticks ?? 0}\0{entry.Mode}"))))));
 
     // A memory card's top folder, listed with all names, and once more when the listing met the card driver's "another card"
     // (-ESTALE): reading is never refused after it, so the second listing reads the card now in the slot.
@@ -457,11 +498,11 @@ public static class Ps2CardReader
         }
 
         IconSys? sys = null;
-        if (files.Exists(file => file.Name == IconSysName) && BayWire.IsPath(path + "/" + IconSysName))
+        if (files.Find(file => file.Name == IconSysName) is { } icon && BayWire.IsPath(path + "/" + IconSysName))
         {
             try
             {
-                sys = IconSys.Parse(await bay.ReadPathAsync(path + "/" + IconSysName, ct).ConfigureAwait(false));
+                sys = IconSys.Parse(await ReadFileAsync(bay, path + "/" + IconSysName, icon.Size, ct).ConfigureAwait(false));
             }
             catch (LoadoutBayException ex) when (!Lost(ex))
             {
@@ -619,7 +660,8 @@ public static class Ps2CardReader
         return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
-    // OPL's cards in its VMC folder: each .bin file a path can name, without its .bin. None without OPL's partition or the
+    // OPL's cards in its VMC folder: each .bin file a path can name, escaped too, such as the SLUS_207.45;_0.bin an early Loadout
+    // made (only read: CardTexts.OplNameOnlyRead), without its .bin. None without OPL's partition or the
     // folder, and none, with no request, for a partition whose name no path can carry (Loadout Bay's partition finder takes
     // "OPL.", files.c): ReadOplCardAsync then says the card can't be read.
     private static async Task<IReadOnlyList<(string Name, long Size, DateTime? Modified)>> OplCardsAsync(LoadoutBayClient bay, BayConsoleInfo info, CancellationToken ct)
@@ -631,7 +673,7 @@ public static class Ps2CardReader
 
         try
         {
-            var entries = await bay.ListPathAsync(folder, ct).ConfigureAwait(false);
+            var entries = await bay.ListPathAsync(folder, allNames: true, ct).ConfigureAwait(false);
             return
             [
                 .. entries
@@ -650,7 +692,7 @@ public static class Ps2CardReader
     // when the folder doesn't list it.
     private static async Task<McListing?> ListingAsync(LoadoutBayClient bay, string vmcFolder, string cardName, string path, CancellationToken ct)
     {
-        var file = (await bay.ListPathAsync(vmcFolder, ct).ConfigureAwait(false))
+        var file = (await bay.ListPathAsync(vmcFolder, allNames: true, ct).ConfigureAwait(false))
             .FirstOrDefault(entry => !entry.IsFolder && entry.Name == cardName + CardFileExtension);
         if (file is null)
         {

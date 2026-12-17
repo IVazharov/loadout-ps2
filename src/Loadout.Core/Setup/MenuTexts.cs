@@ -1,5 +1,6 @@
 using System.Globalization;
 using Loadout.Apps;
+using Loadout.Cards;
 
 namespace Loadout.Setup;
 
@@ -19,6 +20,16 @@ public static class MenuTexts
     private const string NothingChanged = "Nothing changed.";
 
     private const string RestoreButton = "Restore previous menu…";
+
+    /// <summary>
+    /// L6, a launcher's menu on a memory card with a FreeMcBoot multi-install (task 19), on the Start-up menu tab and the Apps
+    /// page: "FreeMcBoot is set up on memory card 1 for several PS2 models, so Loadout doesn't change FreeMcBoot's files or the
+    /// start-up menu there. The card's saves can be changed on the Memory cards tab." <paramref name="card"/> is the card in a
+    /// sentence, "memory card 1".
+    /// </summary>
+    public static string MultiInstallCard(string card) =>
+        "FreeMcBoot is set up on " + card + " for several PS2 models, so Loadout doesn't change FreeMcBoot's files or the start-up menu there. "
+        + CardTexts.MultiInstallSavesThere;
 
     /// <summary>Warn, a version chosen while the page read the PS2 again (or was reading it): nothing was written.</summary>
     public static (string Headline, string Detail) NotRestoredMeanwhile { get; } =

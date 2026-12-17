@@ -83,6 +83,8 @@ public sealed class QuestionKeysTests
             yield return (nameof(CardTexts.DeleteQuestion), CardTexts.DeleteQuestion(One, Card, kind, ["KINGDOM HEARTS II · 184 KB"]));
             yield return (nameof(CardTexts.RestoreQuestion), CardTexts.RestoreQuestion("KINGDOM HEARTS II", Card, kind, onCard: true));
             yield return (nameof(CardTexts.RestoreQuestion), CardTexts.RestoreQuestion("KINGDOM HEARTS II", Card, kind, onCard: false));
+            yield return (nameof(CardTexts.PutBackQuestion), CardTexts.PutBackQuestion(2, Card, kind, ["KINGDOM HEARTS II · 184 KB", "FINAL FANTASY X · left out: it's on memory card 1 again"]));
+            yield return (nameof(CardTexts.PutBackQuestion), CardTexts.PutBackQuestion(1, Card, kind, ["KINGDOM HEARTS II · 184 KB"]));
             yield return (nameof(CardTexts.FormatUnformattedQuestion), CardTexts.FormatUnformattedQuestion(Card, kind));
             yield return (nameof(CardTexts.FormatImageQuestion), CardTexts.FormatImageQuestion(Card, kind, 3, 600, ["KINGDOM HEARTS II · 184 KB"]));
         }
@@ -144,5 +146,6 @@ public sealed class QuestionKeysTests
         }
 
         yield return (nameof(CardTexts.LeaveAsItIsQuestion), CardTexts.LeaveAsItIsQuestion("KINGDOM HEARTS II", Card));
+        yield return (nameof(CardTexts.LeaveFormatAsItIsQuestion), CardTexts.LeaveFormatAsItIsQuestion(Card));
     }
 }

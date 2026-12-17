@@ -243,7 +243,7 @@ public sealed class AppsPageTests : IDisposable
     public void ACopyALauncherStartsIsReplacedInPlaceOnlyWhereAnUpdateCouldBe()
     {
         var opl = LaunchersOpl(new AppLauncher("fmcb", Card, true));
-        const string why = "FreeMcBoot on memory card 1 is a multi-install, for several PS2 models, and Loadout leaves such a card as it is.";
+        const string why = "FreeMcBoot is set up on memory card 1 for several PS2 models, so Loadout doesn't change FreeMcBoot's files or the start-up menu there. The card's saves can be changed on the Memory cards tab.";
 
         Assert.Equal(string.Empty, AppsPage.WhyNotInPlace(Scene(Plan(BayEntryState.CanAdd, "", Menu("FreeMcBoot", Card, false)), Bay(), opl), opl));
         Assert.Equal(
@@ -549,7 +549,7 @@ public sealed class AppsPageTests : IDisposable
     [Fact]
     public void WhenNoItemCanBeAddedTheLaunchersOplIsNotUpdatedAndThePanelSaysWhy()
     {
-        const string why = "FreeMcBoot on memory card 1 is a multi-install, for several PS2 models, and Loadout leaves such a card as it is.";
+        const string why = "FreeMcBoot is set up on memory card 1 for several PS2 models, so Loadout doesn't change FreeMcBoot's files or the start-up menu there. The card's saves can be changed on the Memory cards tab.";
         var opl = LaunchersOpl(new AppLauncher("fmcb", Card, true), backup: 1_300_000);
         var scene = Scene(Plan(BayEntryState.CantAdd, why), Bay(), opl) with
         {

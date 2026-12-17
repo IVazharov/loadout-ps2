@@ -12,6 +12,9 @@ namespace Loadout.Cards;
 /// </summary>
 public sealed class EmptyFolderIsNoVersionTests : IDisposable
 {
+    // Another save on the card, which proves to the put-right the card the cut job wrote to (final review A's C1).
+    private static readonly SaveContent OtherSave = CardFixtureBuilder.Save(CardFixtureBuilder.Save2, "Loadout test 2", ("icon.sys", 964));
+
     private const string Host = "127.0.0.1";
     private const string Kh2 = "BASLUS-21005KH2S00";
 
@@ -50,7 +53,7 @@ public sealed class EmptyFolderIsNoVersionTests : IDisposable
         // incomplete part) cut at its first file, which leaves the save's folder empty, or at its second. The automatic backup
         // before the answer took the empty folder for a whole version, and its trim deleted v4, the only copy of a version
         // among the newest 5. A folder with no files is no version: every newest version keeps a file, also after six more.
-        var card = new FakeCard().WithSave(Save(0));
+        var card = new FakeCard().WithSave(OtherSave).WithSave(Save(0));
         using var bay = CardBay(card);
 
         // Add from a file… of v1 … v6, each backing up the one it replaced.

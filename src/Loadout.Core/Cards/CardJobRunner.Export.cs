@@ -66,7 +66,7 @@ public sealed partial class CardJobRunner
                     readable,
                     read =>
                     {
-                        Export(titles.GetValueOrDefault(read.Folder) ?? BayWire.NameText(read.Folder), read.Save, read.Problem);
+                        Export(titles.GetValueOrDefault(read.Folder) ?? BayWire.NameText(read.Folder), read.Save, read.OrWhyPart(_backups.IsIncomplete).Problem);
                         return Task.CompletedTask;
                     },
                     run.Ct).ConfigureAwait(false);
@@ -172,7 +172,8 @@ public sealed partial class CardJobRunner
 
     // I1 (fix round 10c): Windows' common failures of an export's write in Loadout's words: a full disk names the drive as
     // the tab does ("USBSTICK (X:) is full") when it is a removable one with a label, else the disk that holds the place; a
-    // file another program holds, the place; a folder gone, that folder. Null for any other failure.
+    // file another program holds, the place; a folder gone, that folder; a change refused in a folder or for a file made new
+    // there, that folder, whose permissions may not allow it (10c's Minor 8). Null for any other failure.
     private static string? ExportFailure(Exception failure, ExportPlace to)
     {
         var folder = to.IsFolder ? to.Path : Path.GetDirectoryName(Path.GetFullPath(to.Path)) ?? to.Path;
@@ -183,7 +184,10 @@ public sealed partial class CardJobRunner
             gone |= each is DirectoryNotFoundException || each.HResult == unchecked((int)0x80070003);
         }
 
-        return gone ? CardTexts.WindowsFailure(failure, Path.GetFileName(Path.TrimEndingDirectorySeparator(folder))) : CardTexts.WindowsFailure(failure, to.Name, DriveName(folder));
+        var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)) is { Length: > 0 } named ? named : folder;
+        return gone ? CardTexts.WindowsFailure(failure, name)
+            : to.IsFolder || !File.Exists(to.Path) ? CardTexts.WindowsFailure(failure, name, DriveName(folder), folder: true)
+            : CardTexts.WindowsFailure(failure, to.Name, DriveName(folder));
     }
 
     // A removable drive as the tab names it, "USBSTICK (X:)"; null for another disk, or one that can't be asked now.

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using Loadout.Bay;
 using Loadout.Core;
 using Loadout.Drives;
@@ -290,7 +291,7 @@ public sealed class CardJobRunnerTests : IDisposable
         Assert.Equal(old.ContentHash, backup.ContentHash);
         var ops = Assert.Single(card.Applied);
         Assert.Equal(2, ops.Count);
-        Assert.Equal(new DeleteSave(FfxFolder) { Title = Ffx, BackupFile = backup.File }, ops[0]);
+        Assert.Equal(new DeleteSave(FfxFolder) { Title = Ffx, BackupFile = backup.File, ContentHash = old.ContentHash }, ops[0]);
         Assert.Equal(newer.ContentHash, Assert.IsType<WriteSave>(ops[1]).Save.ContentHash);
         Assert.Equal(newer.ContentHash, Assert.Single(card.Saves).ContentHash);
 
@@ -502,6 +503,10 @@ public sealed class CardJobRunnerTests : IDisposable
         var delete = Assert.IsType<DeleteSave>(ops[0]);
         Assert.Equal(onCard.ContentHash, backups.Of(Kh2Folder, Card1).Single(record => record.File == delete.BackupFile).ContentHash);
         Assert.Equal(earlier.ContentHash, Assert.IsType<WriteSave>(ops[1]).Save.ContentHash);
+
+        // Its replace carries what it backed up, so a card that changed since is left as it is (final review A's I1; F3 of fix
+        // round 12's re-review).
+        Assert.Equal(onCard.ContentHash, delete.ContentHash);
     }
 
     [Fact]
@@ -549,6 +554,336 @@ public sealed class CardJobRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task PutThemBackWritesEachSaveFromItsBackupInOneChange()
+    {
+        // The owner's call "Put back several": the backups a delete of several made, each written back as Restore… writes a save
+        // no longer on its card (a write that, cut short, is asked of as a restore), in one change, in the order deleted. The
+        // backups stay on this PC.
+        var backups = Backups();
+        var (kh2, ffx) = (Save(Kh2Folder, Kh2, 184), Save(FfxFolder, Ffx, 412));
+        var (_, from) = Card(Card1, CardKind.Ps2Slot, 3000, kh2, ffx);
+        await RunAsync(backups, new DeleteChoice(from, [Row(kh2), Row(ffx)], []));
+        var (card, on) = Card(Card1, CardKind.Ps2Slot, 3596);
+        _busy.Clear();
+
+        var news = await RunAsync(backups, new PutBackChoice(on, [Single(backups, Kh2Folder), Single(backups, FfxFolder)]));
+
+        Assert.Equal(new CardNews(CardNewsKind.Ok, "2 saves restored to memory card 1", "Each is as it was when you deleted it."), news);
+        Assert.Null(_link);
+        var ops = Assert.Single(card.Applied);
+        Assert.Equal([Kh2Folder, FfxFolder], ops.Select(Folder));
+        Assert.All(ops, op => Assert.True(Assert.IsType<WriteSave>(op).Restores));
+        Assert.Equal([kh2.ContentHash, ffx.ContentHash], card.Saves.Select(save => save.ContentHash));
+        const string Detail = "Each goes back as it was when you deleted it. Leave memory card 1 in the PS2, and the PS2 on, until Loadout says it's done.";
+        Assert.Equal(
+            [
+                new CardNews(CardNewsKind.Busy, "Restoring to memory card 1 · 1 of 2", Detail) { RailLine = "Restoring saves · 1 of 2" },
+                new CardNews(CardNewsKind.Busy, "Restoring to memory card 1 · 2 of 2", Detail) { RailLine = "Restoring saves · 2 of 2" },
+            ],
+            _busy.Distinct());
+        Assert.Equal((kh2.ContentHash, ffx.ContentHash), (Single(backups, Kh2Folder).ContentHash, Single(backups, FfxFolder).ContentHash));
+
+        // OPL's card on the PS2's hard disk says to leave the PS2 on; a card on this PC, nothing.
+        backups.BackUp(kh2, OplKh2, null);
+        backups.BackUp(ffx, OplKh2, null);
+        (_, on) = Card(OplKh2, CardKind.OplOnHdd, 7910);
+        _busy.Clear();
+        await RunAsync(backups, new PutBackChoice(on, [Single(backups, Kh2Folder, OplKh2), Single(backups, FfxFolder, OplKh2)]));
+        Assert.Equal("Each goes back as it was when you deleted it. Leave the PS2 on until Loadout says it's done.", _busy[^1].Detail);
+        backups.BackUp(kh2, Mcd001, null);
+        backups.BackUp(ffx, Mcd001, null);
+        (_, on) = Card(Mcd001, CardKind.Pcsx2File, 7000);
+        _busy.Clear();
+        await RunAsync(backups, new PutBackChoice(on, [Single(backups, Kh2Folder, Mcd001), Single(backups, FfxFolder, Mcd001)]));
+        Assert.Equal("Each goes back as it was when you deleted it.", _busy.Last(line => line.Headline.StartsWith("Restoring", StringComparison.Ordinal)).Detail);
+    }
+
+    [Fact]
+    public async Task PutThemBackLeavesOutASaveOnTheCardAgainAndOnePastTheRoomAndSaysWhich()
+    {
+        // KINGDOM HEARTS II was saved anew on the card meanwhile: never replaced. FINAL FANTASY X takes 413 KB of the 500 free
+        // (with the cluster Loadout Bay keeps free), so SILENT HILL 2's 301 KB don't fit. OPL's settings never go on a memory
+        // card in the PS2, by the backup's own files. The plan's own left out come first.
+        var backups = Backups();
+        var (kh2, ffx, sh2) = (Save(Kh2Folder, Kh2, 184), Save(FfxFolder, Ffx, 412), Save(Sh2Folder, Sh2, 300));
+        var opl = Save("OPL", "OPL", 8);
+        foreach (var save in (SaveContent[])[kh2, ffx, sh2, opl])
+        {
+            backups.BackUp(save, Card1, null);
+        }
+
+        var anew = Save(Kh2Folder, Kh2, 184, seed: 9);
+        var (card, on) = Card(Card1, CardKind.Ps2Slot, 500, anew);
+        const string Planned = "OKAMI was left out: its backup from the delete was changed or deleted since Loadout made it.";
+
+        var news = await RunAsync(
+            backups,
+            new PutBackChoice(on, [Single(backups, Kh2Folder), Single(backups, FfxFolder), Single(backups, Sh2Folder), Single(backups, "OPL")]) { LeftOut = [Planned] });
+
+        Assert.Equal(
+            new CardNews(
+                CardNewsKind.Warn,
+                "1 of 5 saves restored to memory card 1",
+                "It's as it was when you deleted it. " + Planned + " KINGDOM HEARTS II was left out: it's on memory card 1 again. SILENT HILL 2 was left out: it needs 301 KB, and 87 KB is free."
+                    + " OPL was left out: OPL's settings on the PS2's memory cards are set on the OPL's settings tab."),
+            news);
+        Assert.Equal([FfxFolder], Assert.Single(card.Applied).Select(Folder));
+        Assert.Equal(anew.ContentHash, card.Saves.Single(save => save.Folder == Kh2Folder).ContentHash);
+
+        // None can go: nothing changes, and the news says why for each.
+        (card, on) = Card(Card1, CardKind.Ps2Slot, 100, anew);
+        news = await RunAsync(backups, new PutBackChoice(on, [Single(backups, Kh2Folder), Single(backups, FfxFolder)]));
+        Assert.Equal(
+            new CardNews(
+                CardNewsKind.Error,
+                "Nothing was restored",
+                "KINGDOM HEARTS II was left out: it's on memory card 1 again. FINAL FANTASY X was left out: it needs 413 KB, and 100 KB is free."),
+            news);
+        Assert.Empty(card.Applied);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PutThemBackCutShortSaysWhatCameBackAndKeepsEveryBackup(bool cancelled)
+    {
+        var backups = Backups();
+        var (kh2, ffx) = (Save(Kh2Folder, Kh2, 184), Save(FfxFolder, Ffx, 412));
+        backups.BackUp(kh2, Card1, null);
+        backups.BackUp(ffx, Card1, null);
+        var (card, on) = Card(Card1, CardKind.Ps2Slot, 3000);
+        using var cts = new CancellationTokenSource();
+        card.FailUnit = (done, _, _) =>
+        {
+            if (done < 1)
+            {
+                return null;
+            }
+
+            if (cancelled)
+            {
+                cts.Cancel();
+                return new OperationCanceledException(cts.Token);
+            }
+
+            return new IOException("FINAL FANTASY X didn't read back from memory card 1 as Loadout wrote it, so Loadout deleted it again.");
+        };
+
+        var news = await RunAsync(backups, new PutBackChoice(on, [Single(backups, Kh2Folder), Single(backups, FfxFolder)]), ct: cts.Token);
+
+        Assert.NotEqual(CardNewsKind.Ok, news.Kind);
+        Assert.Contains("1 of 2 saves was restored: KINGDOM HEARTS II.", news.Detail, StringComparison.Ordinal);
+        Assert.Equal([Kh2Folder], card.Folders);
+        Assert.Equal((kh2.ContentHash, ffx.ContentHash), (Single(backups, Kh2Folder).ContentHash, Single(backups, FfxFolder).ContentHash));
+    }
+
+    [Fact]
+    public async Task PutThemBacksBackupsArentTrimmedWhileItRuns()
+    {
+        // KINGDOM HEARTS II's backup going back is the fifth newest; a backup made while the job runs would push it out, but
+        // the job holds it until it is over, as Restore… holds its own. Then the next backup's trim takes it as any other.
+        var backups = Backups();
+        MakeSeeds(backups, 1, 7);
+        var ffx = Save(FfxFolder, Ffx, 412);
+        backups.BackUp(ffx, Card1, null);
+        var (card, on) = Card(Card1, CardKind.Ps2Slot, 3000);
+        card.FailUnit = (done, _, _) =>
+        {
+            if (done == 1)
+            {
+                backups.BackUp(Save(Kh2Folder, Kh2, 184, seed: 60), Card1, null);
+            }
+
+            return null;
+        };
+
+        var news = await RunAsync(backups, new PutBackChoice(on, [Single(backups, FfxFolder), OfSeed(backups, 3)]));
+
+        Assert.Equal(CardNewsKind.Ok, news.Kind);
+        Assert.Equal([60, 7, 6, 5, 4, 3, 1], SeedsThere(backups));
+        MakeSeeds(backups, 70, 70);
+        Assert.DoesNotContain(3, SeedsThere(backups));
+    }
+
+    // The calls review's I1: the delete's news shows, its link with it, as the PS2's cards begin to be read again, so a click
+    // on Put them back, or Put it back, finds the card listed as it was before the delete. Planned on that, each save would be
+    // "on memory card 1 again", or its backups all off, which isn't true; so the link's job waits for that read, saying so, and
+    // plans on what the delete left. OPL's card on the PS2's hard disk, which the tab reads again only after the memory cards
+    // (about 7 seconds after the news on a console), is read by the job itself.
+    [Theory]
+    [InlineData(CardKind.Ps2Slot, 1)]
+    [InlineData(CardKind.Ps2Slot, 3)]
+    [InlineData(CardKind.OplOnHdd, 1)]
+    [InlineData(CardKind.OplOnHdd, 3)]
+    public async Task APutBackLinkClickedBeforeTheCardIsReadAgainGoesByWhatTheDeleteLeft(CardKind kind, int deleted)
+    {
+        var backups = Backups();
+        SaveContent[] saves = [.. Five().Take(deleted)];
+        var source = kind == CardKind.Ps2Slot ? Card1 : OplKh2;
+        var (card, listed) = Card(source, kind, 3000, saves);
+        var landing = new TaskCompletionSource();
+        var again = new CardsReadAgain(async () =>
+        {
+            await landing.Task;
+            listed = ReadNow();
+        });
+        await RunAsync(backups, new DeleteChoice(listed, [.. saves.Select(Row)], []));
+        var link = _link!;
+        _ = again.ReadAsync();
+
+        // The click, before the read lands: planned on what is listed then, it would be refused.
+        var before = await PlanAsync(listed);
+        Assert.Null(before.Choice);
+        if (deleted > 1)
+        {
+            Assert.Contains("KINGDOM HEARTS II can't go back: it's on " + link.Card!.SentenceName + " again.", before.Question.Body, StringComparison.Ordinal);
+        }
+
+        var told = 0;
+        var click = ClickAsync();
+        Assert.Equal(1, told);
+        if (kind == CardKind.Ps2Slot)
+        {
+            Assert.False(click.IsCompleted);
+            landing.SetResult();
+        }
+
+        var (question, choice) = await click.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(deleted == 1 ? "Restore KINGDOM HEARTS II?" : "Restore 3 saves?", question.Title);
+        Assert.Equal(CardNewsKind.Ok, (await RunAsync(backups, choice!)).Kind);
+        Assert.Equal(saves.Select(save => save.ContentHash), card.Saves.Select(save => save.ContentHash));
+
+        // The card read anew, as it is then.
+        CardTarget ReadNow()
+        {
+            (card, var on) = Card(source, kind, 3000, [.. card.Saves]);
+            return on;
+        }
+
+        async Task<(CardQuestion Question, CardChoice? Choice)> ClickAsync() => await PlanAsync((await again.CardAsync(
+            () => listed,
+            _ => Task.FromResult<CardTarget?>(ReadNow()),
+            () => told++,
+            CancellationToken.None))!);
+
+        async Task<(CardQuestion Question, CardChoice? Choice)> PlanAsync(CardTarget on)
+        {
+            if (link.Kind == CardNewsLinkKind.PutThemBack)
+            {
+                var several = CardActions.PlanPutBack(backups, on, link.Card!, link.Saves, Titles);
+                return (several.Question, several.Choice(0, false));
+            }
+
+            var one = await CardActions.PlanRestoreAsync(backups, on, link.Folder!, link.Card!, Titles, null, CancellationToken.None);
+            return (one.Question, one.Choice(0, false));
+        }
+    }
+
+    // A read after the job that failed (the PS2 couldn't be reached) leaves the card listed as it was before, so a link reads it
+    // once more first; when that fails too, it is the job's failure, never a plan on what is no longer there.
+    [Fact]
+    public async Task ALinkReadsTheCardsAgainWhenTheReadAfterTheJobFailed()
+    {
+        var (reads, fails) = (0, 1);
+        var again = new CardsReadAgain(async () =>
+        {
+            await Task.Yield();
+            if (++reads <= fails)
+            {
+                throw new LoadoutBayException("The PS2 didn't answer.");
+            }
+        });
+        await Assert.ThrowsAsync<LoadoutBayException>(again.ReadAsync);
+
+        Assert.Equal(2, await again.ThenAsync(() => reads, () => { }, CancellationToken.None));
+
+        // Landed: no read more, and nothing to wait for.
+        Assert.Equal(2, await again.ThenAsync(() => reads, () => Assert.Fail("It waited."), CancellationToken.None));
+
+        fails = int.MaxValue;
+        await Assert.ThrowsAsync<LoadoutBayException>(again.ReadAsync);
+        await Assert.ThrowsAsync<LoadoutBayException>(() => again.ThenAsync(() => Failed(), () => { }, CancellationToken.None));
+        Assert.Equal(4, reads);
+
+        static int Failed() => throw new InvalidOperationException("Looked up before the cards were read.");
+    }
+
+    [Fact]
+    public async Task CancelStopsALinksWaitForTheCardsRead()
+    {
+        var landing = new TaskCompletionSource();
+        var again = new CardsReadAgain(() => landing.Task);
+        _ = again.ReadAsync();
+        using var stop = new CancellationTokenSource();
+
+        var click = again.ThenAsync(() => 1, () => { }, stop.Token);
+        stop.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => click);
+        landing.SetResult();
+        Assert.Equal(1, await again.ThenAsync(() => 1, () => { }, CancellationToken.None));
+    }
+
+    // Cancel stops the wait for the read made once more as well (M3 of fix round 15's re-review), and that read's failure, which
+    // nobody waits for then, is no error of Loadout's own for its error file.
+    [Fact]
+    public async Task CancelStopsALinksWaitForTheSecondReadWhoseFailureIsNobodysThen()
+    {
+        const string Failure = "The PS2 didn't answer the second read.";
+        var unobserved = 0;
+        void Count(object? sender, UnobservedTaskExceptionEventArgs e)
+        {
+            if (e.Exception.InnerExceptions.Any(inner => inner.Message == Failure))
+            {
+                Interlocked.Increment(ref unobserved);
+                e.SetObserved();
+            }
+        }
+
+        TaskScheduler.UnobservedTaskException += Count;
+        try
+        {
+            await StoppedAsync();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Assert.Equal(0, unobserved);
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= Count;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static async Task StoppedAsync()
+        {
+            var reads = 0;
+            var landing = new TaskCompletionSource();
+            var again = new CardsReadAgain(async () =>
+            {
+                if (++reads == 1)
+                {
+                    throw new LoadoutBayException("The PS2 didn't answer.");
+                }
+
+                await landing.Task;
+                throw new LoadoutBayException(Failure);
+            });
+            await Assert.ThrowsAsync<LoadoutBayException>(again.ReadAsync);
+            using var stop = new CancellationTokenSource();
+
+            var click = again.ThenAsync(() => 1, () => { }, stop.Token);
+            Assert.Equal((2, false), (reads, click.IsCompleted));
+            stop.Cancel();
+
+            // Within ten seconds, so a wait that Cancel doesn't stop fails this test rather than hang the run.
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => click.WaitAsync(TimeSpan.FromSeconds(10)));
+            landing.SetResult();
+        }
+    }
+
+    [Fact]
     public async Task EachJobThatDidItsWorkGivesItsNewsLink()
     {
         // The owner's call 4: Show memory card 2 after a copy or a move, Put it back after a delete of one save, Show in folder
@@ -570,13 +905,29 @@ public sealed class CardJobRunnerTests : IDisposable
         await RunAsync(backups, new DeleteChoice(from, [Row(kh2)], []));
         Assert.Equal(new CardNewsLink(CardNewsLinkKind.PutBack, "Put it back") { Card = Card1, Folder = Kh2Folder }, _link);
 
-        // Several deleted, or one deleted for good: Restore… puts back one save, from its backup, so none.
+        // Several deleted, each backed up first: Put them back, each from the backup the delete made, in the order deleted (the
+        // owner's call "Put back several"). One deleted for good has no backup: with one other backed up, or alone, none.
         (_, from) = Card(Card1, CardKind.Ps2Slot, 3000, kh2, ffx);
         await RunAsync(backups, new DeleteChoice(from, [Row(kh2), Row(ffx)], []));
-        Assert.Null(_link);
+        Assert.Equal((CardNewsLinkKind.PutThemBack, "Put them back", Card1, null), (_link?.Kind, _link?.Label, _link?.Card, _link?.Folder));
+        Assert.Equal([(Kh2Folder, kh2.ContentHash), (FfxFolder, ffx.ContentHash)], _link!.Saves);
         var holding = WithFolder(Save(FfxFolder, Ffx, 412));
+        (_, from) = Card(Card1, CardKind.Ps2Slot, 3000, kh2, holding);
+        await RunAsync(backups, new DeleteChoice(from, [Row(kh2)], [Row(holding)]));
+        Assert.Null(_link);
         (_, from) = Card(Card1, CardKind.Ps2Slot, 3000, holding);
         await RunAsync(backups, new DeleteChoice(from, [], [Row(holding)]));
+        Assert.Null(_link);
+
+        // A save known to be incomplete, whose backup never goes back on a card, isn't among them, and of two, one such leaves
+        // no link (the calls review's M3).
+        var part = Save(Sh2Folder, Sh2, 300);
+        backups.MarkIncomplete(part);
+        (_, from) = Card(Card1, CardKind.Ps2Slot, 3000, kh2, part, ffx);
+        await RunAsync(backups, new DeleteChoice(from, [Row(kh2), Row(part), Row(ffx)], []));
+        Assert.Equal([(Kh2Folder, kh2.ContentHash), (FfxFolder, ffx.ContentHash)], _link!.Saves);
+        (_, from) = Card(Card1, CardKind.Ps2Slot, 3000, kh2, part);
+        await RunAsync(backups, new DeleteChoice(from, [Row(kh2), Row(part)], []));
         Assert.Null(_link);
 
         (_, from) = Card(Card1, CardKind.Ps2Slot, 3000, kh2);
@@ -949,7 +1300,8 @@ public sealed class CardJobRunnerTests : IDisposable
 
         Assert.Same(forGood, Assert.Single(asked));
         Assert.Equal(new CardNews(CardNewsKind.Ok, "1 save deleted from memory card 1", "3,184 KB free now. Backups on this PC has it."), news);
-        Assert.Equal<CardOp>([new DeleteSave(Kh2Folder) { Title = Kh2, BackupFile = Assert.Single(backups.Of(Kh2Folder, Card1)).File }], Assert.Single(card.Applied));
+        var kh2Backup = Assert.Single(backups.Of(Kh2Folder, Card1));
+        Assert.Equal<CardOp>([new DeleteSave(Kh2Folder) { Title = Kh2, BackupFile = kh2Backup.File, ContentHash = kh2Backup.ContentHash }], Assert.Single(card.Applied));
         Assert.Equal([FfxFolder], card.Folders);
 
         // Its yes: both go in one change, the one with a folder inside with no backup.
@@ -1483,7 +1835,8 @@ public sealed class CardJobRunnerTests : IDisposable
 
         var big = Save(FfxFolder, Ffx, 900, seed: 2);
         (_, from) = Card(Card1, CardKind.Ps2Slot, 3000, big, sh2);
-        (target, to) = Card(Card2, CardKind.Ps2Slot, 0, Save(FfxFolder, Ffx, 412), Save(Sh2Folder, Sh2, 300));
+        var there = Save(FfxFolder, Ffx, 412, seed: 3);
+        (target, to) = Card(Card2, CardKind.Ps2Slot, 0, there, Save(Sh2Folder, Sh2, 300));
         news = await RunAsync(backups, new CopyChoice(new CopyFrom(from, null), to, [Row(big), Row(sh2)], DeleteAfter: false));
 
         Assert.Equal(
@@ -1493,7 +1846,10 @@ public sealed class CardJobRunnerTests : IDisposable
                 "It's on memory card 1 as well. FINAL FANTASY X needs 901 KB, and 612 KB is free. It wasn't copied."),
             news);
         Assert.Equal([Sh2Folder, Sh2Folder], Assert.Single(target.Applied).Select(Folder));
-        Assert.Equal(Save(FfxFolder, Ffx, 412).ContentHash, target.Saves.Single(save => save.Folder == FfxFolder).ContentHash);
+        Assert.Equal(there.ContentHash, target.Saves.Single(save => save.Folder == FfxFolder).ContentHash);
+
+        // 13c's re-review, Minor 4: the save left out for room isn't backed up either.
+        Assert.DoesNotContain(backups.Of(FfxFolder, Card2), backup => backup.ContentHash == there.ContentHash);
     }
 
     [Fact]
@@ -1560,6 +1916,17 @@ public sealed class CardJobRunnerTests : IDisposable
         Assert.Equal(
             new CardNews(CardNewsKind.Error, "Nothing was restored", "KINGDOM HEARTS II was left out: another program has memory card 1 open, so the one there can't be backed up first."),
             news);
+
+        // 10c's re-review, Minor 6: a failure Loadout has no words for is said plainly, Windows' own words going to Logs.
+        (card, target) = Card(Card1, CardKind.Ps2Slot, 3000, kh2);
+        card.ReadProblems[Kh2Folder] = "Loadout couldn't read memory card 1";
+        card.CardFails = true;
+        card.WindowsSaid = "The device is not ready.";
+        news = await RunAsync(backups, new RestoreChoice(target, record));
+        Assert.Equal(
+            new CardNews(CardNewsKind.Error, "Nothing was restored", "KINGDOM HEARTS II was left out: Loadout couldn't read memory card 1, so the one there can't be backed up first."),
+            news);
+        Assert.Contains("memory card 1: The device is not ready.", _log.Recent);
         Assert.Empty(card.Applied);
     }
 
@@ -1640,6 +2007,12 @@ public sealed class CardJobRunnerTests : IDisposable
         await Assert.ThrowsAsync<ArgumentException>(() => RunAsync(backups, new CopyChoice(new CopyFrom(from, null), from, [Row(kh2)], DeleteAfter: false)));
         await Assert.ThrowsAsync<ArgumentException>(() => RunAsync(backups, new FormatChoice(from, new FormatVerdict("Loadout never formats a card that starts the PS2.", []))));
         await Assert.ThrowsAsync<ArgumentException>(() => RunAsync(backups, new RestoreChoice(to, Assert.Single(backups.Of(Kh2Folder, Card1)))));
+
+        // Put them back with one save's backup from another card among them (the calls review's M3).
+        var ffx = Save(FfxFolder, Ffx, 412);
+        backups.BackUp(ffx, Card2, null);
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => RunAsync(backups, new PutBackChoice(to, [Assert.Single(backups.Of(FfxFolder, Card2)), Assert.Single(backups.Of(Kh2Folder, Card1))])));
         Assert.Empty(source.Applied);
         Assert.Empty(source.Formats);
         Assert.Empty(target.Applied);
@@ -1769,6 +2142,15 @@ public sealed class CardJobRunnerTests : IDisposable
         var written = Assert.IsType<WriteSave>(Assert.Single(Assert.Single(target.Applied)));
         Assert.Equal((Kh2Folder, Kh2), (written.Save.Folder, written.Title));
         Assert.Empty(backups.Of(FfxFolder, Card2));
+
+        // 10c's re-review, Minor 6: the card's own read failing for a reason Loadout has no words for: plainly, Windows' to Logs.
+        (target, to) = Card(Card2, CardKind.Ps2Slot, 6100, Save(FfxFolder, Ffx, 412));
+        target.ReadProblems[FfxFolder] = "Loadout couldn't read memory card 2";
+        target.CardFails = true;
+        target.WindowsSaid = "The semaphore timeout period has expired.";
+        news = await RunAsync(backups, new CopyChoice(new CopyFrom(from, null), to, [Row(ffx)], DeleteAfter: false));
+        Assert.EndsWith("FINAL FANTASY X was left out: Loadout couldn't read memory card 2, so the one there can't be backed up first.", news.Detail, StringComparison.Ordinal);
+        Assert.Contains("memory card 2: The semaphore timeout period has expired.", _log.Recent);
     }
 
     [Fact]
@@ -2131,6 +2513,46 @@ public sealed class CardJobRunnerTests : IDisposable
         Assert.False(File.Exists(whole.File));
     }
 
+    // Final review A's M1: the whole card's backup an open format's record names isn't deleted, and the news says why.
+    [Fact]
+    public async Task AWholeCardBackupAFormatThatDidntFinishNamesIsntDeleted()
+    {
+        var backups = Backups();
+        var whole = backups.BackUpWholeCard(McChange.BuildPs2(new CardContents([], []), Local(2026, 11, 28, 9, 30)), Card1, 0, WholeCardReason.BeforeFormat);
+        _jobs.Open(
+            new CardJobRecord(0, CardJobKind.FormatRealCard, Card1, string.Empty, string.Empty, string.Empty, false, null, null, whole.File, [], [], _clock.Now),
+            null,
+            null);
+
+        var news = await RunAsync(backups, new DeleteWholeCardChoice(whole));
+
+        Assert.Equal((CardNewsKind.Error, "This backup of memory card 1 wasn't deleted"), (news.Kind, news.Headline));
+        Assert.EndsWith("is the copy from before a change that didn't finish. Loadout needs it to put the card back.", news.Detail, StringComparison.Ordinal);
+        Assert.True(File.Exists(whole.File));
+    }
+
+    // M1 of fix round 12's re-review: a format's record that waits is left as it is like a save's, and its whole-card backup
+    // can be deleted after that.
+    [Fact]
+    public async Task LeavingAFormatsRecordThatWaitsLetsItsBackupBeDeleted()
+    {
+        var backups = Backups();
+        var whole = backups.BackUpWholeCard(McChange.BuildPs2(new CardContents([], []), Local(2026, 11, 28, 9, 30)), Card1, 0, WholeCardReason.BeforeFormat);
+        var job = _jobs.Open(
+            new CardJobRecord(0, CardJobKind.FormatRealCard, Card1, string.Empty, string.Empty, string.Empty, false, null, null, whole.File, [], [], _clock.Now),
+            null,
+            null);
+
+        var news = await RunAsync(backups, new LeaveRecordChoice(job));
+
+        Assert.Equal(new CardNews(CardNewsKind.Ok, "Memory card 1 is left as it is", "Loadout no longer checks the change that didn't finish."), news);
+        Assert.Empty(_jobs.OpenFor(Card1));
+        Assert.True(File.Exists(whole.File));
+        news = await RunAsync(backups, new DeleteWholeCardChoice(whole));
+        Assert.Equal(CardNewsKind.Ok, news.Kind);
+        Assert.False(File.Exists(whole.File));
+    }
+
     [Fact]
     public async Task NoLogLineHoldsTheConsolesKey()
     {
@@ -2277,6 +2699,139 @@ public sealed class CardJobRunnerTests : IDisposable
         Assert.EndsWith(". Check the saves backups folder in Settings.", news.Detail, StringComparison.Ordinal);
     }
 
+    // ---- Final review A, I1: a card on this PC changed while a job's question is open ----
+
+    // The final review's probe: Delete… of LOADOUT1 (backed up) and LOADOUT2 (for good); while the "for good" question is
+    // open, PCSX2 runs and the game saves LOADOUT1 anew. The yes deletes nothing: the version there was never backed up.
+    [Fact]
+    public async Task APcsx2CardChangedWhileTheForGoodQuestionIsOpenIsLeftAsItWas()
+    {
+        var (file, target) = await Pcsx2CardAsync();
+        string? newHash = null;
+
+        var news = await RunAsync(Backups(), new DeleteChoice(target, [Row(target, CardFixtureBuilder.Save1)], [Row(target, CardFixtureBuilder.Save2)]) { ForGoodQuestion = ForGoodAsked }, _ =>
+        {
+            newHash = GameSavesAnew(file);
+            return Task.FromResult<int?>(0);
+        });
+
+        AssertChangedSinceAndKept(news, file, newHash);
+    }
+
+    // The same while call 6's second question is open, after the whole card's backup.
+    [Fact]
+    public async Task APcsx2CardChangedWhileTheQuestionAfterTheWholeCardsBackupIsOpenIsLeftAsItWas()
+    {
+        var (file, target) = await Pcsx2CardAsync();
+        string? newHash = null;
+        var answers = 0;
+
+        var news = await RunAsync(
+            Backups(),
+            new DeleteChoice(target, [Row(target, CardFixtureBuilder.Save1)], [Row(target, CardFixtureBuilder.Save2)]) { ForGoodQuestion = ForGoodAsked with { Alternate = "Back up the _whole card first" } },
+            _ =>
+            {
+                if (++answers == 1)
+                {
+                    return Task.FromResult<int?>(1);
+                }
+
+                newHash = GameSavesAnew(file);
+                return Task.FromResult<int?>(0);
+            });
+
+        Assert.Equal(2, answers);
+        AssertChangedSinceAndKept(news, file, newHash);
+    }
+
+    // Format… of a card file that changes between its whole-card backup and the format: nothing is formatted.
+    [Fact]
+    public async Task APcsx2CardChangedBetweenItsBackupAndItsFormatIsntFormatted()
+    {
+        var (file, target) = await Pcsx2CardAsync();
+        string? newHash = null;
+        var runner = new CardJobRunner(Backups(), _jobs, _log, _clock)
+        {
+            TitleOf = Titles,
+            FolderShown = () => FolderShown,
+
+            // Asked just before the format, after the backup: the game saves meanwhile.
+            Pcsx2Running = () =>
+            {
+                newHash ??= GameSavesAnew(file);
+                return false;
+            },
+        };
+
+        var news = await runner.RunAsync(
+            new FormatChoice(target, new FormatVerdict(null, [])),
+            question => throw new InvalidOperationException("No question was expected: " + question.Title),
+            new InlineProgress<CardNews>(_ => { }),
+            CancellationToken.None);
+
+        AssertChangedSinceAndKept(news, file, newHash);
+    }
+
+    // F4 of fix round 12's re-review: a move from PCSX2's Mcd001 whose save the game saves anew while the target is written
+    // (minutes on the PS2) isn't deleted at its source: the version there now, never backed up, stays.
+    [Fact]
+    public async Task AMovesSourceSavedAnewWhileTheTargetIsWrittenKeepsTheNewVersion()
+    {
+        var (file, from) = await Pcsx2CardAsync();
+        var (target, to) = Card(Card2, CardKind.Ps2Slot, 6100);
+        string? newHash = null;
+        target.FailUnit = (_, _, _) =>
+        {
+            newHash ??= GameSavesAnew(file);
+            return null;
+        };
+
+        var news = await RunAsync(Backups(), new CopyChoice(new CopyFrom(from, null), to, [Row(from, CardFixtureBuilder.Save1)], DeleteAfter: true));
+
+        Assert.NotNull(newHash);
+        Assert.Equal(new CardNews(CardNewsKind.Warn, "PCSX2's Mcd001 changed since Loadout read it", "It's on memory card 2 now, but Loadout couldn't delete it from PCSX2's Mcd001. Loadout read it again and changed nothing. Check the saves and try again."), news);
+        Assert.Equal(newHash, CardImage.ReadSaves(File.ReadAllBytes(file), [CardFixtureBuilder.Save1])[0].Save!.ContentHash);
+    }
+
+    // The "for good" question a Delete… of a readable and an unreadable save asks.
+    private static CardQuestion ForGoodAsked => new("Delete for good?", "body", CardQuestionKind.Warn, true, true, "_Delete for good", "_Cancel");
+
+    // PCSX2's Mcd001 holding the fixture's saves, and its target as the tab read it.
+    private async Task<(string File, CardTarget Target)> Pcsx2CardAsync()
+    {
+        var file = Path.Combine(_root, "Mcd001.ps2");
+        File.WriteAllBytes(file, CardFixtureBuilder.Saves);
+        var source = new CardSource(CardSourceKind.Pcsx2, file, "Mcd001", "PCSX2 Mcd001", "PCSX2's Mcd001");
+        var card = new ImageFileCard(file, source, CardKind.Pcsx2File, () => false, readOnly: false);
+        return (file, new CardTarget(card, await card.ReadAsync(CancellationToken.None), "PCSX2's Mcd001", null, []));
+    }
+
+    private static SaveRow Row(CardTarget target, string folder) => target.Read.Saves.Single(row => row.Folder == folder);
+
+    // The game saves LOADOUT1 anew in the card's file, as PCSX2 would; gives the new version's ContentHash.
+    private static string GameSavesAnew(string file)
+    {
+        var image = File.ReadAllBytes(file);
+        var save = CardImage.ReadSaves(image, [CardFixtureBuilder.Save1])[0].Save!;
+        var changed = save with { Files = [.. save.Files.Select(each => each with { Data = [.. each.Data.Select(b => (byte)(b ^ 0x5A))] })] };
+        File.WriteAllBytes(file, CardImage.Change(image, [new DeleteSave(CardFixtureBuilder.Save1), new WriteSave(changed)]).Image);
+        return changed.ContentHash;
+    }
+
+    // The job's "changed since" news, the card file as the game left it: the new version there, LOADOUT2 too.
+    private static void AssertChangedSinceAndKept(CardNews news, string file, string? newHash)
+    {
+        Assert.Equal(
+            new CardNews(CardNewsKind.Warn, "PCSX2's Mcd001 changed since Loadout read it", "Loadout read it again and changed nothing. Check the saves and try again."),
+            news);
+        var image = File.ReadAllBytes(file);
+        Assert.Equal(newHash, CardImage.ReadSaves(image, [CardFixtureBuilder.Save1])[0].Save!.ContentHash);
+        Assert.NotNull(CardImage.ReadSaves(image, [CardFixtureBuilder.Save2])[0].Save);
+    }
+
+    // The one backup of a save from a card (memory card 1 when none is given).
+    private static SaveBackupRecord Single(SaveBackups backups, string folder, CardSource? source = null) => Assert.Single(backups.Of(folder, source ?? Card1));
+
     // Backups on this PC in the test's folder, or in the one given.
     private SaveBackups Backups(string? folder = null) =>
         new(_store, _jobs, () => folder ?? Path.Combine(_root, "PS2 Saves"), Titles, _clock);
@@ -2345,6 +2900,9 @@ public sealed class CardJobRunnerTests : IDisposable
         /// <summary>True when the problems in <see cref="ReadProblems"/> are the card's own read failing (SaveRead.CardFailed).</summary>
         public bool CardFails { get; set; }
 
+        /// <summary>Windows' own words for the card's read failing, for Logs (SaveRead.WindowsSaid).</summary>
+        public string? WindowsSaid { get; set; }
+
         public List<IReadOnlyList<CardOp>> Applied { get; } = [];
 
         public List<string?> Formats { get; } = [];
@@ -2396,7 +2954,7 @@ public sealed class CardJobRunnerTests : IDisposable
                 ct.ThrowIfCancellationRequested();
                 var save = Saves.FirstOrDefault(each => each.Folder == folder);
                 await eachSave(
-                    ReadProblems.TryGetValue(folder, out var problem) ? new SaveRead(folder, null, problem) { CardFailed = CardFails }
+                    ReadProblems.TryGetValue(folder, out var problem) ? new SaveRead(folder, null, problem) { CardFailed = CardFails, WindowsSaid = WindowsSaid }
                     : ReadNothing.Contains(folder) ? new SaveRead(folder, null, null)
                     : save is null ? new SaveRead(folder, null, "It isn't on the card.")
                     : save.Folders.Count > 0 ? new SaveRead(folder, null, CardTexts.HoldsFolder)

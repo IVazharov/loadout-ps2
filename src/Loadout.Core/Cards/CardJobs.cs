@@ -142,6 +142,42 @@ public sealed class CardJobs(SaveBackupStore store, string dataFolder)
         }
     }
 
+    /// <summary>
+    /// Keeps a waiting record's save's folder as listed when the put-right noted what it holds as incomplete
+    /// (<see cref="CardJobRecord.NotedListing"/>), so it isn't read again while it lists the same. A listing that can't be kept
+    /// is left: the folder is read again at the next Connect.
+    /// </summary>
+    public void NoteListing(CardJobRecord job, string listing)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(listing);
+        try
+        {
+            store.NoteListing(job.Id, listing);
+        }
+        catch (SqliteException)
+        {
+            // Read again next time.
+        }
+    }
+
+    /// <summary>
+    /// Keeps how the job saw its change of a memory card end, its record staying (<see cref="CardJobRecord.Ended"/>), so the
+    /// next Connect names that cause alone. One that can't be kept is left: it names each cause there can be.
+    /// </summary>
+    public void NoteEnded(CardJobRecord job, CardJobEnd end)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        try
+        {
+            store.NoteEnded(job.Id, end);
+        }
+        catch (SqliteException)
+        {
+            // Told as any cut.
+        }
+    }
+
     /// <summary>The jobs under way on this card (<see cref="CardSource.Is"/>), oldest first; none for a card Loadout doesn't know.</summary>
     public IReadOnlyList<CardJobRecord> OpenFor(CardSource source)
     {

@@ -78,6 +78,8 @@ public sealed class Pcsx2FolderCard(string folder, CardSource source, Func<bool>
     private const string Unformatted = "PCSX2's folder card isn't formatted.";
     private const string NotThere = "A save the change deletes isn't on the card.";
     private const string ThereAlready = "A save the change writes is on the card already.";
+    private const string ChangedSince = "A save the change deletes isn't the one backed up.";
+    private const string CardChangedSince = "The card isn't the one backed up.";
     private const string NotOnCard = "The save isn't on the card.";
     private const string TwoOfName = "Two saves on the card have that name.";
     private const string FolderInside = "A save with a folder inside is copied only with its whole card.";
@@ -187,7 +189,10 @@ public sealed class Pcsx2FolderCard(string folder, CardSource source, Func<bool>
     /// <paramref name="backupFile"/> isn't needed. Throws <see cref="CardChangedException"/> while PCSX2 runs (asked again
     /// before the superblock takes its place), for a card gone, and with the reason when it can't be formatted now.
     /// </summary>
-    public Task FormatAsync(string? backupFile, CancellationToken ct) => Task.Run(Format, ct);
+    public Task FormatAsync(string? backupFile, CancellationToken ct) => FormatAsync(backupFile, null, ct);
+
+    /// <summary>As the other, only while the card's files are as its whole read listed them in <paramref name="sign"/> (final review A's I1).</summary>
+    public Task FormatAsync(string? backupFile, string? sign, CancellationToken ct) => Task.Run(() => Format(sign), ct);
 
     /// <summary>
     /// Why PCSX2's folder card can't hold a save named <paramref name="folder"/> with <paramref name="files"/> (names a byte a
@@ -619,11 +624,11 @@ public sealed class Pcsx2FolderCard(string folder, CardSource source, Func<bool>
             switch (ops[i])
             {
                 case DeleteSave delete when i + 1 < ops.Count && ops[i + 1] is WriteSave write && write.Save.Folder == delete.Folder:
-                    units.Add(new Unit(TitleOf(write, delete), delete.Folder, write.Save));
+                    units.Add(new Unit(TitleOf(write, delete), delete.Folder, write.Save) { DeleteHash = delete.ContentHash });
                     i++;
                     break;
                 case DeleteSave delete:
-                    units.Add(new Unit(TitleOf(null, delete), delete.Folder, null));
+                    units.Add(new Unit(TitleOf(null, delete), delete.Folder, null) { DeleteHash = delete.ContentHash });
                     break;
                 case WriteSave write:
                     units.Add(new Unit(TitleOf(write, null), null, write.Save));
@@ -987,7 +992,7 @@ public sealed class Pcsx2FolderCard(string folder, CardSource source, Func<bool>
                 }
             }
 
-            return new WholeRead(McChange.BuildPs2(new CardContents(saves, []), Clock.GetUtcNow()), scan.Folders.Count, unread);
+            return new WholeRead(McChange.BuildPs2(new CardContents(saves, []), Clock.GetUtcNow()), scan.Folders.Count, unread) { Sign = Fingerprint() };
         }
     }
 
@@ -1124,7 +1129,7 @@ public sealed class Pcsx2FolderCard(string folder, CardSource source, Func<bool>
     }
 
     // The card's folder of each save a change deletes, once each change is checked against the card as it is now: a save to
-    // delete there, one to write not there (but for a replace), with no folder inside, a name the card holds and that no other
+    // delete there and, when the job backed it up, still the one it backed up, one to write not there (but for a replace), with no folder inside, a name the card holds and that no other
     // save there takes on this PC, and room for it.
     private static Dictionary<string, string> Check(List<Unit> units, CardScan scan)
     {
@@ -1153,6 +1158,13 @@ public sealed class Pcsx2FolderCard(string folder, CardSource source, Func<bool>
                 if (!present.Remove(deleted, out var there))
                 {
                     throw new CardChangedException(NotThere);
+                }
+
+                // Final review A's I1: the save deleted or replaced must still be the one the job backed up.
+                if (unit.DeleteHash is { } hash
+                    && !string.Equals(ReadFolder(there.Path, Path.GetFileName(there.Path)).Save?.ContentHash, hash, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new CardChangedException(ChangedSince);
                 }
 
                 places[deleted] = there.Path;
@@ -1282,7 +1294,7 @@ public sealed class Pcsx2FolderCard(string folder, CardSource source, Func<bool>
         DeleteTree(aside);
     }
 
-    private void Format()
+    private void Format(string? sign)
     {
         if (Holds())
         {
@@ -1292,6 +1304,10 @@ public sealed class Pcsx2FolderCard(string folder, CardSource source, Func<bool>
         lock (_gate)
         {
             Tidy(putBack: true);
+            if (sign is not null && Fingerprint() != sign)
+            {
+                throw new CardChangedException(CardChangedSince);
+            }
             CardScan scan;
             try
             {
@@ -1408,6 +1424,10 @@ public sealed class Pcsx2FolderCard(string folder, CardSource source, Func<bool>
     // A look at the card's files before a read (Look): their fingerprint, and whether PCSX2 holds any of them (H1).
     private sealed record Looked(string Hash, bool Held);
 
-    // One save's change: its title, the save it deletes, and the save it writes (both for a replace).
-    private sealed record Unit(string Title, string? Delete, SaveContent? Write);
+    // One save's change: its title, the save it deletes, and the save it writes (both for a replace); the ContentHash the
+    // save it deletes must have, as the job backed it up.
+    private sealed record Unit(string Title, string? Delete, SaveContent? Write)
+    {
+        public string? DeleteHash { get; init; }
+    }
 }

@@ -285,6 +285,27 @@ public sealed class SaveExportTests : IDisposable
     }
 
     [Fact]
+    public async Task AChangeWindowsRefusesInAFolderSaysItsPermissionsMayNotAllowIt()
+    {
+        // 10c's re-review, Minor 8: a new file Windows doesn't let Loadout make is the folder's refusal, likelier its rights
+        // than a read-only file or another program.
+        _afterExport = _ => throw new UnauthorizedAccessException("Access to the path is denied.");
+        var card = Card(Card1, CardKind.Ps2Slot, Save(Kh2Folder, Kh2));
+
+        var folder = await ExportAsync(card, new ExportPlace(Out, IsFolder: true));
+        Assert.Equal(
+            "Loadout couldn't write KINGDOM HEARTS II to My saves: Windows doesn't let Loadout change My saves: its permissions may not allow it. Nothing was exported.",
+            folder.Detail);
+
+        // Save As to a new file: the folder it goes in.
+        var file = await ExportAsync(card, new ExportPlace(Path.Combine(Out, "kh2.psu"), IsFolder: false));
+        Assert.Equal(
+            "Loadout couldn't write KINGDOM HEARTS II to kh2.psu: Windows doesn't let Loadout change My saves: its permissions may not allow it. Nothing was exported.",
+            file.Detail);
+        Assert.Empty(Directory.GetFiles(Out));
+    }
+
+    [Fact]
     public async Task TheSavesWrittenBeforeAFailureStayAndAreSaid()
     {
         var written = 0;
@@ -461,8 +482,9 @@ public sealed class SaveExportTests : IDisposable
         var drag = new SaveDrag(Drags, _backups, _clock);
         var files = await drag.WriteAsync(card.Card, rows, CancellationToken.None);
         var folder = Path.GetDirectoryName(files[0])!;
-        var copy = new TaskCompletionSource();
-        var gone = drag.Ended(files, dropped: true, copy.Task);
+        var drop = new AsyncDrop();
+        drop.Start();
+        var gone = drag.Ended(files, dropped: true, drop);
         Directory.SetCreationTimeUtc(folder, _clock.Now.UtcDateTime);
 
         _clock.Now += SaveDrag.Keep + TimeSpan.FromHours(1);
@@ -472,17 +494,108 @@ public sealed class SaveExportTests : IDisposable
         Assert.False(gone.IsCompleted);
         await drag.Ended(next, dropped: false);
 
-        copy.SetResult();
-        await gone;
+        drop.End();
+        await gone.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.False(Directory.Exists(folder));
 
-        // A copy that failed ends too.
+        // Tester K's K1: File Explorer says it by the effect it performed, set on its own thread once its copy ended, done,
+        // skipped or not; never by EndOperation. Its files go then, at once.
         files = await drag.WriteAsync(card.Card, rows, CancellationToken.None);
-        var failed = new TaskCompletionSource();
-        gone = drag.Ended(files, dropped: true, failed.Task);
-        failed.SetException(new IOException("The copy stopped."));
-        await gone;
+        drop = new AsyncDrop();
+        drop.Start();
+        drop.SetData("Logical Performed DropEffect");
+        gone = drag.Ended(files, dropped: true, drop);
+        Assert.True(File.Exists(files[0]));
+        drop.SetData(AsyncDrop.PerformedDropEffect);
+        await gone.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.False(Directory.Exists(Path.GetDirectoryName(files[0])));
+    }
+
+    [Fact]
+    public async Task FilesStillHeldAMomentAfterTheTargetSaidItsCopyEndedGoOnceLetGo()
+    {
+        // Tester K's K1: the files go once the target said its copy ended, also when a program (File Explorer closing its
+        // handles, or a scanner) still holds one a moment then.
+        var card = Card(Mcd001, CardKind.Pcsx2File, Save(Kh2Folder, Kh2));
+        var rows = SaveList.OfCard(card.Read, CardKind.Pcsx2File, Titles);
+        var drag = new SaveDrag(Drags, _backups, _clock);
+        var files = await drag.WriteAsync(card.Card, rows, CancellationToken.None);
+        var drop = new AsyncDrop();
+        drop.Start();
+        var gone = drag.Ended(files, dropped: true, drop);
+        var held = new FileStream(files[0], FileMode.Open, FileAccess.Read, FileShare.Read);
+        drop.SetData(AsyncDrop.PerformedDropEffect);
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+        Assert.True(File.Exists(files[0]));
+
+        await held.DisposeAsync();
+        await gone.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(files[0])));
+    }
+
+    [Fact]
+    public async Task ACopyTheTargetStartsAfterTheDragWasOverKeepsItsFilesUntilItEnds()
+    {
+        // Minor 4 of round 10b's review: a target may start its copy on its own thread after Windows' drag returned, from its
+        // copy's thread. The ten minutes' clean-up doesn't take the files of a copy under way, and they go as it ends.
+        var card = Card(Mcd001, CardKind.Pcsx2File, Save(Kh2Folder, Kh2));
+        var rows = SaveList.OfCard(card.Read, CardKind.Pcsx2File, Titles);
+        var drag = new SaveDrag(Drags, _backups, _clock);
+        var files = await drag.WriteAsync(card.Card, rows, CancellationToken.None);
+        var folder = Path.GetDirectoryName(files[0])!;
+        Directory.SetCreationTimeUtc(folder, _clock.Now.UtcDateTime);
+        var drop = new AsyncDrop();
+        var gone = drag.Ended(files, dropped: true, drop);
+
+        drop.Start();
+        _clock.Now += SaveDrag.Keep + TimeSpan.FromHours(1);
+        drag.Clean();
+        Assert.True(File.Exists(files[0]));
+        Assert.False(gone.IsCompleted);
+
+        drop.SetData(AsyncDrop.PerformedDropEffect);
+        await gone.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(Directory.Exists(folder));
+
+        // One that never started is a target that copied as the drop was made: its files go once the ten minutes are over.
+        files = await drag.WriteAsync(card.Card, rows, CancellationToken.None);
+        folder = Path.GetDirectoryName(files[0])!;
+        Directory.SetCreationTimeUtc(folder, _clock.Now.UtcDateTime);
+        gone = drag.Ended(files, dropped: true, new AsyncDrop());
+        drag.Clean();
+        Assert.True(File.Exists(files[0]));
+        _clock.Now += SaveDrag.Keep;
+        drag.Clean();
+        Assert.False(Directory.Exists(folder));
+        Assert.False(gone.IsCompleted);
+    }
+
+    [Fact]
+    public void ACleanUpLeavesAFolderWhoseFileAnotherProgramHoldsOpen()
+    {
+        // Minor 5 of round 10b's review: a Loadout started again doesn't know the drops File Explorer still copies; a folder
+        // whose file another program has open waits for the next time, also when that program lets it be deleted.
+        var folder = Path.Combine(Drags, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var file = Path.Combine(folder, "BASLUS-21005KH2S00 · 2026-11-27 14.05.psu");
+        File.WriteAllText(file, "a save");
+        var free = Path.Combine(Drags, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(free);
+        File.WriteAllText(Path.Combine(free, "kh2.psu"), "a save");
+        foreach (var old in new[] { folder, free })
+        {
+            Directory.SetCreationTimeUtc(old, Now.UtcDateTime.AddDays(-2));
+        }
+
+        using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            new SaveDrag(Drags, _backups, _clock).Clean();
+            Assert.Equal("a save", File.ReadAllText(file));
+            Assert.False(Directory.Exists(free));
+        }
+
+        new SaveDrag(Drags, _backups, _clock).Clean();
+        Assert.False(Directory.Exists(folder));
     }
 
     [Fact]

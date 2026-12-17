@@ -130,7 +130,10 @@ public static class CutShort
         }
 
         var name = SetupSaver.NameOf(path);
-        var content = listing.Has(name) ? await SetupSaver.ReadOrNullAsync(bay, path, cancellationToken).ConfigureAwait(false) : null;
+
+        // As far as it reads, at the second try when the first is short: a write to a memory card cut short may leave a file
+        // listed longer than it reads, which is what this looks for.
+        var content = listing.File(name) is { } there ? await SetupSaver.ReadOrNullAsync(bay, path, there.Size, whole: false, cancellationToken).ConfigureAwait(false) : null;
         var sha = content is null ? null : SetupSaver.Sha256(content);
 
         // Only this PS2's copies, by its console key (the note's when its Loadout Bay gives none): another PS2's file of
@@ -164,8 +167,11 @@ public static class CutShort
         // What to restore: with the note's own save on record, the backup when it has that save's copy's SHA-256 (Loadout
         // Bay made the old file the backup), else the own copy; a backup with other bytes is an older save's, or one cut
         // short, even at a line's end. Then, as the best there is, the backup when its kind reads it whole (a card can
-        // leave one empty, or cut short while the old file was copied to it), then the newest other copy so read.
-        var bak = hasBak ? await SetupSaver.ReadOrNullAsync(bay, path + ".bak", cancellationToken).ConfigureAwait(false) : null;
+        // leave one empty, or cut short while the old file was copied to it), then the newest other copy so read. A backup that
+        // reads less far than it lists is none.
+        var listedBak = listing.File(name + ".bak");
+        var bak = listedBak is null ? null : await SetupSaver.ReadOrNullAsync(bay, path + ".bak", listedBak.Size, whole: false, cancellationToken).ConfigureAwait(false);
+        bak = bak is not null && bak.Length < listedBak!.Size ? null : bak;
         var ownCopy = own is null ? null : copies.FirstOrDefault(copy => copy.Saved == own.Saved);
         var ownBytes = ownCopy is null ? null : SetupRestore.Bytes(ownCopy);
         var restore =

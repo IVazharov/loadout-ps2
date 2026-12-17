@@ -89,7 +89,10 @@ _Static_assert(MAX_REPLY_BYTES >= PATHS_CHUNK_MAX && MAX_REPLY_BYTES >= 8 + PATH
 #define FILE_FIELDS_BYTES (4 + FILES_NAME_BYTES)
 
 static int listener = -1;
-static u8 request[MAX_REQUEST_BYTES];
+// At a 64-byte boundary, so a chunk for a memory card goes to the card's driver in the same pieces in every build
+// (PATHS_CARD_FIRST_PIECE).
+static u8 request[MAX_REQUEST_BYTES] __attribute__((aligned(64)));
+_Static_assert(64 - (PATHS_FIELDS_BYTES + 4) % 64 == PATHS_CARD_FIRST_PIECE, "A PATH_WRITE's first piece on a memory card.");
 // The reply header and payload go out in one send, so a small reply does not
 // wait for the PC to acknowledge the header first.
 static u8 reply[HEADER_BYTES + MAX_REPLY_BYTES];

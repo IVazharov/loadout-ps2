@@ -14,6 +14,10 @@ internal static class CardImage
 
     private const string ThereAlready = "A save the change writes is on the card already.";
 
+    private const string ChangedSince = "A save the change deletes isn't the one backed up.";
+
+    private const string CardChangedSince = "The card isn't the one backed up.";
+
     /// <summary>Why a file larger than a card isn't read.</summary>
     internal const string TooLarge = "The file is larger than a memory card.";
 
@@ -168,6 +172,16 @@ internal static class CardImage
         return [.. folders.Select(folder => ReadSave(card, folder))];
     }
 
+    /// <summary>A card file's <see cref="WholeRead.Sign"/>: its SHA-256, lower-case hex.</summary>
+    internal static string Sign(byte[] file) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(file));
+
+    /// <summary>
+    /// The card file as it is now, when it is still the one <paramref name="sign"/> was made of (null: any); else throws
+    /// <see cref="CardChangedException"/>, as it changed after its whole read (final review A's I1).
+    /// </summary>
+    internal static byte[] Still(byte[] file, string? sign) =>
+        sign is null || string.Equals(Sign(file), sign, StringComparison.OrdinalIgnoreCase) ? file : throw new CardChangedException(CardChangedSince);
+
     /// <summary>A card image as it is for its whole-card backup, with its top folders counted (none for a file that isn't a card).</summary>
     internal static WholeRead Whole(byte[] file)
     {
@@ -187,7 +201,8 @@ internal static class CardImage
     /// <summary>
     /// The card after <paramref name="ops"/> (<see cref="McChange.Apply"/>), when it may be changed and is as it was read.
     /// Throws <see cref="CardChangedException"/> for a card that is only read now (<see cref="Writable"/>), a save to delete
-    /// that isn't there, and a save to write that is there already (a replace deletes it first);
+    /// that isn't there, or whose contents aren't its <see cref="DeleteSave.ContentHash"/> (the one backed up), and a save
+    /// to write that is there already (a replace deletes it first);
     /// <see cref="CardNoRoomException"/> for a save that doesn't fit, with the room it needs and the room free when its turn
     /// comes; <see cref="McChangeException"/> for any other change <see cref="McChange"/> refuses.
     /// </summary>
@@ -209,6 +224,13 @@ internal static class CardImage
                 case WriteSave write when !names.TryAdd(write.Save.Folder, true):
                     throw new CardChangedException(ThereAlready);
             }
+        }
+
+        // Final review A's I1: a save deleted or replaced must still be the one the job backed up.
+        if (ops.OfType<DeleteSave>().FirstOrDefault(delete => delete.ContentHash is { } hash
+            && !string.Equals(ReadSaves(file, [delete.Folder])[0].Save?.ContentHash, hash, StringComparison.OrdinalIgnoreCase)) is not null)
+        {
+            throw new CardChangedException(ChangedSince);
         }
 
         try
@@ -250,7 +272,7 @@ internal static class CardImage
         return McChange.Format(file, now);
     }
 
-    // The card, when it may be changed: one that reads, whose check passes, and isn't a multi-install before its gate.
+    // The card, when it may be changed: one that reads, whose check passes, and isn't a multi-install while its gate is shut.
     private static McImage Writable(byte[] file)
     {
         McImage card;

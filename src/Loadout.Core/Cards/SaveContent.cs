@@ -81,7 +81,15 @@ public abstract record CardOp
 }
 
 /// <summary>Deletes a save, a folder in the card's root, with everything in it.</summary>
-public sealed record DeleteSave(string Folder) : CardOp;
+public sealed record DeleteSave(string Folder) : CardOp
+{
+    /// <summary>
+    /// The <see cref="SaveContent.ContentHash"/> of the save as the job backed it up; null for one deleted for good, or
+    /// with no backup of its own. A card on this PC refuses the delete, or the replace, when the save there now hashes
+    /// otherwise (<see cref="CardChangedException"/>, nothing changed): it changed while the job asked (final review A's I1).
+    /// </summary>
+    public string? ContentHash { get; init; }
+}
 
 /// <summary>Writes a save as a new folder in the card's root. A save is replaced by a <see cref="DeleteSave"/> of its folder first.</summary>
 public sealed record WriteSave(SaveContent Save) : CardOp

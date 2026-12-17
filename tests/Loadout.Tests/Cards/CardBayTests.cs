@@ -61,6 +61,7 @@ public sealed class CardBayTests : IDisposable
     [InlineData(CardCommand.Delete)]
     [InlineData(CardCommand.AddFromFile)]
     [InlineData(CardCommand.Format)]
+    [InlineData(CardCommand.WayOut)]
     public void AJobOnACardNeedsLoadoutBayAtItsPressWhenItsCardDoes(CardCommand command)
     {
         Assert.All(Ps2s, card => Assert.True(CardBay.AtPress(command, card), card.Card.Source.Name));
@@ -73,7 +74,6 @@ public sealed class CardBayTests : IDisposable
     [Theory]
     [InlineData(CardCommand.DeleteBackups)]
     [InlineData(CardCommand.DeleteThisBackup)]
-    [InlineData(CardCommand.WayOut)]
     [InlineData(CardCommand.Eject)]
     [InlineData(CardCommand.OpenFolder)]
     [InlineData(CardCommand.ShowInFolder)]
@@ -120,6 +120,7 @@ public sealed class CardBayTests : IDisposable
             Assert.Equal(needs, CardBay.Needs(new DeleteChoice(card, saves, saves)));
             Assert.Equal(needs, CardBay.Needs(new FormatChoice(card, new FormatVerdict(null, []))));
             Assert.Equal(needs, CardBay.Needs(new RestoreChoice(card, Record(card.Card.Source))));
+            Assert.Equal(needs, CardBay.Needs(new PutBackChoice(card, [Record(card.Card.Source)])));
         }
 
         // Backups on this PC's own deletes and the ways out change only this PC.

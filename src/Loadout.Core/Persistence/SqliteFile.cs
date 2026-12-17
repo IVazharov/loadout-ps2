@@ -10,6 +10,12 @@ namespace Loadout.Persistence;
 internal static class SqliteFile
 {
     /// <summary>
+    /// Set by Loadout's own tests alone, which make a database each, and thousands a run: nothing is flushed to the disk then, so
+    /// a PC that goes off could leave such a file broken. Loadout itself keeps SQLite's own, which survives that.
+    /// </summary>
+    internal static bool UnflushedForTests { get; set; }
+
+    /// <summary>
     /// Validates the path, creates its folder, runs <paramref name="schema"/>, and
     /// returns the connection string for <see cref="Open"/>.
     /// </summary>
@@ -42,6 +48,11 @@ internal static class SqliteFile
         var connection = new SqliteConnection(connectionString);
         connection.Open();
         Execute(connection, "PRAGMA busy_timeout = 2000;");
+        if (UnflushedForTests)
+        {
+            Execute(connection, "PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY;");
+        }
+
         return connection;
     }
 

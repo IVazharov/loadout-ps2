@@ -309,12 +309,14 @@ public static class SetupSaver
 
     internal static bool SameBytes(byte[]? a, byte[]? b) => a is null ? b is null : b is not null && a.AsSpan().SequenceEqual(b);
 
-    // A file's bytes, read through Loadout Bay; null when it isn't there.
-    internal static async Task<byte[]?> ReadOrNullAsync(LoadoutBayClient bay, string path, CancellationToken cancellationToken)
+    // A file's bytes, read through Loadout Bay, once more when they end before the size it should have (listed, or sent); null
+    // when it isn't there. Whole: one short again is the PS2's read error (WholeFile); else it is given as it reads, for a
+    // caller that compares it with what it should be.
+    internal static async Task<byte[]?> ReadOrNullAsync(LoadoutBayClient bay, string path, long size, bool whole, CancellationToken cancellationToken)
     {
         try
         {
-            return await bay.ReadPathAsync(path, cancellationToken).ConfigureAwait(false);
+            return await (whole ? WholeFile.ReadAsync(bay, path, size, cancellationToken) : Ps2CardReader.ReadFileAsync(bay, path, size, cancellationToken)).ConfigureAwait(false);
         }
         catch (LoadoutBayException ex) when (ex.Status == BayWire.StatusNotFound)
         {
@@ -343,10 +345,13 @@ public static class SetupSaver
     /// <summary>What a folder's listing found; names match as the device matches them (the stick's in any case).</summary>
     internal sealed record Listing(string Folder, IReadOnlyList<BayPathEntry> Entries, bool Missing, bool Gone)
     {
-        public bool Has(string name)
+        public bool Has(string name) => File(name) is not null;
+
+        /// <summary>The file of that name as listed, or null for none.</summary>
+        public BayPathEntry? File(string name)
         {
             var comparison = Folder.StartsWith("mass", StringComparison.OrdinalIgnoreCase) ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            return Entries.Any(entry => !entry.IsFolder && string.Equals(entry.Name, name, comparison));
+            return Entries.FirstOrDefault(entry => !entry.IsFolder && string.Equals(entry.Name, name, comparison));
         }
     }
 
@@ -648,7 +653,7 @@ public static class SetupSaver
                 foreach (var (path, content) in files)
                 {
                     at = path;
-                    if (!SameBytes(await ReadOrNullAsync(bay, path, CancellationToken.None).ConfigureAwait(false), content))
+                    if (!SameBytes(await ReadOrNullAsync(bay, path, content.LongLength, whole: false, CancellationToken.None).ConfigureAwait(false), content))
                     {
                         return End(SaveOutcome.Failed, Named(path) + " doesn't read back as Loadout Bay wrote it.", path);
                     }
@@ -771,7 +776,7 @@ public static class SetupSaver
             }
 
             var name = NameOf(path);
-            var content = listing.Has(name) ? await ReadOrNullAsync(bay, path, cancellationToken).ConfigureAwait(false) : null;
+            var content = listing.File(name) is { } there ? await ReadOrNullAsync(bay, path, there.Size, whole: true, cancellationToken).ConfigureAwait(false) : null;
             return read.File(path) with { Content = content, HasBak = listing.Has(name + ".bak"), HasPart = listing.Has(name + ".part"), Error = null };
         }
 
@@ -926,7 +931,7 @@ public static class SetupSaver
             {
                 try
                 {
-                    var back = await ReadOrNullAsync(bay, path, CancellationToken.None).ConfigureAwait(false);
+                    var back = await ReadOrNullAsync(bay, path, content.LongLength, whole: false, CancellationToken.None).ConfigureAwait(false);
                     if (SameBytes(back, content))
                     {
                         ReadBackAsSent(path);

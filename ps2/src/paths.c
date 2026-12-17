@@ -476,6 +476,8 @@ enum guard_class paths_write_class(const struct guard_setup *setup, const struct
         take_sibling(setup, &judged[i], PATHS_BAK, &class, reason);
     }
 
+    // What is written is a file.
+    paths_file_rule(setup, path, &class, reason);
     return class;
 }
 
@@ -499,6 +501,40 @@ enum guard_class paths_delete_class(const struct guard_setup *setup, const struc
     }
 
     return class;
+}
+
+void paths_file_rule(const struct guard_setup *setup, const struct guard_path *path, enum guard_class *class,
+                     char *reason)
+{
+    char why[GUARD_REASON_MAX];
+    paths_strictest(class, reason, guard_root_file(setup, path, why, sizeof(why)), why);
+}
+
+int paths_found_rule(const struct guard_setup *setup, const struct guard_path *path, int kind, char *reason)
+{
+    enum guard_class class = GUARD_FREE;
+    if (kind == 1)
+    {
+        paths_file_rule(setup, path, &class, reason);
+    }
+
+    return class == GUARD_NEVER ? -EACCES : 0;
+}
+
+// iomanX's kind bits and folder kind (iox_stat.h FIO_S_IFMT, FIO_S_IFDIR): the console part checks they are the SDK's.
+#define MODE_KINDS 0xF000u
+#define MODE_FOLDER 0x1000u
+
+int paths_is_folder(int on_card, u32 mode)
+{
+    if (!on_card)
+    {
+        return (mode & MODE_KINDS) == MODE_FOLDER;
+    }
+
+    // iomanX converts an older driver's mode bit by bit, so its folder bit decides, with or without the link bit a
+    // copy-protected folder comes with; an entry with neither kind (a damaged card's) is a file, as MCMAN takes it.
+    return (mode & MODE_FOLDER) != 0;
 }
 
 enum guard_class paths_walk_class(const struct guard_setup *setup, const char *wire, enum guard_op op, char *reason)
@@ -687,8 +723,10 @@ int paths_exact_kind(const struct paths_fs *fs, const char *io)
         return -EINVAL;
     }
 
-    // The folder: "mc0:/", "mass0:/" or "pfs0:/" itself for a name at the root.
-    size_t length = (size_t)(slash - io) + (slash > io && slash[-1] == ':' ? 1 : 0);
+    // The folder: "mc0:/", "mass0:/" or "pfs0:/" itself for a name at the root, whose '/' follows the device's ':', the
+    // path's first; a folder on a memory card may end in a ':' of its own.
+    const char *device = strchr(io, ':');
+    size_t length = (size_t)(slash - io) + (device != NULL && slash == device + 1 ? 1 : 0);
     if (length >= sizeof(exact_folder))
     {
         return -ENAMETOOLONG;
@@ -995,7 +1033,9 @@ int paths_new_card_file(const struct guard_setup *setup, const struct guard_path
 
     // A file a launcher starts or reads, OPL's settings and every protected place keep their own way of writing: a .part,
     // the old file kept as .bak. Only a place that is nothing but the card's question takes a file straight to its name.
-    if (judge(setup, forms_of(path), GUARD_WRITE, 1, why) != GUARD_FREE)
+    enum guard_class place = judge(setup, forms_of(path), GUARD_WRITE, 1, why);
+    paths_file_rule(setup, path, &place, why);
+    if (place != GUARD_FREE)
     {
         return -EINVAL;
     }
@@ -1344,6 +1384,11 @@ int paths_tree_start(const struct guard_setup *setup, const char *text, const st
     int keep;
     memset(tree, 0, sizeof(*tree));
     tree->class = paths_delete_class(setup, path, &keep, tree->reason);
+    if (kind == 1)
+    {
+        paths_file_rule(setup, path, &tree->class, tree->reason);
+    }
+
     int written = snprintf(tree->text, sizeof(tree->text), "%s", text);
     if (written < 0 || (size_t)written >= sizeof(tree->text) || guard_format(path, tree->wire, sizeof(tree->wire)) != 0)
     {
@@ -1990,6 +2035,14 @@ int paths_setinfo_rule(const struct guard_setup *setup, const struct guard_path 
     return paths_status(paths_classify(setup, path, GUARD_WRITE, reason), flags);
 }
 
+int paths_setinfo_found(const struct guard_setup *setup, const struct guard_path *path, int kind, u32 mode, u32 flags,
+                        char *reason)
+{
+    // What was found first: a file at a multi-install card's root is Never whatever the flags say.
+    int status = paths_found_rule(setup, path, kind, reason);
+    return status < 0 ? status : paths_setinfo_rule(setup, path, mode, flags, reason);
+}
+
 int paths_setinfo_inside(const struct paths_fs *fs, const struct guard_setup *setup, const struct guard_path *path,
                          const char *io, char *reason)
 {
@@ -2052,6 +2105,9 @@ int paths_save_target(const struct guard_setup *setup, const char *start_path)
 // --- On the console ---
 
 #ifdef _EE
+
+_Static_assert(MODE_KINDS == FIO_S_IFMT && MODE_FOLDER == FIO_S_IFDIR,
+               "paths_is_folder's bits are iox_stat.h's");
 
 // "pfs0:/" or "mass0:/", a path of at most 255 bytes, and a suffix.
 #define IO_BYTES 288
@@ -2363,7 +2419,7 @@ static int io_entry(const char *folder, u32 index, char *name, size_t name_size,
         }
 
         snprintf(name, name_size, "%s", entry.name);
-        *is_folder = FIO_S_ISDIR(entry.stat.mode);
+        *is_folder = paths_is_folder(strncmp(folder, "mc", 2) == 0, entry.stat.mode);
         *size = (u64)entry.stat.hisize << 32 | entry.stat.size;
         return 1;
     }
@@ -2407,7 +2463,7 @@ static int card_kind(const char *io, u32 *size)
     {
         if (strcmp(entry.name, slash + 1) == 0)
         {
-            found = FIO_S_ISDIR(entry.stat.mode) ? 2 : 1;
+            found = paths_is_folder(1, entry.stat.mode) ? 2 : 1;
             *size = entry.stat.size;
         }
     }
@@ -2579,6 +2635,8 @@ static int io_size_so_far(int handle)
     return end < 0 ? device_status(write_io, end) : end;
 }
 
+_Static_assert(FILEXIO_DEFAULT_RW_BUFFER_SIZE == PATHS_CARD_PIECE, "fileXio's buffer is a memory card's piece.");
+
 static int io_write(int handle, const u8 *data, u32 length)
 {
     int written = fileXioWrite(handle, (void *)data, (int)length);
@@ -2749,7 +2807,7 @@ int paths_list(const char *text, u32 flags, u32 first, u8 *out, u32 *total, u32 
     iox_dirent_t entry;
     while ((result = fileXioDread(dir, &entry)) > 0)
     {
-        paths_list_add(entry.name, flags, FIO_S_ISDIR(entry.stat.mode),
+        paths_list_add(entry.name, flags, paths_is_folder(on_card(&path), entry.stat.mode),
                        entry.stat.hisize != 0 ? 0xFFFFFFFFu : entry.stat.size,
                        paths_entry_seconds(path.device, entry.stat.mtime), first, out, total, count);
     }
@@ -3117,6 +3175,12 @@ int paths_delete(const char *text, u32 flags, char *reason)
         return kind == 0 ? -ENOENT : io_status(kind);
     }
 
+    // What was found, which its path alone doesn't tell: a file at the root of a multi-install card is FreeMcBoot's.
+    if (paths_found_rule(&setup, &path, kind, reason) < 0)
+    {
+        return -EACCES;
+    }
+
     // Everything in a folder is judged before anything is deleted; a Confirm file inside keeps it as an app
     // a launcher uses, whose files and backups stay.
     const struct paths_fs *fs = access_for(&path);
@@ -3291,10 +3355,12 @@ int paths_setinfo(const char *text, u32 flags, u32 created, u32 modified, u32 mo
         return -ENOTSUP;
     }
 
+    // A Never place, a bad mode and the card's root before anything is read; the yes once the entry is found, as a file
+    // there may be Never whatever the flags say (paths_setinfo_found).
     int status = prepare(text, USE_CHANGE, &path, NULL);
     if (status == 0)
     {
-        status = paths_setinfo_rule(&setup, &path, mode, flags, reason);
+        status = paths_setinfo_rule(&setup, &path, mode, flags | PATHS_FLAG_CONFIRMED, reason);
     }
 
     if (status < 0)
@@ -3310,6 +3376,12 @@ int paths_setinfo(const char *text, u32 flags, u32 created, u32 modified, u32 mo
     if (kind <= 0)
     {
         return kind == 0 ? -ENOENT : io_status(kind);
+    }
+
+    status = paths_setinfo_found(&setup, &path, kind, mode, flags, reason);
+    if (status < 0)
+    {
+        return status;
     }
 
     // A folder's mode decides whether what it holds can be read: everything inside must be Free, on a fresh listing.

@@ -2683,9 +2683,18 @@ static void test_new_card_file(void)
     // Only on a memory card.
     expect_new_file("hdd0:+OPL/x", yes, -EINVAL);
     expect_new_file("mass0:/x", yes, -EINVAL);
+    // On a card that holds a FreeMcBoot multi-install a save's new file goes so too; FreeMcBoot's folders, a file at the
+    // card's root and OPL's settings keep their own rules.
     setup.card_multi_install[1] = 1;
-    expect_new_file("mc1:/BESLES-50000SAVE/x", yes, -EINVAL);
+    expect_new_file("mc1:/BESLES-50000SAVE/x", yes, 0);
+    expect_new_file("mc1:/BESLES-50000SAVE/x", 0, -ECANCELED);
+    expect_new_file("mc1:/x", yes, -EINVAL);
+    expect_new_file("mc1:/APPS/x", yes, -EINVAL);
+    expect_new_file("mc1:/SYS-CONF/x", yes, -EINVAL);
+    expect_new_file("mc1:/OPL/conf_opl.cfg", yes, -EINVAL);
+    expect_new_file("mc0:/x", yes, 0);
     setup.card_multi_install[1] = 0;
+    expect_new_file("mc1:/x", yes, 0);
     struct guard_path root = must_parse("mc1:/");
     expect_status("a card's root", paths_new_card_file(&setup, &root, yes, reason), -EINVAL);
     // A name Loadout Bay makes without the flag takes no escape.
@@ -2874,8 +2883,9 @@ static void test_odd_made_names(void)
     expect_made("mc1:/BESLES-50000%5BA%5D/%40%23%21", PATHS_MADE_ON_CARD, 0);
     expect_made("mc1:/BESLES-50000/caf%C3%A9", PATHS_MADE_ON_CARD, 0);
 
-    // Within the card's rules: none of ? * : " < > | \, no byte below 0x20, not "." or "..", at most 31 bytes.
-    expect_made(SAVE_FOLDER "/a%3Ab", PATHS_MADE_ON_CARD, -EINVAL);
+    // Within the card's rules: none of ? * " < > | \, no byte below 0x20, not "." or "..", at most 31 bytes; a ':' is one
+    // (test_colon_names).
+    expect_made(SAVE_FOLDER "/a%3Ab", PATHS_MADE_ON_CARD, 0);
     expect_made(SAVE_FOLDER "/a%3Cb", PATHS_MADE_ON_CARD, -EINVAL);
     expect_made(SAVE_FOLDER "/a%3Fb", PATHS_MADE_ON_CARD, -EINVAL);
     expect_made(SAVE_FOLDER "/a%5Cb", PATHS_MADE_ON_CARD, -EINVAL);
@@ -2963,7 +2973,7 @@ static void test_dotted_names(void)
     expect_made("mc1:/BESLES-50000/%2E%2e", PATHS_EXISTING, -EINVAL);
     expect_made("mc1:/../x", PATHS_EXISTING, -EINVAL);
     expect_made("mc1:/./x", PATHS_EXISTING, -EINVAL);
-    expect_made("mc1:/BESLES-50000/1%3A.", PATHS_MADE_ON_CARD, -EINVAL); // ':' and '<' stay refused
+    expect_made("mc1:/BESLES-50000/1%3A.", PATHS_MADE_ON_CARD, 0); // a ':' is taken on a card, '<' stays refused
     expect_made("mc1:/BESLES-50288C%3C.", PATHS_EXISTING, -EINVAL);
     expect_made("mc1:/BESLES-50000/ABCDEFGHIJKLMNOPQRSTUVWXYZ0123.", PATHS_MADE_ON_CARD, 0);
     expect_made("mc1:/BESLES-50000/ABCDEFGHIJKLMNOPQRSTUVWXYZ01234.", PATHS_MADE_ON_CARD, -ENAMETOOLONG);
@@ -3034,7 +3044,7 @@ static void test_dotted_names(void)
     fake_add_file("mc0:/BASLUS-20062GTA30000/1: no", 5, 3);
     expect_status("the count starts", start_tree("mc0:/BASLUS-20062GTA30000", &whole), 0);
     expect_status("the count", paths_tree_walk(&fake_card, &setup, &whole, NULL, NULL), 0);
-    check("counted, but the name with ':'", whole.files == 2 && whole.folders == 1 && whole.bytes == 107 && whole.left_out == 1);
+    check("counted, the name with ':' too", whole.files == 3 && whole.folders == 1 && whole.bytes == 112 && whole.left_out == 0);
     u8 out[2 * PATHS_ENTRY_BYTES];
     u32 total = 0;
     u32 count = 0;
@@ -3053,6 +3063,141 @@ static void test_dotted_names(void)
     expect_status("its chunk", paths_write_new(&fake_card, &file, &path, 0, data, 100), 0);
     expect_status("its commit", paths_commit_new(&fake_card, &file, &path, 100), 0);
     check("at its own name", fake_size("mc0:/BASLUS-20062GTA30000/4 'GRAND THEFT AERO'...") == 100);
+    fake_reset();
+}
+
+// Names with a ':' inside, as games make them (Tester H's H2, a PCSX2 folder card's save with such a file): a memory card's
+// driver keeps a name's bytes, so on both cards every command takes them, escaped as %3A, after the device's own ':'. The
+// stick refuses them, the disk keeps today's rule (an existing name may hold one), and a name Loadout Bay makes without the
+// new card file flag or PATH_MKDIR on a card never holds one.
+static void test_colon_names(void)
+{
+    static const char *const names[] = {"1%3A The Sicilian Gambit", "A%3AB", "%3A", "END%3A", "%3Astart"};
+    static const char *const cards[] = {"mc0:/BESLES-54135GTA30001", "mc1:/BESLES-54135GTA30001", "mc0:", "MC1:"};
+    const u32 yes = PATHS_FLAG_CONFIRMED;
+    char reason[GUARD_REASON_MAX];
+    char text[PATHS_PATH_BYTES];
+    struct guard_path path;
+
+    reset();
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+    {
+        // Read, listed, counted, deleted, given its info and renamed away as an existing name; made as a new card file and
+        // as a folder, with the card's yes as any save's file; never as a name made another way.
+        for (size_t c = 0; c < sizeof(cards) / sizeof(cards[0]); c++)
+        {
+            snprintf(text, sizeof(text), "%s/%s", cards[c], names[i]);
+            expect_made(text, PATHS_EXISTING, 0);
+            expect_made(text, PATHS_MADE_ON_CARD, 0);
+            expect_made(text, PATHS_MADE, -EINVAL);
+            path = must_decode(text);
+            check("a ':' in its bytes", strchr(path.inner, ':') != NULL);
+            expect_status("a new card file, with the yes", paths_new_card_file(&setup, &path, yes, reason), 0);
+            expect_status("a new card file, without it", paths_new_card_file(&setup, &path, 0, reason), -ECANCELED);
+            expect_judged(text, GUARD_DELETE, GUARD_CONFIRM, CARD_REASON);
+            expect_judged(text, GUARD_MKDIR, GUARD_CONFIRM, CARD_REASON);
+            expect_delete_decoded(text, GUARD_CONFIRM, 0);
+            expect_status("its info", paths_setinfo_rule(&setup, &path, 0x0007, yes, reason), 0);
+            expect_status("its info, without the yes", paths_setinfo_rule(&setup, &path, 0x0007, 0, reason), -ECANCELED);
+        }
+
+        snprintf(text, sizeof(text), "mass0:/APPS/%s", names[i]);
+        expect_made(text, PATHS_EXISTING, -EINVAL);
+        expect_made(text, PATHS_MADE_ON_CARD, -EINVAL);
+        expect_made(text, PATHS_MADE, -EINVAL);
+        snprintf(text, sizeof(text), "mass0:/%s/x", names[i]);
+        expect_made(text, PATHS_EXISTING, -EINVAL);
+        snprintf(text, sizeof(text), "hdd0:+OPL/APPS/%s", names[i]);
+        expect_made(text, PATHS_EXISTING, 0);
+        expect_made(text, PATHS_MADE_ON_CARD, -EINVAL);
+        expect_made(text, PATHS_MADE, -EINVAL);
+    }
+
+    // Unescaped, or in the device's place, it is no path on any device.
+    static const char *const unescaped[] = {"mc0:/A:B", "mc1:/SAVE/1: x", "mass0:/A:B", "hdd0:+OPL/A:B", "mc0:%3A/x",
+                                            "mc0::/x"};
+    for (size_t i = 0; i < sizeof(unescaped) / sizeof(unescaped[0]); i++)
+    {
+        expect_made(unescaped[i], PATHS_EXISTING, -EINVAL);
+        expect_made(unescaped[i], PATHS_MADE_ON_CARD, -EINVAL);
+    }
+
+    // The card's other rules stay: at most 31 bytes, the other characters it refuses, no name of dots and spaces only.
+    expect_made("mc0:/SAVE/A%3AB%3C", PATHS_EXISTING, -EINVAL);
+    expect_made("mc0:/SAVE/ABCDEFGHIJKLMNOPQRSTUVWXYZ01234%3A", PATHS_MADE_ON_CARD, -ENAMETOOLONG);
+    expect_made("mc0:/SAVE/ABCDEFGHIJKLMNOPQRSTUVWXYZ0123%3A", PATHS_MADE_ON_CARD, 0);
+    expect_made("mc0:/SAVE/x%3A.", PATHS_MADE_ON_CARD, 0);
+
+    // Each command's path goes through paths_prepare: the cards take the name, the stick doesn't.
+    steps_reset();
+    expect_status("a card's command", paths_prepare(&steps, &step_cards, &setup, "mc0:/SAVE%3A/A%3AB", PATHS_EXISTING, 1,
+                                                    &path, NULL),
+                  0);
+    check("the card's bytes", path.device == GUARD_MC0 && strcmp(path.inner, "SAVE:/A:B") == 0);
+    expect_status("the other card's", paths_prepare(&steps, &step_cards, &setup, "mc1:/SAVE%3A", PATHS_MADE_ON_CARD, 1,
+                                                    &path, NULL),
+                  0);
+    expect_status("the stick's", paths_prepare(&steps, &step_cards, &setup, "mass0:/A%3AB", PATHS_EXISTING, 1, &path, NULL),
+                  -EINVAL);
+    expect_status("a rename's new name", paths_prepare(&steps, &step_cards, &setup, "mc0:/A%3AB", PATHS_MADE, 1, &path, NULL),
+                  -EINVAL);
+
+    // Inside a protected place it is judged as any name there; a folder of a protected name with a ':' after it is another
+    // name to the card's driver, judged in its forms (its bytes, '_' for the ':').
+    setup.card_icon_exploit[0] = 1;
+    expect_judged("mc0:/BOOT/A%3AB", GUARD_WRITE, GUARD_NEVER, NULL);
+    expect_judged("mc0:/BOOT/A%3AB", GUARD_DELETE, GUARD_NEVER, NULL);
+    expect_walk_class("mc0:/BOOT/A:B", GUARD_DELETE, GUARD_NEVER);
+    path = must_decode("mc0:/BOOT/A%3AB");
+    expect_status("no new card file there", paths_new_card_file(&setup, &path, yes, reason), -EINVAL);
+    setup.card_icon_exploit[0] = 0;
+    expect_judged("mc0:/BAEXEC-SYSTEM/A%3AB", GUARD_WRITE, GUARD_NEVER, NULL);
+    expect_judged("mc1:/BAEXEC-SYSTEM/osd%3A.elf", GUARD_DELETE, GUARD_NEVER, NULL);
+    expect_walk_class("mc0:/BESLES-54135GTA30001/1: The Sicilian Gambit", GUARD_DELETE, GUARD_FREE);
+
+    // An escaped name is found by its exact bytes in its folder's listing, in a folder whose name ends in ':' too.
+    char io[PATHS_PATH_BYTES + 16];
+    fake_reset();
+    fake_add("mc0:/", 1);
+    fake_add("mc0:/SAVE:", 1);
+    fake_add_file("mc0:/SAVE:/X:Y", 10, 1);
+    fake_add_file("mc0:/X:Y", 20, 2);
+    path = must_decode("mc0:/SAVE%3A/X%3AY");
+    paths_io(&path, "", io, sizeof(io));
+    check("its place", strcmp(io, "mc0:/SAVE:/X:Y") == 0);
+    expect_status("its exact entry, in a folder ending in ':'", paths_exact_kind(&fake_card, io), 1);
+    expect_status("the folder's own", paths_exact_kind(&fake_card, "mc0:/SAVE:"), 2);
+    expect_status("one at the root", paths_exact_kind(&fake_card, "mc0:/X:Y"), 1);
+    expect_status("none of those bytes", paths_exact_kind(&fake_card, "mc0:/SAVE:/X_Y"), 0);
+
+    // PATH_TREE counts it on a card, and leaves it out on the stick; PATH_LIST gives it with all names, marked odd.
+    fake_add_file("mc0:/SAVE:/plain", 5, 3);
+    expect_status("a card's count starts", start_tree("mc0:/SAVE%3A", &whole), 0);
+    expect_status("a card's count", paths_tree_walk(&fake_card, &setup, &whole, NULL, NULL), 0);
+    check("counted on a card", whole.files == 2 && whole.bytes == 15 && whole.left_out == 0);
+    fake_add("mass0:/", 1);
+    fake_add("mass0:/T", 1);
+    fake_add_file("mass0:/T/1: no", 5, 4);
+    fake_add_file("mass0:/T/plain", 7, 5);
+    expect_status("the stick's count starts", start_tree("mass0:/T", &whole), 0);
+    expect_status("the stick's count", paths_tree_walk(&fake_fs, &setup, &whole, NULL, NULL), 0);
+    check("left out on the stick", whole.files == 1 && whole.bytes == 7 && whole.left_out == 1);
+    u8 out[PATHS_ENTRY_BYTES];
+    u32 total = 0;
+    u32 count = 0;
+    paths_list_add("1: The Sicilian Gambit", 0, 0, 10, 0, 0, out, &total, &count);
+    check("not without all names", total == 0 && count == 0);
+    paths_list_add("1: The Sicilian Gambit", PATHS_FLAG_ALL_NAMES, 0, 10, 0, 0, out, &total, &count);
+    expect_slot("with all names, odd", out, "1: The Sicilian Gambit", PATHS_ENTRY_ODD, 10, 0);
+
+    // Written straight to its own name with the new card file flag.
+    static const u8 data[30];
+    static struct paths_new_file file;
+    memset(&file, 0, sizeof(file));
+    path = must_decode("mc0:/SAVE%3A/1%3A The Sicilian Gambit");
+    expect_status("its chunk", paths_write_new(&fake_card, &file, &path, 0, data, 30), 0);
+    expect_status("its commit", paths_commit_new(&fake_card, &file, &path, 30), 0);
+    check("at its own name", fake_size("mc0:/SAVE:/1: The Sicilian Gambit") == 30);
     fake_reset();
 }
 
@@ -3186,6 +3331,244 @@ static void test_setinfo(void)
     expect_card_time("a new year in Japan", 852044400ul, 2027, 1, 1, 0, 0, 0);
 }
 
+// --- An entry's kind by its mode ---
+
+// The modes fileXio gives, as 19c's run in PCSX2 showed them: the BIOS's MCMAN is an older driver, whose mode iomanX turns
+// into its own (iox_stat.h: FIO_S_IFDIR 0x1000, FIO_S_IFREG 0x2000, FIO_S_IFLNK 0x4000, read, write and execute 0x01FF)
+// by the older kind field, FIO_SO_IFMT 0x0038, where the card's copy-protect bit 0x0008 is FIO_SO_IFLNK. A folder the card
+// keeps as 0x8427 so comes as 0x11FF, and a copy-protected one, 0x842F, as 0x51FF; a file 0x8417 as 0x21FF, 0x841F as
+// 0x61FF. A driver of iomanX's own gives 0x11FF and 0x21FF. iomanX converts every mode bit by bit, so an older driver's
+// mode never comes as it is: a mode with none of iomanX's kind bits is an entry with neither kind, as only a damaged card
+// or another tool's has, and MCMAN takes it for a file (the re-review of 19b's round 2, I1).
+#define FOLDER_MODE 0x11FFu
+#define PROTECTED_FOLDER_MODE 0x51FFu
+#define FILE_MODE 0x21FFu
+#define PROTECTED_FILE_MODE 0x61FFu
+
+static void test_entry_kinds(void)
+{
+    // On a memory card: a folder, copy-protected or not, in both formats.
+    check("a card's folder", paths_is_folder(1, FOLDER_MODE));
+    check("a card's copy-protected folder", paths_is_folder(1, PROTECTED_FOLDER_MODE));
+    check("a card's file", !paths_is_folder(1, FILE_MODE));
+    check("a card's copy-protected file", !paths_is_folder(1, PROTECTED_FILE_MODE));
+    check("an entry of neither kind is a file", !paths_is_folder(1, 0x0124) && !paths_is_folder(1, 0x01FF)
+                                                    && !paths_is_folder(1, 0x0049) && !paths_is_folder(1, 0x0000)
+                                                    && !paths_is_folder(1, 0x0027) && !paths_is_folder(1, 0x002F));
+    check("a card's folder with fewer rights", paths_is_folder(1, 0x10DB) && paths_is_folder(1, 0x1000)
+                                                   && paths_is_folder(1, 0x5000));
+    check("a card's file with fewer rights", !paths_is_folder(1, 0x2000) && !paths_is_folder(1, 0x20DB)
+                                                 && !paths_is_folder(1, 0x6000));
+    // Elsewhere as before: only iomanX's folder kind is a folder.
+    check("a folder elsewhere", paths_is_folder(0, FOLDER_MODE) && paths_is_folder(0, 0x1000));
+    check("a file elsewhere", !paths_is_folder(0, FILE_MODE) && !paths_is_folder(0, 0x4000));
+    check("not a folder elsewhere", !paths_is_folder(0, PROTECTED_FOLDER_MODE) && !paths_is_folder(0, 0x0027));
+}
+
+// --- A card that holds a FreeMcBoot multi-install ---
+
+#define MULTI_ROOT                                                                                                     \
+    "FreeMcBoot is set up on this memory card for several PS2 models, so Loadout changes only the saves on it."
+#define MULTI_FOLDERS "FreeMcBoot's installer put this folder on the card for several PS2 models."
+#define MULTI_OPL_FILE "OPL keeps its settings in this file, on a card set up for several PS2 models."
+#define MULTI_OPL_FOLDER "OPL keeps its settings in this folder, on a card set up for several PS2 models."
+
+// paths_found_rule's status and reason for a change of text (the wire form), found to be of kind.
+static void expect_found(const char *text, int kind, int expected, const char *expected_reason)
+{
+    char reason[GUARD_REASON_MAX] = "";
+    struct guard_path path = must_decode(text);
+    int got = paths_found_rule(&setup, &path, kind, reason);
+    if (got != expected || strcmp(reason, expected_reason) != 0)
+    {
+        printf("FAIL found %s kind %d: %d \"%s\", expected %d \"%s\"\n", text, kind, got, reason, expected,
+               expected_reason);
+        failures++;
+    }
+}
+
+// paths_setinfo_found's status for text (the wire form), found to be of kind.
+static void expect_setinfo_found(const char *text, int kind, u32 mode, u32 flags, int expected)
+{
+    char reason[GUARD_REASON_MAX] = "";
+    struct guard_path path = must_decode(text);
+    int got = paths_setinfo_found(&setup, &path, kind, mode, flags, reason);
+    if (got != expected || ((got == -EACCES || got == -ECANCELED) && reason[0] == '\0'))
+    {
+        printf("FAIL setinfo found %s kind %d mode 0x%lx: %d (\"%s\"), expected %d\n", text, kind, (unsigned long)mode,
+               got, reason, expected);
+        failures++;
+    }
+}
+
+// 19c's copy-protected save (problem 2), found as the commands find it, by its mode: on a card that holds a multi-install
+// and on a plain one, it is a save's folder, which loses its protection and is deleted with a yes, as on any card.
+static void test_protected_save(void)
+{
+    const u32 yes = PATHS_FLAG_CONFIRMED;
+    const char *const save = "mc1:/BESLES-99919PROT";
+    int kind = paths_is_folder(1, PROTECTED_FOLDER_MODE) ? 2 : 1;
+    check("a copy-protected save is found a folder", kind == 2);
+    for (int multi = 1; multi >= 0; multi--)
+    {
+        reset();
+        setup.card_multi_install[1] = multi;
+        setup.card_system_update[1] = multi;
+        expect_delete(save, GUARD_CONFIRM, 0);
+        expect_found(save, kind, 0, "");
+        expect_setinfo_found(save, kind, 0x0007, yes, 0);
+        expect_setinfo_found(save, kind, 0x0007, 0, -ECANCELED);
+        expect_setinfo_found(save, kind, 0, yes, 0);
+        // A file inside it, copy-protected too, is a save's file.
+        int file = paths_is_folder(1, PROTECTED_FILE_MODE) ? 2 : 1;
+        expect_found("mc1:/BESLES-99919PROT/GATE.DAT", file, 0, "");
+        expect_setinfo_found("mc1:/BESLES-99919PROT/GATE.DAT", file, 0x0007, yes, 0);
+    }
+}
+
+// The rule a command adds once it has found what is there (paths_found_rule, paths_setinfo_found): a file at a
+// multi-install card's root is Never, also without the yes, and so are FreeMcBoot's folders whatever they are found to be.
+static void test_found_rules(void)
+{
+    const u32 yes = PATHS_FLAG_CONFIRMED;
+    reset();
+    setup.card_multi_install[1] = 1;
+    expect_found("mc1:/x.bin", 1, -EACCES, MULTI_ROOT);
+    expect_found("mc1:/x.bin.", 1, -EACCES, MULTI_ROOT);
+    expect_found("mc1:/x%23y", 1, -EACCES, MULTI_ROOT);
+    expect_found("mc1:/BESLES-50000SAVE", 2, 0, "");
+    expect_found("mc1:/BESLES-50000SAVE/x.bin", 1, 0, "");
+    expect_found("mc0:/x.bin", 1, 0, "");
+    expect_found("mass0:/x.bin", 1, 0, "");
+    // PATH_SETINFO of a file at that root: Never whatever the flags say, as PATH_DELETE's is.
+    expect_setinfo_found("mc1:/x.bin", 1, 0, 0, -EACCES);
+    expect_setinfo_found("mc1:/x.bin", 1, 0, yes, -EACCES);
+    expect_setinfo_found("mc1:/x.bin", 1, 0x0007, 0, -EACCES);
+    // A save folder there, and its files, ask the card's question; FreeMcBoot's folders stay Never.
+    expect_setinfo_found("mc1:/BESLES-50000SAVE", 2, 0, 0, -ECANCELED);
+    expect_setinfo_found("mc1:/BESLES-50000SAVE", 2, 0, yes, 0);
+    expect_setinfo_found("mc1:/BESLES-50000SAVE/x.bin", 1, 0x0007, yes, 0);
+    expect_setinfo_found("mc1:/APPS", 2, 0, yes, -EACCES);
+    expect_setinfo_found("mc1:/APPS/OPNPS2LD.ELF", 1, 0, yes, -EACCES);
+    expect_setinfo_found("mc1:/", 2, 0, yes, -EINVAL);
+    // On a card without the .dat a file at the root is any card's.
+    setup.card_multi_install[1] = 0;
+    expect_found("mc1:/x.bin", 1, 0, "");
+    expect_setinfo_found("mc1:/x.bin", 1, 0, 0, -ECANCELED);
+    expect_setinfo_found("mc1:/x.bin", 1, 0, yes, 0);
+}
+
+// The spellings the guard also judges a card's names in (guard_forms) hold on a multi-install card: a name with dots or
+// spaces after it, escaped or not, and an escaped letter, are the plain name.
+static void test_multi_install_spellings(void)
+{
+    reset();
+    setup.card_multi_install[1] = 1;
+    expect_judged("mc1:/APPS./x", GUARD_WRITE, GUARD_NEVER, MULTI_FOLDERS);
+    expect_judged("mc1:/BOOT%20/x", GUARD_WRITE, GUARD_NEVER, MULTI_FOLDERS);
+    expect_judged("mc1:/%42OOT/x", GUARD_WRITE, GUARD_NEVER, MULTI_FOLDERS);
+    expect_judged("mc1:/SYS-CONF. /FREEMCB.CNF", GUARD_WRITE, GUARD_NEVER, MULTI_FOLDERS);
+    expect_judged("mc1:/b%41exec-system. /osdmain.elf", GUARD_DELETE, GUARD_NEVER, NULL);
+    expect_judged("mc1:/BIEXEC-OTHER%20%20/x", GUARD_MKDIR, GUARD_NEVER, MULTI_FOLDERS);
+    expect_judged("mc1:/OPL/conf_opl.cfg.", GUARD_WRITE, GUARD_NEVER, MULTI_OPL_FILE);
+    expect_judged("mc1:/OPL/conf_opl.cfg%20", GUARD_DELETE, GUARD_NEVER, MULTI_OPL_FILE);
+    expect_judged("mc1:/OPL./conf_last.cfg", GUARD_WRITE, GUARD_NEVER, MULTI_OPL_FILE);
+    expect_delete_decoded("mc1:/OPL.", GUARD_NEVER, 0);
+    expect_delete_decoded("mc1:/%4FPL", GUARD_NEVER, 0);
+    expect_delete_decoded("mc1:/APPS%20", GUARD_NEVER, 0);
+    expect_judged("mc1:/x.bin.", GUARD_RENAME_TO, GUARD_NEVER, MULTI_ROOT);
+    // A save's own odd names stay a save's.
+    expect_judged("mc1:/BESLES-50000SAVE./x", GUARD_WRITE, GUARD_CONFIRM, CARD_REASON);
+    expect_judged("mc1:/%82%A0SAVE/x", GUARD_WRITE, GUARD_CONFIRM, CARD_REASON);
+    expect_delete_decoded("mc1:/APPS2.", GUARD_CONFIRM, 0);
+}
+
+// paths_file_rule's class and reason, from class and its reason, for a change of text found to be a file.
+static void expect_file_rule(const char *text, enum guard_class class, const char *class_reason,
+                             enum guard_class expected, const char *expected_reason)
+{
+    char reason[GUARD_REASON_MAX];
+    struct guard_path path = must_parse(text);
+    snprintf(reason, sizeof(reason), "%s", class_reason);
+    paths_file_rule(&setup, &path, &class, reason);
+    if (class != expected || strcmp(reason, expected_reason) != 0)
+    {
+        printf("FAIL file rule %s: class %d \"%s\", expected %d \"%s\"\n", text, (int)class, reason, (int)expected,
+               expected_reason);
+        failures++;
+    }
+}
+
+// The guard's multi-install rule as the commands use it: a save's folder, written, deleted, counted and given its times,
+// as on any card; FreeMcBoot's folders, the card's root, a file found there, and OPL's settings and their folder, Never.
+static void test_multi_install(void)
+{
+    const u32 yes = PATHS_FLAG_CONFIRMED;
+    reset();
+    setup.card_multi_install[1] = 1;
+    setup.card_system_update[1] = 1;
+    add(setup.configs, &setup.config_count, "mc1:/SYS-CONF/FREEMCB.CNF");
+
+    // A write (PATH_WRITE, PATH_COMMIT, PATH_CLASS) is of a file: in a save's folder with a yes, at the root never.
+    expect_write("mc1:/BESLES-50000SAVE/icon.sys", GUARD_CONFIRM);
+    expect_write("mc1:/x.bin", GUARD_NEVER);
+    expect_write("mc1:/APPS/OPNPS2LD.ELF", GUARD_NEVER);
+    expect_write("mc1:/SYS-CONF/FREEMCB.CNF", GUARD_NEVER);
+    expect_write("mc1:/OPL/conf_opl.cfg", GUARD_NEVER);
+    expect_write("mc0:/x.bin", GUARD_CONFIRM);
+    // A delete by its path: a save's folder at the root goes with a yes, and keeps no .bak.
+    expect_delete("mc1:/BESLES-50000SAVE", GUARD_CONFIRM, 0);
+    expect_delete("mc1:/BESLES-50000SAVE/icon.sys", GUARD_CONFIRM, 0);
+    expect_delete("mc1:/BOOT", GUARD_NEVER, 0);
+    expect_delete("mc1:/OPL", GUARD_NEVER, 0);
+    // What a command adds once it finds a file: one at the card's root is Never, anything else keeps its class.
+    expect_file_rule("mc1:/x.bin", GUARD_CONFIRM, CARD_REASON, GUARD_NEVER, MULTI_ROOT);
+    expect_file_rule("mc1:/BESLES-50000SAVE/x.bin", GUARD_CONFIRM, CARD_REASON, GUARD_CONFIRM, CARD_REASON);
+    expect_file_rule("mc0:/x.bin", GUARD_CONFIRM, CARD_REASON, GUARD_CONFIRM, CARD_REASON);
+    expect_file_rule("mass0:/x.bin", GUARD_FREE, "", GUARD_FREE, "");
+    // A save folder's times and mode, as Loadout sets them after a copy; FreeMcBoot's folders' never.
+    expect_setinfo("mc1:/BESLES-50000SAVE", 0x0007, yes, 0);
+    expect_setinfo("mc1:/BESLES-50000SAVE", 0, 0, -ECANCELED);
+    expect_setinfo("mc1:/BESLES-50000SAVE/icon.sys", 0x0007, yes, 0);
+    expect_setinfo("mc1:/APPS", 0, yes, -EACCES);
+    expect_setinfo("mc1:/SYS-CONF/FREEMCB.CNF", 0, yes, -EACCES);
+
+    // PATH_TREE: a save's folder counts as the card's question; a file at the root, the root itself and the OPL folder
+    // that holds OPL's settings are Never, as their delete would be.
+    struct paths_tree tree;
+    fake_reset();
+    fake_add("mc1:/BESLES-50000SAVE", 1);
+    fake_add_file("mc1:/BESLES-50000SAVE/icon.sys", 964, 1);
+    fake_add("mc1:/BESLES-50000SAVE/DATA", 1);
+    fake_add_file("mc1:/BESLES-50000SAVE/DATA/0.bin", 100, 2);
+    fake_add_file("mc1:/x.bin", 10, 3);
+    fake_add("mc1:/OPL", 1);
+    fake_add_file("mc1:/OPL/conf_opl.cfg", 50, 4);
+    fake_add("mc1:/OPL2", 1);
+    fake_add_file("mc1:/OPL2/conf_opl.cfg", 50, 5);
+    expect_status("a save's count", start_tree("mc1:/BESLES-50000SAVE", &tree), 0);
+    expect_status("a save's walk", paths_tree_walk(&fake_card, &setup, &tree, NULL, NULL), 0);
+    check("a save's folder: the card's question", tree.done && tree.files == 2 && tree.folders == 1
+                                                     && tree.class == GUARD_CONFIRM && strcmp(tree.reason, CARD_REASON) == 0);
+    expect_status("a root file's count", start_tree("mc1:/x.bin", &tree), 0);
+    check("a file at the root: Never", tree.done && tree.files == 1 && tree.class == GUARD_NEVER
+                                           && strcmp(tree.reason, MULTI_ROOT) == 0);
+    expect_status("the OPL folder's count", start_tree("mc1:/OPL", &tree), 0);
+    paths_tree_walk(&fake_card, &setup, &tree, NULL, NULL);
+    check("the OPL folder: Never", tree.done && tree.class == GUARD_NEVER);
+    // Another folder's file of that name isn't OPL's settings.
+    expect_status("another folder's count", start_tree("mc1:/OPL2", &tree), 0);
+    paths_tree_walk(&fake_card, &setup, &tree, NULL, NULL);
+    check("another folder: the card's question", tree.done && tree.files == 1 && tree.class == GUARD_CONFIRM);
+    // On a card without the .dat a file at the root is a file like any other.
+    setup.card_multi_install[1] = 0;
+    expect_status("a root file's count, no .dat", start_tree("mc1:/x.bin", &tree), 0);
+    check("a file at the root of another card", tree.done && tree.class == GUARD_CONFIRM && strcmp(tree.reason, CARD_REASON) == 0);
+    expect_file_rule("mc1:/x.bin", GUARD_CONFIRM, CARD_REASON, GUARD_CONFIRM, CARD_REASON);
+    expect_write("mc1:/x.bin", GUARD_CONFIRM);
+    fake_reset();
+}
+
 int main(void)
 {
     test_requests();
@@ -3220,7 +3603,13 @@ int main(void)
     test_new_card_file();
     test_odd_made_names();
     test_dotted_names();
+    test_colon_names();
     test_setinfo();
+    test_multi_install();
+    test_entry_kinds();
+    test_protected_save();
+    test_found_rules();
+    test_multi_install_spellings();
 
     if (failures)
     {

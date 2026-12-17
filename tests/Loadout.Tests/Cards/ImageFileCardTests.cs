@@ -9,7 +9,8 @@ public sealed class ImageFileCardTests : IDisposable
     private const string Kh2 = SaveBackupsTests.Kh2;
     private const string Pcsx2Runs = "Save your game and close PCSX2 first: it keeps its memory cards open while it runs.";
     private const string DontAddUp = "Loadout only reads this card: its files don't add up, so changing it could lose saves.";
-    private const string MultiInstall = "Loadout only reads this card: it holds a FreeMcBoot multi-install, for several PS2 models.";
+    private const string NoFormat =
+        "Loadout never formats a card that starts the PS2, and FreeMcBoot is on this one. To clear its saves, select them and choose Delete….";
     private const string HoldsFolder = "it holds a folder Loadout doesn't copy";
 
     // PCSX2's checksum bytes: the first 8 of page 1's data.
@@ -26,6 +27,24 @@ public sealed class ImageFileCardTests : IDisposable
     private string CardFile => Path.Combine(_root, "Mcd001.ps2");
 
     private string NewFile => CardFile + ".loadout-new";
+
+    [Fact]
+    public async Task AReadLeavesANewFileAnotherLoadoutMayStillBeWriting()
+    {
+        // Two Loadouts at once: the card's new file younger than an hour may be the other one's, being written; one older is
+        // what a crash left.
+        File.WriteAllBytes(CardFile, Saves);
+        File.WriteAllText(NewFile, "another Loadout's change");
+        File.SetLastWriteTimeUtc(NewFile, (Now - TimeSpan.FromMinutes(59)).UtcDateTime);
+        var card = Card();
+
+        Assert.Equal(CardState.Ready, (await card.ReadAsync(None)).State);
+        Assert.Equal("another Loadout's change", File.ReadAllText(NewFile));
+
+        File.SetLastWriteTimeUtc(NewFile, (Now - TimeSpan.FromHours(1)).UtcDateTime);
+        Assert.Equal(CardState.Ready, (await card.ReadAsync(None)).State);
+        Assert.False(File.Exists(NewFile));
+    }
 
     [Fact]
     public async Task AWriteLeavesTheCardWithTheSaveAndNoNewFile()
@@ -177,6 +196,8 @@ public sealed class ImageFileCardTests : IDisposable
         File.WriteAllBytes(CardFile, Saves);
         File.WriteAllBytes(NewFile, [1, 2, 3]);
 
+        // Left by a crash an hour ago or more (a younger one may be another Loadout's).
+        File.SetLastWriteTimeUtc(NewFile, (Now - TimeSpan.FromHours(1)).UtcDateTime);
         var read = await Card().ReadAsync(None);
 
         Assert.False(File.Exists(NewFile));
@@ -204,7 +225,7 @@ public sealed class ImageFileCardTests : IDisposable
 
     [Theory]
     [InlineData(Damage.SizeDisagrees, DontAddUp)]
-    [InlineData(Damage.MultiInstall, MultiInstall)]
+    [InlineData(Damage.SharedBetweenSaves, DontAddUp)]
     public async Task ALastingReasonComesBeforePcsx2Running(Damage damage, string reason)
     {
         File.WriteAllBytes(CardFile, Damaged(Saves, damage));
@@ -412,8 +433,12 @@ public sealed class ImageFileCardTests : IDisposable
         Assert.False(File.Exists(NewFile));
     }
 
+    /// <summary>
+    /// Once the multi-install gate passed (Memory cards, task 19): such a card isn't only read, a save on it changes as on any
+    /// card, and the folders whose clusters another shares are never deleted, nor the card formatted.
+    /// </summary>
     [Fact]
-    public async Task AMultiInstallIsOnlyReadUntilItsGate()
+    public async Task AMultiInstallsSavesChangeOnceItsGatePassedButNotItsSharedFolders()
     {
         var before = Damaged(Saves, Damage.MultiInstall);
         File.WriteAllBytes(CardFile, before);
@@ -421,13 +446,29 @@ public sealed class ImageFileCardTests : IDisposable
 
         var read = await card.ReadAsync(None);
 
-        Assert.False(CardRules.MultiInstallWritable);
+        Assert.True(CardRules.MultiInstallWritable);
         Assert.True(read.Facts!.MultiInstall);
         Assert.Null(read.Problem);
-        Assert.Equal(MultiInstall, read.ReadOnlyReason);
-        Assert.Equal(MultiInstall, (await Assert.ThrowsAsync<CardChangedException>(() => card.ApplyAsync([new DeleteSave(Save3)], null, None))).Message);
-        await Assert.ThrowsAsync<CardChangedException>(() => card.FormatAsync(null, None));
+        Assert.Null(read.ReadOnlyReason);
+
+        // While PCSX2 holds it, PCSX2's reason alone.
+        var held = await Card(() => true, inSlot: true).ReadAsync(None);
+        Assert.Equal((Pcsx2Runs, true), (held.ReadOnlyReason, held.Pcsx2Holds));
+
+        foreach (var folder in new[] { "BIEXEC-SYSTEM", "BAEXEC-SYSTEM" })
+        {
+            await Assert.ThrowsAsync<McChangeException>(() => card.ApplyAsync([new DeleteSave(folder)], null, None));
+        }
+
+        Assert.Equal(NoFormat, (await Assert.ThrowsAsync<CardChangedException>(() => card.FormatAsync(null, None))).Message);
         Assert.Equal(before, File.ReadAllBytes(CardFile));
+
+        await card.ApplyAsync([new DeleteSave(Save3)], null, None);
+
+        var after = McImage.Open(File.ReadAllBytes(CardFile));
+        Assert.Equal(new McCheckResult(Ok: true, Problem: null, MultiInstall: true, CutWrite: false), after.Check);
+        Assert.Equal(["BIEXEC-SYSTEM", "BAEXEC-SYSTEM"], after.List(string.Empty).Select(entry => entry.Name));
+        Assert.Equal(McImage.Open(before).ReadSave("BIEXEC-SYSTEM").ContentHash, after.ReadSave("BIEXEC-SYSTEM").ContentHash);
     }
 
     [Fact]
@@ -695,6 +736,22 @@ public sealed class ImageFileCardTests : IDisposable
         Assert.NotEqual(0UL, changes);
         Assert.Equal(Word(before, Checksum) ^ changes, Word(after, Checksum));
         Assert.Equal(before[(Checksum + 8)..1056], after[(Checksum + 8)..1056]);
+    }
+
+    [Fact]
+    public async Task ACardFileWindowsCantReadForAnotherReasonIsSaidPlainlyWithWindowsWordsForLogs()
+    {
+        // 10c's re-review, Minor 6: a failure Loadout has no words of its own for never puts Windows' text in the sentence.
+        File.WriteAllBytes(CardFile, Saves);
+        var card = Card(pcsx2Running: () => true, inSlot: true, betweenReads: () => throw new IOException("The device is not ready.", unchecked((int)0x80070015)));
+        var copies = new List<SaveRead>();
+        await card.ReadSavesAsync([Save2], each => Task.Run(() => copies.Add(each)), None);
+
+        var copy = Assert.Single(copies);
+        Assert.Equal(("Loadout couldn't read PCSX2's Mcd001", true, "The device is not ready."), (copy.Problem, copy.CardFailed, copy.WindowsSaid));
+        Assert.Equal(
+            "Loadout couldn't read PCSX2's Mcd001, so the one there can't be backed up first",
+            CardTexts.ThereNotBackedUpFor(copy));
     }
 
     [Fact]

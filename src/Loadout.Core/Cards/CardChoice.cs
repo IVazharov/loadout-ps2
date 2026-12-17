@@ -29,7 +29,8 @@ public sealed record CopyFrom(CardTarget? Card, SaveBackups? Backups)
 
     /// <summary>
     /// Whether a save is known to be incomplete, by its <see cref="SaveContent.ContentHash"/> (<see cref="SaveBackups.IsIncomplete(string)"/>):
-    /// from a whole-card backup, such a save is never copied (the review of task 18's fix round 7a's M2); null knows none.
+    /// from a whole-card backup, such a save is never copied (the review of task 18's fix round 7a's M2), and the part a cut copy
+    /// left on the card copied to is replaced as any save there (<see cref="SaveRead.OrKnownPart"/>); null knows none.
     /// </summary>
     public Func<string, bool>? IsIncomplete { get; init; }
 
@@ -111,6 +112,16 @@ public sealed record DeleteChoice(CardTarget On, IReadOnlyList<SaveRow> Readable
 /// <summary>Restore…: a backup put back on the card it came from.</summary>
 public sealed record RestoreChoice(CardTarget Card, SaveBackupRecord Backup) : CardChoice;
 
+/// <summary>
+/// Put them back (the owner's call "Put back several"): the backups a delete of several saves made, each put back on the card
+/// it came from, in the order deleted, as Restore… puts back a save no longer on its card.
+/// </summary>
+public sealed record PutBackChoice(CardTarget Card, IReadOnlyList<SaveBackupRecord> Backups) : CardChoice
+{
+    /// <summary>The saves the plan left out, each told with why as the news says it ("… was left out: …"), in the order deleted.</summary>
+    public IReadOnlyList<string> LeftOut { get; init; } = [];
+}
+
 /// <summary>Format…, as the rules allowed it.</summary>
 public sealed record FormatChoice(CardTarget Card, FormatVerdict Verdict) : CardChoice;
 
@@ -151,7 +162,8 @@ public enum AbandonBackup
 }
 
 /// <summary>
-/// C13-13: a memory card's change that didn't finish, whose record waits at each Connect as Loadout can't tell what it left,
-/// left as it is: its record closes, and nothing on the card changes.
+/// C13-13: a memory card's change that didn't finish, a save's or a format's (M1 of fix round 12's re-review), whose record
+/// waits at each Connect as Loadout can't tell what it left, left as it is: its record closes, and nothing on the card
+/// changes; a format's whole-card backup stays, and can then be deleted.
 /// </summary>
 public sealed record LeaveRecordChoice(CardJobRecord Job) : CardChoice;

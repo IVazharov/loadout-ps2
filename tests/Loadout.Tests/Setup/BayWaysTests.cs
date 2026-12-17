@@ -609,6 +609,26 @@ public sealed class BayWaysTests : IDisposable
         Assert.Empty(BayWays.Of(WithBayApp(Info("0", "fmcb|" + Card1OsdMenu), FileOf(Card1OsdMenu, osd))));
     }
 
+    // Task 9's re-review, Minor 2: PS2BBL's button starts FreeMcBoot from either card (mc?:), and FreeMcBoot's menu holds the
+    // only way to Loadout Bay: erasing either card may take that chain with it, so both are refused.
+    [Fact]
+    public void ErasingEitherCardIsRefusedWhenAButtonChainsFromEitherCardToTheOnlyWay()
+    {
+        var scene = WithBayApp(
+            Info("0", "ps2bbl|" + Ps2bblCard, "fmcb|" + Card1Fmcb),
+            FileOf(Ps2bblCard, "LK_AUTO_E1 = mc?:/FMCBD-1.966/FMCBD-1.966.ELF\r\n"),
+            FileOf(Card1Fmcb, Menu("Loadout Bay|" + BayItem, HddProof))) with
+        {
+            Card1 = true,
+            Card2 = true,
+        };
+
+        foreach (var slot in new[] { 1, 0 })
+        {
+            Assert.True(BayWays.Erasing(scene, slot).Refused, "slot " + slot);
+        }
+    }
+
     [Fact]
     public void AChainedMenuCountsOnlyWhileAButtonStartsIt()
     {

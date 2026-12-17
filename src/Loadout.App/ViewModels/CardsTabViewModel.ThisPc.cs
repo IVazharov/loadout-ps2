@@ -135,6 +135,7 @@ public sealed partial class CardsTabViewModel
 
             // Meanwhile Loadout writes to the drive: its Eject and Prepare for PS2 are off (C17-11).
             _puttingRight.Add(drive.Key);
+            _puttingRightNames[drive.Key] = drive.Name + " (" + drive.Letter + ")";
             _services.WritesChanged();
             if (await DriveCard.PutRightOnAsync(drive, _services.Jobs, _services.Backups, CancellationToken.None) is { } news)
             {
@@ -147,6 +148,7 @@ public sealed partial class CardsTabViewModel
         }
         finally
         {
+            _puttingRightNames.Remove(drive.Key);
             if (_puttingRight.Remove(drive.Key))
             {
                 _services.WritesChanged();

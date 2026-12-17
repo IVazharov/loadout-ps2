@@ -737,7 +737,7 @@ public sealed class CardTextsTests
             CardTexts.DriveBackAsItWas(DriveKh2, Made));
 
         const string HalfWrittenBody =
-            "The PS2 went off or the connection was lost while Loadout was copying KINGDOM HEARTS II to memory card 2, so the save there may be incomplete. Keep it only if you'll check it in the PS2's browser.";
+            "The card was taken out, the PS2 went off or the connection was lost while Loadout was copying KINGDOM HEARTS II to memory card 2, so the save there may be incomplete. Keep it only if you'll check it in the PS2's browser.";
 
         // Each question of a put-right that writes the card says to leave it in (the UX review's UX-052).
         Assert.Equal(
@@ -748,6 +748,9 @@ public sealed class CardTextsTests
             (CardTexts.HalfWritten(Kh2, 1, Oct12).Body, CardTexts.HalfWritten(Kh2, 1, Oct12).Confirm, CardTexts.HalfWritten(Kh2, 1, Oct12).Cancel));
         // I3: Windows' common failures in Loadout's words; any other keeps its own message.
         Assert.Equal("Windows doesn't let Loadout change PCSX2's Mcd001: it may be read-only or open in another program", CardTexts.WindowsFailure(new UnauthorizedAccessException("Access to the path is denied."), "PCSX2's Mcd001"));
+        // 10c's re-review, Minor 8: refused in a folder, the saves backups folder too, its permissions are the likelier cause.
+        Assert.Equal("Windows doesn't let Loadout change the saves backups folder: its permissions may not allow it", CardTexts.WindowsFailure(new UnauthorizedAccessException("Access to the path is denied."), CardTexts.SavesBackupsFolder));
+        Assert.Equal("Windows doesn't let Loadout change My saves: its permissions may not allow it", CardTexts.WindowsFailure(new UnauthorizedAccessException("Access to the path is denied."), "My saves", folder: true));
         Assert.Equal("USBSTICK (X:) is full", CardTexts.WindowsFailure(new IOException("There is not enough space on the disk.", unchecked((int)0x80070070)), "OPL's card for Bully SE", "USBSTICK (X:)"));
         Assert.Equal("USBSTICK (X:) is full", CardTexts.WindowsFailure(new IOException("The disk is full.", unchecked((int)0x80070027)), "OPL's card for Bully SE", "USBSTICK (X:)"));
         Assert.Equal(
@@ -769,10 +772,10 @@ public sealed class CardTextsTests
 
         // J3: a save Restore… was writing is spoken of as a restore.
         Assert.Equal(
-            "KINGDOM HEARTS II is backed up on this PC, so deleting this copy loses nothing. Restore it again afterwards. The PS2 went off or the connection was lost while Loadout was restoring it to memory card 2, so the copy there may be incomplete. The save it replaced is backed up on this PC, saved 12 Oct 2026, 19:02. " + StayCard,
+            "KINGDOM HEARTS II is backed up on this PC, so deleting this copy loses nothing. Restore it again afterwards. The card was taken out, the PS2 went off or the connection was lost while Loadout was restoring it to memory card 2, so the copy there may be incomplete. The save it replaced is backed up on this PC, saved 12 Oct 2026, 19:02. " + StayCard,
             CardTexts.HalfWritten(Kh2, 1, Oct12, backedUp: true, restoring: true).Body);
         Assert.StartsWith(
-            "The PS2 went off or the connection was lost while Loadout was restoring KINGDOM HEARTS II to memory card 2, so the save there may be incomplete.",
+            "The card was taken out, the PS2 went off or the connection was lost while Loadout was restoring KINGDOM HEARTS II to memory card 2, so the save there may be incomplete.",
             CardTexts.HalfWritten(Kh2, 1, replacedSaved: null, restoring: true).Body,
             StringComparison.Ordinal);
         Assert.Contains("Copy it again afterwards.", CardTexts.HalfWritten(Kh2, 1, Oct12, backedUp: true).Body, StringComparison.Ordinal);
@@ -781,7 +784,7 @@ public sealed class CardTextsTests
         Assert.Equal(
             (
                 "A save on memory card 1 was only partly deleted",
-                "The PS2 went off or the connection was lost while Loadout was deleting KINGDOM HEARTS II from memory card 1. Its backup on this PC is whole. " + StayCard,
+                "The card was taken out, the PS2 went off or the connection was lost while Loadout was deleting KINGDOM HEARTS II from memory card 1. Its backup on this PC is whole. " + StayCard,
                 CardQuestionKind.Warn,
                 true,
                 true,
@@ -792,14 +795,64 @@ public sealed class CardTextsTests
             new CardNews(
                 CardNewsKind.Warn,
                 "Memory card 2 may not be formatted whole",
-                "The PS2 went off while it was formatted. Its backup is under ON THIS PC: format the card again, then Copy to… puts saves back."),
-            CardTexts.FormatCutShort(1));
+                "The card was taken out, the PS2 went off or the connection was lost while Loadout was formatting it. Its backup is under ON THIS PC: format the card again, then Copy to… puts saves back."),
+            CardTexts.FormatCutShort(1, backedUp: true));
+        Assert.Equal(
+            new CardNews(CardNewsKind.Warn, "Memory card 2 may not be formatted whole", "The card was taken out, the PS2 went off or the connection was lost while Loadout was formatting it. Format the card again."),
+            CardTexts.FormatCutShort(1, backedUp: false));
         Assert.Equal(
             new CardNews(
                 CardNewsKind.Warn,
                 "KINGDOM HEARTS II isn't on memory card 1",
-                "The PS2 went off or the connection was lost while Loadout was replacing it, so it is no longer on the card. The save it replaced is backed up on this PC, saved 12 Oct 2026, 19:02; Restore… puts it back."),
+                "The card was taken out, the PS2 went off or the connection was lost while Loadout was replacing it, so it is no longer on the card. The save it replaced is backed up on this PC, saved 12 Oct 2026, 19:02; Restore… puts it back."),
             CardTexts.ReplaceCut(Kh2, 0, Oct12));
+    }
+
+    // The card taken out is one cause of a save's cut change among three (the console test of 0.12.0-dev.236, where the next
+    // Connect's question named the two others); when the job saw it, the record keeps that, and it is the only one told.
+    [Fact]
+    public void ACutChangeWhoseCardWasTakenOutSaysOnlyThat()
+    {
+        Assert.Equal(
+            "The card was taken out while Loadout was copying KINGDOM HEARTS II to memory card 2, so the save there may be incomplete. Keep it only if you'll check it in the PS2's browser. " + StayCard,
+            CardTexts.HalfWritten(Kh2, 1, replacedSaved: null, ended: CardJobEnd.TakenOut).Body);
+        Assert.Equal(
+            "KINGDOM HEARTS II is still on memory card 1, so deleting this copy loses nothing. Copy it again afterwards. The card was taken out while Loadout was copying it to memory card 2, so the copy there may be incomplete. " + StayCard,
+            CardTexts.HalfWritten(Kh2, 1, replacedSaved: null, stillOnSlot: 0, ended: CardJobEnd.TakenOut).Body);
+        Assert.Equal(
+            "The card was taken out while Loadout was deleting KINGDOM HEARTS II from memory card 1. Its backup on this PC is whole. " + StayCard,
+            CardTexts.HalfDeleted(Kh2, 0, ended: CardJobEnd.TakenOut).Body);
+        Assert.Equal(
+            "The card was taken out while Loadout was replacing it, so it is no longer on the card. The save it replaced is backed up on this PC, saved 12 Oct 2026, 19:02; Restore… puts it back.",
+            CardTexts.ReplaceCut(Kh2, 0, Oct12, CardJobEnd.TakenOut).Detail);
+        Assert.Equal(
+            "The card was taken out while Loadout was copying it to memory card 1, and the save there was changed after that, so Loadout left it as it is.",
+            CardTexts.ChangedAfterCut(Kh2, 0, deleting: false, restoring: false, null, CardJobEnd.TakenOut).Detail);
+        Assert.Equal("The card was taken out while Loadout was formatting it. Format the card again.", CardTexts.FormatCutShort(1, backedUp: false, CardJobEnd.TakenOut).Detail);
+        Assert.Equal(
+            ("Memory card 1 was changed after all", "The card was taken out just after Loadout changed it. The change is there."),
+            (CardTexts.ChangedAfterAll("memory card 1", CardJobEnd.TakenOut).Headline, CardTexts.ChangedAfterAll("memory card 1", CardJobEnd.TakenOut).Detail));
+    }
+
+    // A change the job itself saw fail, the card in its slot and the connection up: none of the three causes is true then, so
+    // the next Connect says that Loadout couldn't finish it (fix round 16's re-review, M2).
+    [Fact]
+    public void ACutChangeThatFailedWithTheCardThereSaysOnlyThatLoadoutCouldntFinishIt()
+    {
+        const CardJobEnd Failed = CardJobEnd.Failed;
+        Assert.Equal(
+            "Loadout couldn't finish copying KINGDOM HEARTS II to memory card 2, so the save there may be incomplete. Keep it only if you'll check it in the PS2's browser. " + StayCard,
+            CardTexts.HalfWritten(Kh2, 1, replacedSaved: null, ended: Failed).Body);
+        Assert.Equal(
+            "KINGDOM HEARTS II is backed up on this PC, so deleting this copy loses nothing. Restore it again afterwards. Loadout couldn't finish restoring it to memory card 2, so the copy there may be incomplete. " + StayCard,
+            CardTexts.HalfWritten(Kh2, 1, replacedSaved: null, backedUp: true, restoring: true, ended: Failed).Body);
+        Assert.Equal("Loadout couldn't finish deleting KINGDOM HEARTS II from memory card 1. Its backup on this PC is whole. " + StayCard, CardTexts.HalfDeleted(Kh2, 0, ended: Failed).Body);
+        Assert.Equal("Loadout couldn't finish replacing it, so it is no longer on the card.", CardTexts.ReplaceCut(Kh2, 0, null, Failed).Detail);
+        Assert.Equal(
+            "Loadout couldn't finish copying it to memory card 1, and the save there was changed after that, so Loadout left it as it is.",
+            CardTexts.ChangedAfterCut(Kh2, 0, deleting: false, restoring: false, null, Failed).Detail);
+        Assert.Equal("Loadout couldn't finish formatting it. Format the card again.", CardTexts.FormatCutShort(1, backedUp: false, Failed).Detail);
+        Assert.Equal("The card gave an error as Loadout changed it, but the change is there.", CardTexts.ChangedAfterAll("memory card 1", Failed).Detail);
     }
 
     [Fact]
@@ -1011,7 +1064,7 @@ public sealed class CardTextsTests
         Assert.Equal("Stops reading the card; nothing changes.", CardTexts.CancelTipFor(CardCancelKind.Reading));
         Assert.Equal("Stops after removing the save being added; the saves before it are done.", CardTexts.CancelTipFor(CardCancelKind.Add));
         Assert.Equal("Stops after the save being deleted; the saves before it stay deleted, and Backups on this PC has them.", CardTexts.CancelTipFor(CardCancelKind.Delete));
-        Assert.Equal("Stops and removes the save being written again; the one it replaced is in Backups on this PC.", CardTexts.CancelTipFor(CardCancelKind.Restore));
+        Assert.Equal("Stops and removes the save being written again; any restored before it stay, and Backups on this PC has any save that was replaced.", CardTexts.CancelTipFor(CardCancelKind.Restore));
         Assert.Equal("Stops after the save being backed up; the saves before it are on this PC.", CardTexts.CancelTipFor(CardCancelKind.BackUp));
         Assert.Equal("Stops backing up the card; nothing is kept on this PC.", CardTexts.CancelTipFor(CardCancelKind.BackUpWholeCard));
         Assert.Equal("Stops the backup before the card is formatted; nothing on the card changes.", CardTexts.CancelTipFor(CardCancelKind.Format));
@@ -1026,7 +1079,7 @@ public sealed class CardTextsTests
             ("Stop writing memory card 2?", "Loadout is deleting saves from it. If it stops now, the saves it deleted stay deleted, and Backups on this PC has each of them.", "_Stop and close", "Keep deleting"),
             Short(CardTexts.StopQuestion(Card2, CardCancelKind.Delete)!));
         Assert.Equal(
-            ("Stop writing memory card 2?", "Loadout is restoring a save on it. If it stops now, the save being written is removed again, and the one it replaced is in Backups on this PC.", "_Stop and close", "Keep restoring"),
+            ("Stop writing memory card 2?", "Loadout is restoring saves to it. If it stops now, the save being written is removed again; any restored before it stay, and Backups on this PC has any save that was replaced.", "_Stop and close", "Keep restoring"),
             Short(CardTexts.StopQuestion(Card2, CardCancelKind.Restore)!));
         Assert.Equal(
             ("Stop formatting memory card 2?", "Loadout is backing it up before formatting it. If it stops now, nothing on the card changes.", "_Stop and close", "Keep formatting"),
@@ -1035,6 +1088,10 @@ public sealed class CardTextsTests
         Assert.All(
             Enum.GetValues<CardCancelKind>().Select(kind => CardTexts.StopQuestion(Card2, kind)).OfType<CardQuestion>(),
             question => Assert.Equal((CardQuestionKind.Warn, false, true), (question.Kind, question.Destructive, question.CancelIsDefault)));
+
+        // The calls review's M6: the room on PCSX2's folder card is its game's, for its saves going back together.
+        Assert.Equal("it needs 184 KB, and 100 KB is free", CardTexts.PutBackNoRoom(184, 100, perGame: false));
+        Assert.Equal("its game's saves need 900 KB, and 500 KB is free for them", CardTexts.PutBackNoRoom(900, 500, perGame: true));
 
         // F7: closing while a put-right's answer changes a memory card (wording for the UX review).
         Assert.Equal(
@@ -1274,6 +1331,17 @@ public sealed class CardTextsTests
 
         // A PCSX2 card that doesn't read (wording for the UX review).
         Assert.Equal("Can't be read · slot 1", CardTexts.ListDetail(CardTexts.CantBeRead, CardTexts.Pcsx2ListSlot("Slot 1")));
+    }
+
+    [Fact]
+    public void AShownLineKeepsEachUnitWithItsNumber()
+    {
+        // Tester K's K3: the heading's line never wraps a lone "KB" (or "MB") onto a line of its own.
+        Assert.Equal("12 saves \u00B7 7,974\u00A0KB free of 8,000\u00A0KB", CardTexts.Unbroken(CardTexts.HeadingLine(null, 12, 7974, 8000)));
+        Assert.Equal("1 whole card, 8.2\u00A0MB in Documents\\PS2 Saves", CardTexts.Unbroken("1 whole card, 8.2 MB in Documents\\PS2 Saves"));
+
+        // Only a unit after a number: a word that starts so, or one after a word, stays.
+        Assert.Equal("KB free · the KB · 3 KBX", CardTexts.Unbroken("KB free · the KB · 3 KBX"));
     }
 
     [Fact]

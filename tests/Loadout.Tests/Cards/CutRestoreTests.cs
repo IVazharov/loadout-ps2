@@ -11,6 +11,9 @@ namespace Loadout.Cards;
 /// </summary>
 public sealed class CutRestoreTests : IDisposable
 {
+    // Another save on the card, which proves to the put-right the card the cut job wrote to (final review A's C1).
+    private static readonly SaveContent OtherSave = CardFixtureBuilder.Save(CardFixtureBuilder.Save2, "Loadout test 2", ("icon.sys", 964));
+
     private const string Host = "127.0.0.1";
     private const string Kh2 = "BASLUS-21005KH2S00";
     private const string Title = "KINGDOM HEARTS II";
@@ -45,7 +48,7 @@ public sealed class CutRestoreTests : IDisposable
     {
         // Seven backups; the card holds a newer save, not backed up yet; the fifth newest goes back, and the connection is lost
         // at its second file.
-        var card = new FakeCard().WithSave(Save(50));
+        var card = new FakeCard().WithSave(OtherSave).WithSave(Save(50));
         using var bay = CardBay(card);
         MakeSeeds(bay, 1, 7);
         await CutAsync(bay, job, seed: 3);
@@ -73,7 +76,7 @@ public sealed class CutRestoreTests : IDisposable
     [Fact]
     public async Task WhileTheQuestionCanBeAskedNoBackupTakesTheOneItNames()
     {
-        var card = new FakeCard().WithSave(Save(50));
+        var card = new FakeCard().WithSave(OtherSave).WithSave(Save(50));
         using var bay = CardBay(card);
         MakeSeeds(bay, 1, 7);
         await CutAsync(bay, "Restore…", seed: 3);

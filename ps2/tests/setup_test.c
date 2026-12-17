@@ -741,6 +741,26 @@ static void expect_subfolder(enum guard_device device, const struct setup_file *
     }
 }
 
+// A config that comes short of its size, as fileXio gives a read its driver failed: never its whole text, so the guard
+// asks for every ELF and IRX, and the launcher is still told.
+static void test_read_length(void)
+{
+    check("read whole", setup_read_length(213, 213) == 213 && setup_read_length(0, 0) == 0 &&
+                            setup_read_length(SETUP_CONFIG_MAX_BYTES, SETUP_CONFIG_MAX_BYTES) == SETUP_CONFIG_MAX_BYTES);
+    check("read short", setup_read_length(100, 213) == -EIO && setup_read_length(0, 213) == -EIO &&
+                            setup_read_length(212, 213) == -EIO);
+    check("read failed", setup_read_length(-ENODEV, 213) == -ENODEV && setup_read_length(213, -EINVAL) == -EINVAL);
+    check("too long to read", setup_read_length(SETUP_CONFIG_MAX_BYTES + 1, 900000) == SETUP_CONFIG_MAX_BYTES + 1);
+
+    const char *cnf = "name_OSDSYS_ITEM_1 = OPL\npath1_OSDSYS_ITEM_1 = hdd0:+OPL:pfs:/APPS/OPL.ELF\npath1_OSDSYS_ITEM_2 = ";
+    const struct setup_file *freehdb = entry(GUARD_HDD, "__sysconf", "FMCB", "FREEHDB.CNF");
+    long whole = (long)strlen(cnf) + 40;
+    reset();
+    check("config read short taken", setup_take(freehdb, GUARD_HDD, "FREEHDB.CNF", cnf,
+                                                setup_read_length((long)strlen(cnf), whole), &setup, &found) == 0);
+    check("config read short", setup.config_unparsed == 1 && setup.config_count == 1 && found.launcher_count == 1);
+}
+
 static void test_places(void)
 {
     // Opened: a folder handle, or a mount's 0.
@@ -840,6 +860,7 @@ int main(void)
     test_start();
     test_worst_case();
     test_console();
+    test_read_length();
     test_places();
     if (failures)
     {

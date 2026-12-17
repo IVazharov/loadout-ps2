@@ -142,7 +142,7 @@ public static class SetupRestore
         {
             try
             {
-                backups[path] = await bay.ReadPathAsync(path + ".bak", cancellationToken).ConfigureAwait(false);
+                backups[path] = await WholeFile.ReadAsync(bay, path + ".bak", cancellationToken).ConfigureAwait(false);
             }
             catch (LoadoutBayException ex) when (ex.Status == BayWire.StatusNotFound)
             {

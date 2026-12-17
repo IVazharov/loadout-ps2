@@ -18,14 +18,15 @@ public static class CardBay
 
     /// <summary>
     /// Whether <paramref name="command"/> pressed on <paramref name="card"/> (null for Backups on this PC) starts a job that
-    /// needs Loadout Bay: Back up, Back up the whole card, Export…, Copy to… (by its source), Restore…, Delete…, Add from a file… and
-    /// Format… when the card does; never Delete backups…, Delete this backup…, the ways out of a change that didn't finish,
-    /// which change only this PC, nor what opens File Explorer or ejects a drive.
+    /// needs Loadout Bay: Back up, Back up the whole card, Export…, Copy to… (by its source), Restore…, Delete…, Add from a file…,
+    /// Format… and the ways out of a change that didn't finish when the card does (a way out changes only this PC, but closing
+    /// a record of the PS2's cards must not race another page's put-right of it: final review B's M2); never Delete backups…,
+    /// Delete this backup…, nor what opens File Explorer or ejects a drive.
     /// </summary>
     public static bool AtPress(CardCommand command, CardTarget? card) => command switch
     {
         CardCommand.BackUp or CardCommand.BackUpWholeCard or CardCommand.Export or CardCommand.CopyTo or CardCommand.Restore
-            or CardCommand.Delete or CardCommand.AddFromFile or CardCommand.Format => Needs(card),
+            or CardCommand.Delete or CardCommand.AddFromFile or CardCommand.Format or CardCommand.WayOut => Needs(card),
         _ => false,
     };
 
@@ -57,6 +58,7 @@ public static class CardBay
             AddChoice add => Needs(add.To),
             DeleteChoice delete => Needs(delete.On),
             RestoreChoice restore => Needs(restore.Card),
+            PutBackChoice putBack => Needs(putBack.Card),
             FormatChoice format => Needs(format.Card),
             _ => false,
         };

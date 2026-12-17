@@ -27,6 +27,22 @@ public sealed class CardContentsReaderTests : IDisposable
 
     public void Dispose() => TempDirectory.Delete(_root);
 
+    // One game's OPL settings that the PS2 can't read to their end: its card isn't known, and everything else still comes.
+    [Fact]
+    public async Task AGamesSettingsThatStayShortDontEndTheRead()
+    {
+        using var bay = Bay();
+        bay.FailReads("Cfg/SLUS_210.05.cfg", 0);
+        var found = new List<CardContentsFound>();
+
+        await Reader(bay, new CardContentsWork(Vmc, ["A", "B"], [await RowsAsync(bay), []], ReadGames: true)).RunAsync(found.Add, CancellationToken.None).WaitAsync(Limit);
+
+        Assert.Equal(
+            ["A", "games", "B", "mc|1 BASLUS-21005KH2S00", "opl|A BASLUS-20312FFX00", "opl|B BASLUS-21005KH2S01"],
+            found.Select(Named));
+        Assert.All(Assert.IsType<GamesFound>(found[1]).Games, game => Assert.Null(game.NamedCard));
+    }
+
     [Fact]
     public async Task TheShownOplCardComesFirstThenTheGamesTheOtherCardsAndTheIcons()
     {

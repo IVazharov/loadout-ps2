@@ -22,6 +22,9 @@ namespace Loadout.App;
 public sealed partial class CardsTabViewModel
 {
     private CardJobRunner? _runner;
+
+    // The PS2's cards read again after a job, which its news' links wait for.
+    private CardsReadAgain? _ps2Again;
     private CardJob? _job;
 
     // News that isn't the running job's, until it ends (Show in folder's, a drag's).
@@ -29,6 +32,16 @@ public sealed partial class CardsTabViewModel
 
     // The drives whose cut writes are being put right now, as they were plugged in (C17-11).
     private readonly HashSet<string> _puttingRight = new(StringComparer.Ordinal);
+
+    // The drives whose cards are put right as they are plugged in, by key, with their names as the tab says them.
+    private readonly Dictionary<string, string> _puttingRightNames = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The drive, as the tab names it ("USBSTICK (X:)"), whose cards are being put right as it is plugged in, writing a card's
+    /// backup back maybe; null when none is: closing Loadout asks first and an update waits, as for a Connect's put-right
+    /// (final review B's note on part A).
+    /// </summary>
+    public string? PuttingRightOn => _puttingRightNames.Values.FirstOrDefault();
 
     /// <summary>True while the tab's card job runs: its plan's read, its questions and its run.</summary>
     public bool JobRuns => _job is not null;
@@ -72,6 +85,8 @@ public sealed partial class CardsTabViewModel
         return job.Ended.Task;
     }
 
+    private CardsReadAgain Ps2Again => _ps2Again ??= new CardsReadAgain(ReadPs2NowAsync);
+
     private CardJobRunner Runner => _runner ??= new CardJobRunner(_services.Backups, _services.Jobs, _services.Log, TimeProvider.System)
     {
         TitleOf = _services.TitleOf,
@@ -107,11 +122,17 @@ public sealed partial class CardsTabViewModel
     // after any end those Copy to…'s plan found swapped or taken out (J4).
     private async Task LiveAsync(CardJob job, CardWork work, int of, CardTarget? card, Func<Task<CardNews?>> body)
     {
-        var news = await CardJobLife.RunAsync(body, new CardJobFrame(work, of, job.Token) { Card = card }, Unexpected, told => End(job, told));
-        if (news is not null || job.ReadAgain)
+        // The read begins in the same step as the news shows, so a click on its link always finds it to wait for (CardsReadAgain).
+        var again = Task.CompletedTask;
+        await CardJobLife.RunAsync(body, new CardJobFrame(work, of, job.Token) { Card = card }, Unexpected, told =>
         {
-            await ReadAgainAsync(job);
-        }
+            End(job, told);
+            if (told is not null || job.ReadAgain)
+            {
+                again = ReadAgainAsync(job);
+            }
+        });
+        await again;
     }
 
     // The job's run of kind, writing the card writes (null for one that only reads a card or changes this PC), on the thread
@@ -288,31 +309,38 @@ public sealed partial class CardsTabViewModel
         return job.UsesBay || job.ReadPs2Again ? ReadPs2AgainAsync() : Task.CompletedTask;
     }
 
-    // The PS2's cards read again with the page's setup, in a turn of their own, unless the page shows no read or a read of its
-    // own came meanwhile. A read that fails is only logged: the job's news stays.
+    // The PS2's cards read again after a change. A read that fails is only logged: the job's news stays, and a link of it reads
+    // them once more (CardsReadAgain).
     private async Task ReadPs2AgainAsync()
+    {
+        try
+        {
+            await Ps2Again.ReadAsync();
+        }
+        catch (LoadoutBayException ex)
+        {
+            _services.Log.Add("Loadout couldn't read the PS2's memory cards again after the change: " + ex.Message + " Connect again reads them.");
+        }
+    }
+
+    // The PS2's cards read with the page's setup, in a turn of their own, unless the page shows no read or a read of its own
+    // came meanwhile. Throws when they can't be read.
+    private async Task ReadPs2NowAsync()
     {
         if (_ps2 != Ps2Shown.Read || _host is not { } host || _snapshot is not { } snapshot)
         {
             return;
         }
 
-        try
+        Ps2CardsRead cards;
+        using (var bay = await _services.Turn.ConnectInTurnAsync(BayUse.CardJob, null, ct => Connect(host, ct), CancellationToken.None))
         {
-            Ps2CardsRead cards;
-            using (var bay = await _services.Turn.ConnectInTurnAsync(BayUse.CardJob, null, ct => Connect(host, ct), CancellationToken.None))
-            {
-                cards = await Ps2CardReader.ReadAsync(bay, snapshot.Info, snapshot, CancellationToken.None);
-            }
-
-            if (!_disposed && _ps2 == Ps2Shown.Read && ReferenceEquals(_snapshot, snapshot))
-            {
-                ShowRead(snapshot, cards);
-            }
+            cards = await Ps2CardReader.ReadAsync(bay, snapshot.Info, snapshot, CancellationToken.None);
         }
-        catch (LoadoutBayException ex)
+
+        if (!_disposed && _ps2 == Ps2Shown.Read && ReferenceEquals(_snapshot, snapshot))
         {
-            _services.Log.Add("Loadout couldn't read the PS2's memory cards again after the change: " + ex.Message + " Connect again reads them.");
+            ShowRead(snapshot, cards);
         }
     }
 

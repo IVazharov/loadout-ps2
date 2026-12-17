@@ -85,7 +85,9 @@ public sealed partial class CardsTabViewModel
     }
 
     // The way out chosen: each of the card's ways out in turn, begun as a job (which changes only this PC) before its
-    // question (Use the card as it is, Leave it as it is); then the card is read again.
+    // question (Use the card as it is, Leave it as it is); then the card is read again. On the PS2's cards it needs Loadout
+    // Bay's turn at its press (CardBay.AtPress), so M21's line comes before the question while another page uses Loadout Bay
+    // or puts its cards right (final review B's M2).
     private async Task WayOutAsync()
     {
         if (_selectedCard is not { } item || _waysOut.GetValueOrDefault(item.Key).Ways is not { Count: > 0 } ways)
@@ -106,7 +108,7 @@ public sealed partial class CardsTabViewModel
                 continue;
             }
 
-            if (Begin(false, item.Key, cancels: false) is not { } job)
+            if (Begin(CardBay.AtPress(CardCommand.WayOut, TargetOf(item)), item.Key, cancels: false) is not { } job)
             {
                 return;
             }

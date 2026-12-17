@@ -1,5 +1,6 @@
 using System.Globalization;
 using Loadout.Apps;
+using Loadout.Cards;
 
 namespace Loadout.Setup;
 
@@ -28,6 +29,24 @@ public static class OplTexts
     internal const string KeptOnCancel = "Nothing changed, and your changes are kept.";
 
     private const string PutBack = "Nothing changed. Put it back and choose Save again.";
+
+    /// <summary>
+    /// After "Memory card 1 isn't offered:", a memory card with a FreeMcBoot multi-install (O10's place, task 19): "FreeMcBoot is
+    /// set up on it for several PS2 models, so Loadout doesn't change FreeMcBoot's files or OPL's settings there. The card's
+    /// saves can be changed on the Memory cards tab."
+    /// </summary>
+    public const string MultiInstallNotOffered = "FreeMcBoot is set up on it" + MultiInstallThere;
+
+    // What Loadout leaves as it is on a memory card with a FreeMcBoot multi-install, and what it changes there.
+    private const string MultiInstallThere =
+        " for several PS2 models, so Loadout doesn't change FreeMcBoot's files or OPL's settings there. " + CardTexts.MultiInstallSavesThere;
+
+    /// <summary>
+    /// O10, the tab's settings file on a memory card with a FreeMcBoot multi-install (task 19): "FreeMcBoot is set up on memory
+    /// card 1 for several PS2 models, so Loadout doesn't change FreeMcBoot's files or OPL's settings there. The card's saves
+    /// can be changed on the Memory cards tab." <paramref name="card"/> is the card in a sentence, "memory card 1".
+    /// </summary>
+    public static string MultiInstallCard(string card) => "FreeMcBoot is set up on " + card + MultiInstallThere;
 
     /// <summary>The link that ends O2's note while two places or more are offered for a new settings file (P5).</summary>
     public const string PlaceLink = "Choose another place…";

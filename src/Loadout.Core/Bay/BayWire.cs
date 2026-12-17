@@ -249,6 +249,35 @@ public static class BayWire
     /// <summary>The longest path, in bytes.</summary>
     public const int PathMaxBytes = 255;
 
+    /// <summary>The most bytes PATH_WRITE's chunk at <paramref name="offset"/> of a file carries, as Loadout sends it.</summary>
+    public static int PathChunkMaxBytes(int offset) => offset == 0 ? PathFirstChunkMaxBytes : FileChunkMaxBytes;
+
+    /// <summary>
+    /// The sizes below its own, in order, that a new file of <paramref name="size"/> bytes on a memory card may have when its
+    /// write is cut short by the PS2 going off or the card being taken out (with the PS2 on and the card there, Loadout Bay
+    /// removes the file). The card's driver writes a file's size in its folder at each write it gets and at the close, and each
+    /// chunk is a file opened, written and closed: 0 as it is made, then the end of each write of each chunk
+    /// (<see cref="CardFirstPieceBytes"/>, <see cref="CardPieceBytes"/>), each chunk's own end among them. A size there says
+    /// nothing of the bytes: the driver may put it on the card before all of them, and then can't read the file that far.
+    /// </summary>
+    public static IReadOnlyList<int> CardFileCuts(int size)
+    {
+        var cuts = new List<int>();
+        for (var start = 0; start < size;)
+        {
+            var end = (int)Math.Min((long)start + PathChunkMaxBytes(start), size);
+            cuts.Add(start);
+            for (var at = start + CardFirstPieceBytes; at < end; at += CardPieceBytes)
+            {
+                cuts.Add(at);
+            }
+
+            start = end;
+        }
+
+        return cuts;
+    }
+
     /// <summary>The longest name between two <c>/</c> of a path Loadout Bay makes.</summary>
     public const int PathSegmentMaxBytes = 64;
 
@@ -261,6 +290,16 @@ public static class BayWire
     /// know the command, which tells Loadout that it needs a newer one.
     /// </summary>
     public const int PathFirstChunkMaxBytes = FileChunkMaxBytes + 128 - PathFieldsBytes - 4;
+
+    /// <summary>
+    /// The bytes of a chunk a memory card gets first, in a write of their own: the PS2's fileXio gives the card's driver what
+    /// stands before the next 64-byte boundary of Loadout Bay's memory by itself, and Loadout Bay holds a chunk so that those
+    /// are 56 (since 0.12.0-dev.235; before, a multiple of 8 that came out otherwise at each build).
+    /// </summary>
+    public const int CardFirstPieceBytes = 56;
+
+    /// <summary>The most bytes of each write after it that a chunk makes on a memory card: fileXio's buffer.</summary>
+    public const int CardPieceBytes = 16 * 1024;
 
     /// <summary>The longest name of a file PATH_WRITE makes, so its <c>.part</c> and <c>.bak</c> names are paths too.</summary>
     public const int PathWriteNameMaxBytes = 59;
@@ -692,7 +731,9 @@ public static class BayWire
     /// (GTA III's saves have them) where a USB stick's FAT drops their ends (Loadout Bay takes them since 0.12.0-dev.142, and
     /// an older one answers <see cref="StatusInvalid"/>), though not a name of nothing but dots and spaces, which would be
     /// '.' or '..', or no name, if the card's driver dropped them; on a memory card or the USB stick also with none of
-    /// <c>? * : " &lt; &gt; | \</c> and no byte below 0x20. A name Loadout Bay makes (the last one of a write, a new
+    /// <c>? * " &lt; &gt; | \</c> and no byte below 0x20, and on the USB stick no <c>:</c>, which a memory card's driver
+    /// keeps inside a name, as games make such files (Loadout Bay takes it there since 0.12.0-dev.234, and an older one
+    /// answers <see cref="StatusInvalid"/>). A name Loadout Bay makes (the last one of a write, a new
     /// folder or a new name) keeps to <see cref="IsPathName"/>, and Loadout Bay answers any other
     /// <see cref="StatusInvalid"/>; but on a memory card (since 0.12.0-dev.137) a new folder's name, and a file's written
     /// with <see cref="PathFlagNewCardFile"/>, may be any name of 1 to 31 bytes the card's rules above allow, as real saves
@@ -846,11 +887,12 @@ public static class BayWire
 
         // A memory card keeps the dots and spaces a name ends in, which the stick's FAT drops; but a name of nothing else
         // would be "." or "..", or no name, if the card's driver dropped them. A memory card's and the stick's drivers read
-        // the characters below as patterns, or refuse them.
+        // the characters below as patterns, or refuse them; a ':' only the stick refuses, as a card's driver keeps it inside
+        // a name (games make such files) and finds the device by the path's first ':'.
         return name.Length is > 0 && name.Length <= maxBytes && !name.All(c => c is '.' or ' ') && (card || name[^1] is not ('.' or ' '))
             && !name.Contains('\0', StringComparison.Ordinal)
             && !name.Contains('/', StringComparison.Ordinal)
-            && (!cardOrStick || !name.Any(c => c < ' ' || c is '?' or '*' or ':' or '"' or '<' or '>' or '|' or '\\'));
+            && (!cardOrStick || !name.Any(c => c < ' ' || c is '?' or '*' or '"' or '<' or '>' or '|' or '\\' || (c == ':' && !card)));
     }
 
     /// <summary>

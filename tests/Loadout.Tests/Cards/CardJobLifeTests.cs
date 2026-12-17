@@ -20,6 +20,28 @@ public sealed class CardJobLifeTests
     private static readonly CardNews Stopped =
         new(CardNewsKind.Error, "The card job stopped", "Loadout met an error it didn't expect. The Logs page has the details.");
 
+    // Final review A's triage 24 (14b's re-check, F5): a card's or this PC's failure is told as news, never a cancel nor a
+    // misuse; and a save can't be copied, moved or backed up for its problem, else for a folder inside it.
+    [Fact]
+    public void ACardsFailureIsNewsButACancelOrAMisuseIsnt()
+    {
+        Exception[] told =
+        [
+            new IOException("x"), new UnauthorizedAccessException("x"), new InvalidDataException("x"), new InvalidOperationException("x"),
+            new NotSupportedException("x"), new LoadoutBayException("x", BayWire.StatusIo), new CardChangedException("x"),
+            new CardTakenOutException([], "memory card 1"), new CardNoRoomException("KINGDOM HEARTS II", 2, 1), new SaveBackupException("x"),
+        ];
+        Assert.All(told, ex => Assert.True(CardFailure.Is(ex), ex.GetType().Name));
+        Assert.False(CardFailure.Is(new OperationCanceledException()));
+        Assert.False(CardFailure.Is(new ArgumentException("x")));
+        Assert.False(CardFailure.Is(new ArgumentNullException("x")));
+
+        var row = new SaveRow("BASLUS-21005KH2S00", null, 184, null, [], null);
+        Assert.Null(CardFailure.WhyNot(row));
+        Assert.Equal(CardTexts.HoldsFolder, CardFailure.WhyNot(row with { HoldsFolder = true }));
+        Assert.Equal("A file of it doesn't read whole.", CardFailure.WhyNot(row with { HoldsFolder = true, Problem = "A file of it doesn't read whole." }));
+    }
+
     [Fact]
     public async Task AJobEndsOnceWithItsNews()
     {

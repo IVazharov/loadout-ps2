@@ -194,15 +194,15 @@ public static class SetupReader
 
         // The stick's FAT finds a name in any case; the cards and the hard disk only in its own.
         var comparison = path.StartsWith(StickRoot, StringComparison.OrdinalIgnoreCase) ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        bool Has(string file) => listing.Entries?.Any(entry => !entry.IsFolder && string.Equals(entry.Name, file, comparison)) == true;
+        BayPathEntry? Listed(string file) => listing.Entries?.FirstOrDefault(entry => !entry.IsFolder && string.Equals(entry.Name, file, comparison));
 
         byte[]? content = null;
         var error = listing.Error;
-        if (error is null && Has(name))
+        if (error is null && Listed(name) is { } there)
         {
             try
             {
-                content = await bay.ReadPathAsync(path, cancellationToken).ConfigureAwait(false);
+                content = await WholeFile.ReadAsync(bay, path, there.Size, cancellationToken).ConfigureAwait(false);
             }
             catch (LoadoutBayException ex) when (ex.Status == BayWire.StatusNotFound)
             {
@@ -214,7 +214,7 @@ public static class SetupReader
             }
         }
 
-        var file = new SetupFile(path, content, Has(name + ".bak"), Has(name + ".part"), error);
+        var file = new SetupFile(path, content, Listed(name + ".bak") is not null, Listed(name + ".part") is not null, error);
         if (!judged)
         {
             return file;

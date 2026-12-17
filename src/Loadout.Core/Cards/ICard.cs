@@ -39,6 +39,14 @@ public interface ICard
     /// format record names; a card image keeps its own.
     /// </summary>
     Task FormatAsync(string? backupFile, CancellationToken ct);
+
+    /// <summary>
+    /// As <see cref="FormatAsync(string?, CancellationToken)"/>, but a card on this PC formats only while it is still the
+    /// card its whole read gave <paramref name="sign"/> for (<see cref="WholeRead.Sign"/>), else throws
+    /// <see cref="CardChangedException"/>, nothing changed: it changed after its backup (final review A's I1). A null sign,
+    /// and a card that keeps none, format as the other.
+    /// </summary>
+    Task FormatAsync(string? backupFile, string? sign, CancellationToken ct) => FormatAsync(backupFile, ct);
 }
 
 /// <summary>A save read for a copy: its contents, or the reason it can't be copied.</summary>
@@ -51,11 +59,53 @@ public sealed record SaveRead(string Folder, SaveContent? Save, string? Problem)
     internal bool Swapped { get; init; }
 
     /// <summary>
+    /// What did read of a save on a memory card one file of which read less far than it lists, on a card with a read fault
+    /// (<see cref="Ps2CardReader.ReadSaveAsync"/>): <see cref="Save"/> is null then, as nothing may take it for the save. Only
+    /// the put-right does anything with it, keeping the part of a save a cut left apart before it is deleted
+    /// (<see cref="CardPutRight.ResolveAsync"/>), and <see cref="OrKnownPart"/>.
+    /// </summary>
+    internal SaveContent? Part { get; init; }
+
+    /// <summary>The <see cref="Part"/> as the put-right notes it (<see cref="Ps2CardReader.PartKeyOf"/>); null without one.</summary>
+    internal string? PartKey { get; init; }
+
+    /// <summary>
+    /// This read for a job that backs the save up before it deletes or replaces it, or keeps its backups: the read itself; or,
+    /// of a save that read in <see cref="Part"/> alone, with that part as its <see cref="Save"/> once the put-right has noted
+    /// that very part as incomplete (<see cref="PartKey"/>, also its folder as it lists), as of the copy a card taken out cut
+    /// short, which never reads whole: the backup of it is kept apart. A game that saved there since changed the listing, and
+    /// is refused. Never for a copy's source or an export, which take whole saves alone.
+    /// </summary>
+    internal SaveRead OrKnownPart(Func<string, bool>? isIncomplete) =>
+        Save is null && Part is not null && PartKey is { } key && isIncomplete?.Invoke(key) == true ? this with { Save = Part, Problem = null } : this;
+
+    /// <summary>
+    /// This read for a job that takes whole saves alone, a copy or an export: a save that read in such a part
+    /// (<see cref="OrKnownPart"/>) says that it may be incomplete, as nothing is wrong with its card.
+    /// </summary>
+    internal SaveRead OrWhyPart(Func<string, bool>? isIncomplete) =>
+        Save is null && OrKnownPart(isIncomplete).Save is not null ? this with { Problem = CardTexts.MayBeIncomplete } : this;
+
+    /// <summary>
     /// True when the card itself, its file, couldn't be read for this save: <see cref="Problem"/> then says why in Loadout's
     /// words (<see cref="CardTexts.WindowsFailure"/>), which a save left out as the one there can't be backed up first gives
     /// too (task 18's fix round 10c, I1).
     /// </summary>
     public bool CardFailed { get; init; }
+
+    /// <summary>
+    /// Windows' own words for the card's file it couldn't read, for Logs only: <see cref="Problem"/> says it plainly when
+    /// Loadout has no words of its own for that failure (10c's re-review, Minor 6); null for any other read.
+    /// </summary>
+    public string? WindowsSaid { get; init; }
+
+    /// <summary>
+    /// A save's read when the card's file itself couldn't be read (<paramref name="failure"/>, Windows'): marked
+    /// <see cref="CardFailed"/>, why in Loadout's words (<see cref="CardTexts.WindowsFailure"/>, else
+    /// <see cref="CardTexts.CouldntReadFile"/>), Windows' own text kept for Logs (<see cref="WindowsSaid"/>).
+    /// </summary>
+    internal static SaveRead CardFileUnread(string folder, Exception failure, string card) =>
+        new(folder, null, CardTexts.WindowsFailure(failure, card, reading: true) ?? CardTexts.CouldntReadFile(card)) { CardFailed = true, WindowsSaid = failure.Message };
 }
 
 /// <summary>
@@ -63,7 +113,14 @@ public sealed record SaveRead(string Folder, SaveContent? Save, string? Problem)
 /// its ECC, or keeps it raw); a real card's built as a <c>.ps2</c>, folders inside saves included, the saves that couldn't
 /// be read left out and named in <paramref name="Unread"/> with why. <paramref name="Saves"/> counts the card's top folders.
 /// </summary>
-public sealed record WholeRead(byte[] Image, int Saves, IReadOnlyList<(string Title, string Why)> Unread);
+public sealed record WholeRead(byte[] Image, int Saves, IReadOnlyList<(string Title, string Why)> Unread)
+{
+    /// <summary>
+    /// The card as this read found it, so a format after its backup can tell it changed meanwhile: a card file's SHA-256
+    /// (lower-case hex), a folder card's listing of its files with their sizes and times; null for a card that keeps none.
+    /// </summary>
+    public string? Sign { get; init; }
+}
 
 /// <summary>What a slot or a card image holds.</summary>
 public enum CardState
@@ -157,9 +214,9 @@ public sealed record CardRead(CardState State, int? FreeKb, int? TotalKb, IReadO
 
     /// <summary>
     /// True for a PCSX2 card PCSX2 holds as it was read: PCSX2 runs, and its settings put the card in one of its slots. A fact
-    /// of the read, whatever other reason it has first (<see cref="ReadOnlyReason"/>: a check that fails, a multi-install): the
-    /// pane shows M12's line and Format… is off for it (<see cref="CardRules.Format"/>; the review of task 18's fix round 8's
-    /// M4). Each write asks again as it begins.
+    /// of the read, whatever other reason it has first (<see cref="ReadOnlyReason"/>: a check that fails, or a multi-install while
+    /// its gate is shut): the pane shows M12's line and Format… is off for it (<see cref="CardRules.Format"/>; the review of
+    /// task 18's fix round 8's M4). Each write asks again as it begins.
     /// </summary>
     public bool Pcsx2Holds { get; init; }
 
@@ -240,6 +297,12 @@ public static class CardFailure
     /// <summary>Why a save of a card can't be copied, moved or backed up: its problem, or a folder inside; null when it can.</summary>
     public static string? WhyNot(SaveRow row) => row.Problem ?? (row.HoldsFolder ? CardTexts.HoldsFolder : null);
 }
+
+/// <summary>
+/// A memory card in the PS2 with two saves of one folder name, whose whole card Loadout can't back up: Loadout Bay gives a save
+/// by its name, so the backup would hold the first twice. Its message is <see cref="CardTexts.WholeCardSameName"/>.
+/// </summary>
+public sealed class CardSameNamesException() : InvalidOperationException(CardTexts.WholeCardSameName);
 
 /// <summary>A save doesn't fit: it needs <see cref="NeededKb"/>, and the card has <see cref="FreeKb"/> free. Nothing was changed.</summary>
 public sealed class CardNoRoomException(string save, int neededKb, int freeKb)

@@ -126,6 +126,31 @@ public sealed class RestorePlan
 }
 
 /// <summary>
+/// Put them back's plan (the owner's call "Put back several"): its question, which lists every save going back and each left
+/// out with why, and the choice of those going back; or, refused (<see cref="Refusal"/>), a message (OK only) saying why none
+/// can go back.
+/// </summary>
+public sealed class PutBackPlan
+{
+    private readonly PutBackChoice? _choice;
+
+    internal PutBackPlan(CardQuestion question, PutBackChoice? choice, string? refusal)
+    {
+        Question = question;
+        _choice = choice;
+        Refusal = refusal;
+    }
+
+    public CardQuestion Question { get; }
+
+    /// <summary>Why no save can go back, the message's body; null when some can.</summary>
+    public string? Refusal { get; }
+
+    /// <summary>The saves going back; null when refused.</summary>
+    public CardChoice? Choice(int option, bool box) => _choice;
+}
+
+/// <summary>
 /// Keep a backup…'s plan (fix round 7b's group E): its question, with the picker "Backup" over <see cref="Backups"/>, and the
 /// choice of one, kept for good or no more; or, refused (<see cref="Refusal"/>), a message (OK only) saying why.
 /// </summary>

@@ -65,8 +65,9 @@ public sealed class ImageFileCard(string path, CardSource source, CardKind kind,
     /// The card as its file holds it now; a new file a write left is deleted first, never while a write is under way (H3).
     /// While PCSX2 runs it is read, also as PCSX2 holds it open, and only read; a card in its slot (<see cref="InSlot"/>) is
     /// read twice then, and two reads that differ are one for now (<see cref="CardRead.ForNow"/>, H1), as PCSX2 wrote it
-    /// meanwhile; two the same are the card as it is. A whole-card backup is only read; a card whose check fails or a
-    /// multi-install too (<see cref="CardImage.Read"/>). PCSX2's file of erased bytes is a card that isn't formatted (G15).
+    /// meanwhile; two the same are the card as it is. A whole-card backup is only read; a card whose check fails too, and a
+    /// multi-install only while <see cref="CardRules.MultiInstallWritable"/> is false (<see cref="CardImage.Read"/>). PCSX2's
+    /// file of erased bytes is a card that isn't formatted (G15).
     /// </summary>
     public Task<CardRead> ReadAsync(CancellationToken ct) => Task.Run(Read, ct);
 
@@ -96,7 +97,7 @@ public sealed class ImageFileCard(string path, CardSource source, CardKind kind,
         {
             lock (Gate)
             {
-                return SteadyRead() is { } file ? CardImage.Whole(file) : throw new IOException(CardTexts.Pcsx2WritingIt);
+                return SteadyRead() is { } file ? CardImage.Whole(file) with { Sign = CardImage.Sign(file) } : throw new IOException(CardTexts.Pcsx2WritingIt);
             }
         },
         ct);
@@ -121,7 +122,10 @@ public sealed class ImageFileCard(string path, CardSource source, CardKind kind,
     /// as <see cref="ApplyAsync"/> does: <see cref="NotSupportedException"/> for a whole-card backup,
     /// <see cref="CardChangedException"/> with the reason when the card can't be formatted now.
     /// </summary>
-    public Task FormatAsync(string? backupFile, CancellationToken ct) => Task.Run(() => Write(old => CardImage.Formatted(old, Kind, Clock.GetUtcNow()), ct), ct);
+    public Task FormatAsync(string? backupFile, CancellationToken ct) => FormatAsync(backupFile, null, ct);
+
+    /// <summary>As the other, only while the file is still the one <paramref name="sign"/> was made of (final review A's I1).</summary>
+    public Task FormatAsync(string? backupFile, string? sign, CancellationToken ct) => Task.Run(() => Write(old => CardImage.Formatted(CardImage.Still(old, sign), Kind, Clock.GetUtcNow()), ct), ct);
 
     /// <summary>
     /// Changes PCSX2's checksum bytes in <paramref name="after"/> (8 bytes at 0x210, page 1's data, which the card driver
@@ -155,9 +159,10 @@ public sealed class ImageFileCard(string path, CardSource source, CardKind kind,
     {
         lock (Gate)
         {
+            // A new file younger than an hour may be another Loadout's, writing this card now.
             if (!readOnly)
             {
-                BackupFiles.TryDelete(NewFile);
+                BackupFiles.TryDeleteLeft(NewFile, Clock.GetUtcNow());
             }
 
             // A backup is never changed; PCSX2 holding the card passes, so the lasting reasons of the card itself come before
@@ -193,9 +198,9 @@ public sealed class ImageFileCard(string path, CardSource source, CardKind kind,
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // I1: Windows' common failures in Loadout's words; Logs keeps Windows' own where the job notes it.
-                var why = CardTexts.WindowsFailure(ex, Source.SentenceName, reading: true) ?? ex.Message;
-                return [.. folders.Select(folder => new SaveRead(folder, null, why) { CardFailed = true })];
+                // I1: Windows' common failures in Loadout's words, any other plainly (10c's Minor 6); Logs keeps Windows' own where
+                // the job notes it.
+                return [.. folders.Select(folder => SaveRead.CardFileUnread(folder, ex, Source.SentenceName))];
             }
 
             return file is null ? [.. folders.Select(folder => new SaveRead(folder, null, CardTexts.Pcsx2WritingIt))] : CardImage.ReadSaves(file, folders);

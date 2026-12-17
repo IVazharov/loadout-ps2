@@ -71,6 +71,12 @@ public static partial class CardTexts
     /// <summary>The news link after a delete of one save: Restore… of its newest backup (the owner's call 4; for the UX review).</summary>
     public const string PutItBackLink = "Put it back";
 
+    /// <summary>
+    /// The news link after a delete of several saves: each put back from the backup the delete made, after one question (the
+    /// owner's call "Put back several"; for the UX review).
+    /// </summary>
+    public const string PutThemBackLink = "Put them back";
+
     /// <summary>The news link after a copy or a move, naming the card the saves went to: "Show memory card 2" (the owner's call 4; for the UX review).</summary>
     public static string ShowCardLink(string card) => "Show " + card;
 
@@ -601,6 +607,26 @@ public static partial class CardTexts
         return string.Join(" · ", new[] { lead, saves > 0 ? Saves(saves) : null, free }.Where(part => !string.IsNullOrEmpty(part)));
     }
 
+    /// <summary>
+    /// A line as it is shown, each "KB" or "MB" after its number joined to it by a no-break space, so a narrow line never wraps
+    /// a unit onto a line of its own (Tester K's K3): "7,974\u00A0KB free of 8,000\u00A0KB".
+    /// </summary>
+    public static string Unbroken(string line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+        var shown = line.ToCharArray();
+        for (var i = 1; i + 2 < shown.Length; i++)
+        {
+            if (shown[i] == ' ' && char.IsAsciiDigit(shown[i - 1]) && shown[i + 1] is 'K' or 'M' && shown[i + 2] == 'B'
+                && (i + 3 == shown.Length || !char.IsLetterOrDigit(shown[i + 3])))
+            {
+                shown[i] = '\u00A0';
+            }
+        }
+
+        return new string(shown);
+    }
+
     /// <summary>A memory card's heading line's start with a launcher on it: "FreeMcBoot starts the PS2 from this card".</summary>
     public static string LauncherLead(string launcher) => launcher + " starts the PS2 from this card";
 
@@ -618,7 +644,7 @@ public static partial class CardTexts
     /// The tooltip of OPL's game card's heading: its file, "SLUS_210.05_0.bin", and under it the games that share it when
     /// several do (<paramref name="sharedTip"/>).
     /// </summary>
-    public static string OplCardTip(string cardName, string? sharedTip) => cardName + ".bin" + (sharedTip is null ? string.Empty : "\n" + sharedTip);
+    public static string OplCardTip(string cardName, string? sharedTip) => BayWire.NameText(cardName) + ".bin" + (sharedTip is null ? string.Empty : "\n" + sharedTip);
 
     /// <summary>
     /// A card's tooltip with the full path of its file or folder on this PC as one more line under <paramref name="tip"/>, what

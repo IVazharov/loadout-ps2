@@ -10,7 +10,7 @@
 // showed that doesn't open, a listing that stops on an error) might hold any config, so it makes the setup
 // unparsed: never Free.
 //
-// setup_files, setup_take, setup_take_start, setup_console_id, setup_clock_seconds, setup_format_info, setup_place and
+// setup_files, setup_take, setup_take_start, setup_console_id, setup_clock_seconds, setup_format_info, setup_read_length, setup_place and
 // setup_subfolder are pure C, tested on the PC (`make -C ps2 test`).
 
 #ifndef SETUP_H
@@ -37,7 +37,7 @@ _Static_assert(SETUP_FOUND_MAX <= 32, "setup_found's launch_by has one bit per l
 enum setup_role
 {
     SETUP_CONFIG,        // a launcher's settings file: read, parsed, and writable as Confirm
-    SETUP_MULTI_INSTALL, // FreeMcBoot's record of a multi-install: the card is read-only
+    SETUP_MULTI_INSTALL, // a FreeMcBoot multi-install's record: its folders, root files and OPL's settings are Never
     SETUP_ICON_EXPLOIT,  // an icon exploit (OpenTuna's forks, Fortuna, ProtoPwn): the card's BOOT folder is Never
     SETUP_OPENTUNA,      // the original OpenTuna's folder: an icon exploit that starts APPS/ULE.ELF or APPS/OPNPS2LD.ELF
     SETUP_SYSTEM_UPDATE, // a card's system-update folder (B?EXEC-SYSTEM): the card's BOOT/BOOT.ELF is Never
@@ -120,6 +120,13 @@ unsigned int setup_clock_seconds(const unsigned char clock[8]);
 // lines don't fit either, they are left out too and config_unparsed=1 is told, so Loadout treats every file as one
 // a launcher may start. Returns its length, or -ENOSPC when size is too small for the rest.
 int setup_format_info(const struct setup_found *found, const struct guard_setup *setup, char *info, size_t size);
+
+// The length setup_take takes for a config read into SETUP_CONFIG_MAX_BYTES + 1 bytes: read, the bytes that came or a
+// negative errno, against size, the file's by a seek to its end (or its errno). fileXio gives a read that the device's
+// driver failed partway, on an unreadable page or a dirty contact, as the bytes so far with no error, so a file that
+// came short of its size is -EIO: the rest may start any ELF. One of more than SETUP_CONFIG_MAX_BYTES isn't read to
+// its end.
+long setup_read_length(long read, long size);
 
 enum setup_place
 {

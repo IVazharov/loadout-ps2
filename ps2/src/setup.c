@@ -459,6 +459,16 @@ int setup_name_is(enum guard_device device, const char *name, const char *list_n
     return length == strlen(list_name) && strncasecmp(name, list_name, length) == 0;
 }
 
+long setup_read_length(long read, long size)
+{
+    if (read < 0 || read > SETUP_CONFIG_MAX_BYTES)
+    {
+        return read;
+    }
+
+    return size < 0 ? size : read < size ? -EIO : read;
+}
+
 enum setup_place setup_place(int expected, int status)
 {
     if (status >= 0)
@@ -620,7 +630,7 @@ static unsigned list_partitions(const struct setup_file *files, size_t count, st
 }
 
 // Reads a whole file into config_text, up to one byte more than a config may have. Returns its length
-// or a negative errno.
+// or a negative errno (setup_read_length).
 static long read_file(const char *path)
 {
     int fd = note_card(path, NOTE_SHOWN_OPEN, fileXioOpen(path, FIO_O_RDONLY));
@@ -643,6 +653,7 @@ static long read_file(const char *path)
         length += count;
     }
 
+    length = setup_read_length(length, fileXioLseek(fd, 0, SEEK_END));
     fileXioClose(fd);
     return length;
 }

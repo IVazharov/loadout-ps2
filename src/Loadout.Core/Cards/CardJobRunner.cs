@@ -83,6 +83,7 @@ public sealed partial class CardJobRunner(SaveBackups backups, CardJobs jobs, Op
             AddChoice add => await AddAsync(add, run).ConfigureAwait(false),
             DeleteChoice delete => await DeleteAsync(delete, ask, run).ConfigureAwait(false),
             RestoreChoice restore => await RestoreAsync(restore, run).ConfigureAwait(false),
+            PutBackChoice putBack => await PutBackAsync(putBack, run).ConfigureAwait(false),
             FormatChoice format => await FormatAsync(format, ask, run).ConfigureAwait(false),
             DeleteBackupsChoice deleteBackups => DeleteBackups(deleteBackups),
             KeepBackupChoice keep => KeepBackup(keep),
@@ -359,13 +360,16 @@ public sealed partial class CardJobRunner(SaveBackups backups, CardJobs jobs, Op
     {
         public DateTime? ReplacedSaved { get; init; }
 
+        // The ContentHash of the save backed up, which the card must still hold for its delete or replace (I1).
+        public string? Hash { get; init; }
+
         // Restore…'s, whose write cut short is asked of as a restore (J3).
         public bool Restores { get; init; }
 
         public IEnumerable<CardOp> Ops =>
-            Write is null ? [new DeleteSave(Folder) { Title = Title, BackupFile = Backup }]
+            Write is null ? [new DeleteSave(Folder) { Title = Title, BackupFile = Backup, ContentHash = Hash }]
             : Backup is null ? [new WriteSave(Write) { Title = Title, Restores = Restores }]
-            : [new DeleteSave(Folder) { Title = Title, BackupFile = Backup }, new WriteSave(Write) { Title = Title, Restores = Restores }];
+            : [new DeleteSave(Folder) { Title = Title, BackupFile = Backup, ContentHash = Hash }, new WriteSave(Write) { Title = Title, Restores = Restores }];
     }
 
     // How a change ended: why it stopped (null when made; a cancel is an OperationCanceledException), and its saves done.
@@ -399,6 +403,15 @@ public sealed partial class CardJobRunner(SaveBackups backups, CardJobs jobs, Op
         public List<string> Notes { get; } = [];
 
         public void Tell(CardNews news) => progress.Report(news);
+
+        // Windows' own words for a card's file it couldn't read, for the log, as the news says it plainly (10c's Minor 6).
+        public void Note(ICard card, SaveRead? read)
+        {
+            if (read?.WindowsSaid is { } said)
+            {
+                Notes.Add(card.Source.SentenceName + ": " + said);
+            }
+        }
 
         // A failure for the log, with the one it stands for when its words leave that one's out, as a card's error does its
         // status (the UX review's UX-054).

@@ -1,7 +1,10 @@
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Threading;
 using Loadout.Setup;
 
 namespace Loadout.App;
@@ -98,6 +101,24 @@ public partial class MenuPathsDialog : LoadoutWindow
         {
             DialogResult = true;
         }
+    }
+
+    // A row's state line and the note under the rows are live regions: WPF tells a screen reader of their change only when
+    // asked to, once the new text is in its place; an empty line says nothing.
+    private void LiveLine_TargetUpdated(object? sender, DataTransferEventArgs e)
+    {
+        if (sender is not TextBlock line)
+        {
+            return;
+        }
+
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (line.Text.Length > 0 && AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
+            {
+                UIElementAutomationPeer.CreatePeerForElement(line)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+            }
+        });
     }
 
     // A row on None takes no typing: its path box takes only a whole value pasted, which sets the device.

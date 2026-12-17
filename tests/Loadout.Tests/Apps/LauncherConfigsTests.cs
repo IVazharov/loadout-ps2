@@ -56,7 +56,7 @@ public sealed class LauncherConfigsTests
 
         foreach (var (path, text) in files)
         {
-            bay.PathFiles[path] = Encoding.Latin1.GetBytes(text);
+            SetupScenes.WithFile(bay, path, Encoding.Latin1.GetBytes(text));
         }
 
         // As the real guard: a launcher's settings file is Confirm.
@@ -538,7 +538,7 @@ public sealed class LauncherConfigsTests
     [Theory]
     [InlineData("launcher=fmcb|mc0:/SYS-CONF/FREEMCB.CNF\n", "mc0:/SYS-CONF/FREEMCB.CNF", "name_OSDSYS_ITEM_1 = B\npath1_OSDSYS_ITEM_1 = mc?:/BOOT/BOOT.ELF\n", "", "FreeMcBoot on memory card 1 starts nothing from the hard disk, so Loadout can't be sure it could start Loadout Bay.")]
     [InlineData("launcher=ps2bbl|hdd0:__sysconf/PS2BBL/CONFIG.INI\n", "hdd0:__sysconf/PS2BBL/CONFIG.INI", "LK_L2_E1 = a\nLK_R2_E1 = b\nLK_L1_E1 = c\nLK_L3_E1 = d\nLK_R3_E1 = e\n", "", "PS2BBL's keys L2, R2, L1, L3 and R3 all start other programs already.")]
-    [InlineData("launcher=fmcb|mc1:/SYS-CONF/FREEMCB.CNF\n", "mc1:/SYS-CONF/FREEMCB.CNF", "path1_OSDSYS_ITEM_1 = hdd0:+OPL:pfs:/A.ELF\n", "marker=mc1:/SYS-CONF/FMCBUINST.dat\n", "FreeMcBoot on memory card 2 is a multi-install, for several PS2 models, and Loadout leaves such a card as it is.")]
+    [InlineData("launcher=fmcb|mc1:/SYS-CONF/FREEMCB.CNF\n", "mc1:/SYS-CONF/FREEMCB.CNF", "path1_OSDSYS_ITEM_1 = hdd0:+OPL:pfs:/A.ELF\n", "marker=mc1:/SYS-CONF/FMCBUINST.dat\n", "FreeMcBoot is set up on memory card 2 for several PS2 models, so Loadout doesn't change FreeMcBoot's files or the start-up menu there. The card's saves can be changed on the Memory cards tab.")]
     [InlineData("launcher=fmcb|" + FreeHdb + "\n", FreeHdb, Fmcb, "config_unparsed=1\n", "Loadout couldn't read Free HDBoot's settings, so it leaves them as they are.")]
     [InlineData("launcher=fmcb|" + FreeHdb + "\nlauncher=ps2bbl|mc0:/SYS-CONF/PS2BBL.INI\n", FreeHdb, Fmcb, "config_unparsed=1\n", "Loadout couldn't read the settings your PS2 starts with, so it leaves them as they are.")]
     [InlineData("launcher=osdmbr|hdd0:__sysconf/osdmenu/OSDMBR.CNF\n", "hdd0:__sysconf/osdmenu/OSDMBR.CNF", "boot_auto = hdd0:+OPL\n", "", "Your PS2 starts from the hard disk with OSDMenu's start-up, as PSBBN sets it up, and that has no menu Loadout can add to.")]

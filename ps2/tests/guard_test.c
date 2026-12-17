@@ -449,6 +449,15 @@ static void expect_place(const struct guard_setup *setup, const char *text, enum
 }
 
 #define CARD_REASON "Loadout asks before it changes a memory card."
+// On a card that holds a FreeMcBoot multi-install (the spec's "Multi-install cards"): FreeMcBoot's folders, the card's
+// root and the files there, OPL's settings files and the folder that holds them.
+// The folders' and OPL's read alone and with Loadout's lock tail (", so Loadout never changes, moves or deletes it.").
+#define MULTI_FOLDERS "FreeMcBoot's installer put this folder on the card for several PS2 models."
+#define MULTI_ROOT                                                                                                     \
+    "FreeMcBoot is set up on this memory card for several PS2 models, so Loadout changes only the saves on it."
+#define MULTI_OPL_FILE "OPL keeps its settings in this file, on a card set up for several PS2 models."
+#define MULTI_OPL_FOLDER "OPL keeps its settings in this folder, on a card set up for several PS2 models."
+#define BOOT_FOLDER_REASON "The PS2 can start from this memory card folder, and changing it can stop it from starting."
 
 static void test_cards(void)
 {
@@ -458,10 +467,13 @@ static void test_cards(void)
     expect_boot(&setup, "mc0:/BOOT/BOOT.ELF", GUARD_NEVER);
     expect_boot(&setup, "mc1:/BOOT/BOOT.ELF", GUARD_FREE);
     setup.card_multi_install[1] = 1;
-    expect_never(&setup, "mc1:/anything/at/all");
-    expect_boot(&setup, "mc1:/anything/at/all", GUARD_NEVER);
+    expect_class(&setup, "mc1:/anything/at/all", GUARD_WRITE, GUARD_CONFIRM);
+    expect_boot(&setup, "mc1:/anything/at/all", GUARD_FREE);
+    expect_never(&setup, "mc1:/APPS/at/all");
+    expect_boot(&setup, "mc1:/APPS/at/all", GUARD_NEVER);
     expect_boot(&setup, "mc0:/anything/at/all", GUARD_FREE);
     expect_class(&setup, "mc1:/anything", GUARD_READ, GUARD_FREE);
+    expect_class(&setup, "mc1:/APPS/at/all", GUARD_READ, GUARD_FREE);
 
     // Any other change on a card needs a yes, whatever the change; reading doesn't.
     struct guard_setup plain = new_setup();
@@ -492,13 +504,12 @@ static void test_cards(void)
     expect_place(&plain, "hdd0:__common/x", GUARD_WRITE, GUARD_NEVER);
     expect_place(&plain, "hdd0:+OPL/APPS/OPL/OPNPS2LD.ELF", GUARD_WRITE, GUARD_FREE);
 
-    // A multi-install card is read-only, its launcher settings included: they share data with the other copies.
+    // On a multi-install card FreeMcBoot's settings stay Never, though a launcher reads them: they are FreeMcBoot's.
     struct guard_setup multi = new_setup();
     multi.card_multi_install[0] = 1;
     add_path(multi.configs, &multi.config_count, "mc0:/SYS-CONF/FREEMCB.CNF");
     add_path(multi.configs, &multi.config_count, "mc1:/SYS-CONF/FREEMCB.CNF");
-    expect_reason(&multi, "mc0:/SYS-CONF/FREEMCB.CNF", GUARD_WRITE, GUARD_NEVER,
-                  "This memory card holds several ways to start the PS2, so Loadout only reads it.");
+    expect_reason(&multi, "mc0:/SYS-CONF/FREEMCB.CNF", GUARD_WRITE, GUARD_NEVER, MULTI_FOLDERS);
     expect_boot(&multi, "mc0:/SYS-CONF/FREEMCB.CNF", GUARD_NEVER);
     expect_class(&multi, "mc1:/SYS-CONF/FREEMCB.CNF", GUARD_WRITE, GUARD_CONFIRM);
     expect_class(&multi, "mc0:/SYS-CONF/FREEMCB.CNF", GUARD_READ, GUARD_FREE);
@@ -519,6 +530,168 @@ static void test_cards(void)
     funtuna.card_icon_exploit[0] = 1;
     expect_class(&funtuna, "mc0:/APPS/OPNPS2LD.ELF", GUARD_WRITE, GUARD_CONFIRM);
     expect_never(&funtuna, "mc0:/BOOT/USBD.IRX");
+}
+
+// guard_root_file's class and reason for a change of text, a file.
+static void expect_root_file(const struct guard_setup *setup, const char *text, enum guard_class expected,
+                             const char *expected_reason)
+{
+    char reason[GUARD_REASON_MAX] = "not set";
+    struct guard_path path = must_parse(text);
+    enum guard_class got = guard_root_file(setup, &path, reason, sizeof(reason));
+    if (got != expected || strcmp(reason, expected_reason) != 0)
+    {
+        printf("FAIL root file %s: class %d \"%s\", expected %d \"%s\"\n", text, (int)got, reason, (int)expected,
+               expected_reason);
+        failures++;
+    }
+}
+
+// The multi-install rule (the spec's "Multi-install cards", the owner's answer 7): on a card that holds a FreeMcBoot
+// multi-install its saves change as on any card, each with a yes; FreeMcBoot's folders (every B?EXEC-*, B?DATA-SYSTEM,
+// SYS-CONF, BOOT and APPS, whole), the card's root and the files there, and OPL's settings files stay Never, and the OPL
+// folder can't be deleted. On a card without the .dat the same paths keep today's classes.
+static void test_multi_install(void)
+{
+    static const enum guard_op changes[] = {GUARD_WRITE, GUARD_DELETE, GUARD_MKDIR, GUARD_RENAME_FROM, GUARD_RENAME_TO};
+    static const size_t change_count = sizeof(changes) / sizeof(changes[0]);
+    // What the setup finds on such a card in slot 2: the .dat, the system-update folders, FreeMcBoot's settings and the
+    // files they start, one of them in a folder of the user's own.
+    struct guard_setup multi = new_setup();
+    multi.card_multi_install[1] = 1;
+    multi.card_system_update[1] = 1;
+    add_path(multi.configs, &multi.config_count, "mc1:/SYS-CONF/FREEMCB.CNF");
+    add_path(multi.confirm, &multi.confirm_count, "mc1:/BOOT/BOOT.ELF");
+    add_path(multi.confirm, &multi.confirm_count, "mc1:/APPS/OPNPS2LD.ELF");
+    add_path(multi.confirm, &multi.confirm_count, "mc1:/MYAPPS/LAUNCH.ELF");
+    struct guard_setup plain = multi;
+    plain.card_multi_install[1] = 0;
+
+    // An ordinary save: its folder made, its times set (a write of the folder) and deleted, and every change inside it.
+    expect_reason(&multi, "mc1:/BESLES-50000SAVE", GUARD_MKDIR, GUARD_CONFIRM, CARD_REASON);
+    expect_reason(&multi, "mc1:/BESLES-50000SAVE", GUARD_WRITE, GUARD_CONFIRM, CARD_REASON);
+    expect_reason(&multi, "mc1:/BESLES-50000SAVE", GUARD_DELETE, GUARD_CONFIRM, CARD_REASON);
+    expect_place(&multi, "mc1:/BESLES-50000SAVE", GUARD_DELETE, GUARD_FREE);
+    for (size_t i = 0; i < change_count; i++)
+    {
+        expect_reason(&multi, "mc1:/BESLES-50000SAVE/icon.sys", changes[i], GUARD_CONFIRM, CARD_REASON);
+        expect_reason(&multi, "mc1:/BESLES-50000SAVE/DATA/0.bin", changes[i], GUARD_CONFIRM, CARD_REASON);
+        expect_place(&multi, "mc1:/BESLES-50000SAVE/icon.sys", changes[i], GUARD_FREE);
+    }
+    expect_class(&multi, "mc1:/BESLES-50000SAVE/icon.sys", GUARD_READ, GUARD_FREE);
+    expect_boot(&multi, "mc1:/BESLES-50000SAVE/icon.sys", GUARD_FREE);
+    expect_root_file(&multi, "mc1:/BESLES-50000SAVE/icon.sys", GUARD_FREE, "");
+    // A file a launcher starts from a folder of the user's keeps its launcher's yes; names like FreeMcBoot's are a save's.
+    expect_reason(&multi, "mc1:/MYAPPS/LAUNCH.ELF", GUARD_WRITE, GUARD_CONFIRM, "A launcher starts this file.");
+    static const char *const saves[] = {"mc1:/APPS2/x", "mc1:/BOOTS/x", "mc1:/BAEXEC/x", "mc1:/XAEXEC-SYSTEM/x",
+                                        "mc1:/SYS-CONFIG/x", "mc1:/B/x"};
+    for (size_t i = 0; i < sizeof(saves) / sizeof(saves[0]); i++)
+        expect_reason(&multi, saves[i], GUARD_WRITE, GUARD_CONFIRM, CARD_REASON);
+    // The OPL folder holds more than OPL's settings: the rest changes as on any card.
+    expect_reason(&multi, "mc1:/OPL", GUARD_MKDIR, GUARD_CONFIRM, CARD_REASON);
+    expect_reason(&multi, "mc1:/OPL/conf_x.txt", GUARD_WRITE, GUARD_CONFIRM, CARD_REASON);
+    expect_reason(&multi, "mc1:/OPL/OTHER/conf_opl.cfg", GUARD_DELETE, GUARD_CONFIRM, CARD_REASON);
+
+    // FreeMcBoot's folders, whole: the folder itself and everything in it, whatever the change, in any case.
+    static const char *const folders[] = {"BAEXEC-SYSTEM", "BIEXEC-SYSTEM", "BEEXEC-SYSTEM", "BCEXEC-SYSTEM",
+                                          "BAEXEC-DVDPLAYER", "BIEXEC-OTHER", "bcexec-", "BADATA-SYSTEM",
+                                          "BEDATA-SYSTEM", "SYS-CONF", "sys-conf", "BOOT", "APPS", "apps"};
+    for (size_t f = 0; f < sizeof(folders) / sizeof(folders[0]); f++)
+    {
+        char folder[64];
+        char inside[64];
+        char deeper[64];
+        snprintf(folder, sizeof(folder), "mc1:/%s", folders[f]);
+        snprintf(inside, sizeof(inside), "mc1:/%s/x.bin", folders[f]);
+        snprintf(deeper, sizeof(deeper), "mc1:/%s/A/icon.sys", folders[f]);
+        for (size_t i = 0; i < change_count; i++)
+        {
+            expect_class(&multi, folder, changes[i], GUARD_NEVER);
+            expect_class(&multi, inside, changes[i], GUARD_NEVER);
+            expect_class(&multi, deeper, changes[i], GUARD_NEVER);
+            expect_place(&multi, inside, changes[i], GUARD_NEVER);
+        }
+        expect_boot(&multi, inside, GUARD_NEVER);
+        expect_class(&multi, inside, GUARD_READ, GUARD_FREE);
+    }
+    // Their reasons: what every card gives a place first, else why on this card.
+    expect_reason(&multi, "mc1:/BAEXEC-SYSTEM/osdmain.elf", GUARD_WRITE, GUARD_NEVER, BOOT_FOLDER_REASON);
+    expect_reason(&multi, "mc1:/SYS-CONF/USBD.IRX", GUARD_WRITE, GUARD_NEVER, "Free McBoot needs this file to start the PS2.");
+    expect_reason(&multi, "mc1:/BOOT/BOOT.ELF", GUARD_WRITE, GUARD_NEVER,
+                  "The PS2 can start from this file on this memory card, and changing it can stop it from starting.");
+    expect_reason(&multi, "mc1:/BIEXEC-OTHER/x", GUARD_WRITE, GUARD_NEVER, MULTI_FOLDERS);
+    expect_reason(&multi, "mc1:/SYS-CONF/FREEMCB.CNF", GUARD_WRITE, GUARD_NEVER, MULTI_FOLDERS);
+    expect_reason(&multi, "mc1:/SYS-CONF/sysconf.icn", GUARD_DELETE, GUARD_NEVER, MULTI_FOLDERS);
+    expect_reason(&multi, "mc1:/SYS-CONF", GUARD_DELETE, GUARD_NEVER, MULTI_FOLDERS);
+    expect_reason(&multi, "mc1:/BOOT", GUARD_DELETE, GUARD_NEVER, MULTI_FOLDERS);
+    expect_reason(&multi, "mc1:/APPS/OPNPS2LD.ELF", GUARD_WRITE, GUARD_NEVER, MULTI_FOLDERS);
+    expect_reason(&multi, "mc1:/APPS", GUARD_MKDIR, GUARD_NEVER, MULTI_FOLDERS);
+
+    // The card's root itself and the files there. A delete, or a change of the times, at the root may be a save folder's,
+    // which its path doesn't tell, so a command that finds a file there asks guard_root_file; a card renames only files.
+    for (size_t i = 0; i < change_count; i++)
+        expect_reason(&multi, "mc1:/", changes[i], GUARD_NEVER, MULTI_ROOT);
+    expect_class(&multi, "mc1:/", GUARD_READ, GUARD_FREE);
+    expect_reason(&multi, "mc1:/x.bin", GUARD_RENAME_FROM, GUARD_NEVER, MULTI_ROOT);
+    expect_reason(&multi, "mc1:/x.bin", GUARD_RENAME_TO, GUARD_NEVER, MULTI_ROOT);
+    expect_root_file(&multi, "mc1:/x.bin", GUARD_NEVER, MULTI_ROOT);
+    expect_root_file(&multi, "MC1:/PS2BBL.INI", GUARD_NEVER, MULTI_ROOT);
+    expect_boot(&multi, "mc1:/loadout-bay.elf", GUARD_NEVER);
+
+    // OPL's settings files, and a delete of the folder that holds them, as a folder walk would find them inside.
+    for (size_t i = 0; i < change_count; i++)
+    {
+        expect_reason(&multi, "mc1:/OPL/conf_opl.cfg", changes[i], GUARD_NEVER, MULTI_OPL_FILE);
+        expect_reason(&multi, "mc1:/opl/CONF_LAST.CFG", changes[i], GUARD_NEVER, MULTI_OPL_FILE);
+        expect_place(&multi, "mc1:/OPL/conf_apps.cfg", changes[i], GUARD_NEVER);
+    }
+    expect_boot(&multi, "mc1:/OPL/conf_opl.cfg", GUARD_NEVER);
+    expect_reason(&multi, "mc1:/OPL", GUARD_DELETE, GUARD_NEVER, MULTI_OPL_FOLDER);
+    expect_reason(&multi, "mc1:/opl", GUARD_RENAME_FROM, GUARD_NEVER, MULTI_OPL_FOLDER);
+    expect_place(&multi, "mc1:/OPL", GUARD_DELETE, GUARD_NEVER);
+
+    // The other slot's card is another card, and a card without the .dat keeps today's classes for the same paths.
+    struct guard_setup other = multi;
+    other.card_multi_install[1] = 0;
+    other.card_multi_install[0] = 1;
+    const struct guard_setup *const todays[] = {&plain, &other};
+    for (size_t s = 0; s < sizeof(todays) / sizeof(todays[0]); s++)
+    {
+        const struct guard_setup *today = todays[s];
+        expect_reason(today, "mc1:/BESLES-50000SAVE/icon.sys", GUARD_WRITE, GUARD_CONFIRM, CARD_REASON);
+        expect_reason(today, "mc1:/BESLES-50000SAVE", GUARD_DELETE, GUARD_CONFIRM, CARD_REASON);
+        expect_reason(today, "mc1:/BAEXEC-SYSTEM/osdmain.elf", GUARD_WRITE, GUARD_NEVER, BOOT_FOLDER_REASON);
+        expect_reason(today, "mc1:/BADATA-SYSTEM", GUARD_DELETE, GUARD_NEVER, BOOT_FOLDER_REASON);
+        expect_reason(today, "mc1:/BIEXEC-OTHER/x", GUARD_WRITE, GUARD_CONFIRM, CARD_REASON);
+        expect_reason(today, "mc1:/SYS-CONF/FREEMCB.CNF", GUARD_WRITE, GUARD_CONFIRM, "A launcher reads its settings from this file.");
+        expect_reason(today, "mc1:/SYS-CONF/USBD.IRX", GUARD_WRITE, GUARD_NEVER, "Free McBoot needs this file to start the PS2.");
+        expect_reason(today, "mc1:/SYS-CONF/sysconf.icn", GUARD_WRITE, GUARD_CONFIRM, CARD_REASON);
+        expect_reason(today, "mc1:/SYS-CONF", GUARD_DELETE, GUARD_CONFIRM,
+                      "A launcher reads its settings from a file inside this folder.");
+        expect_reason(today, "mc1:/BOOT/BOOT.ELF", GUARD_WRITE, GUARD_NEVER,
+                      "The PS2 can start from this file on this memory card, and changing it can stop it from starting.");
+        expect_reason(today, "mc1:/BOOT", GUARD_DELETE, GUARD_NEVER, "The PS2 can start from this folder.");
+        expect_reason(today, "mc1:/BOOT/icon.sys", GUARD_WRITE, GUARD_CONFIRM, CARD_REASON);
+        expect_reason(today, "mc1:/APPS/OPNPS2LD.ELF", GUARD_WRITE, GUARD_CONFIRM, "A launcher starts this file.");
+        expect_reason(today, "mc1:/APPS", GUARD_DELETE, GUARD_CONFIRM, "A launcher starts a file inside this folder.");
+        expect_reason(today, "mc1:/APPS", GUARD_MKDIR, GUARD_CONFIRM, CARD_REASON);
+        expect_reason(today, "mc1:/OPL/conf_opl.cfg", GUARD_WRITE, GUARD_CONFIRM, "OPL keeps its settings in this file.");
+        expect_reason(today, "mc1:/OPL", GUARD_DELETE, GUARD_CONFIRM, CARD_REASON);
+        expect_reason(today, "mc1:/x.bin", GUARD_WRITE, GUARD_CONFIRM, CARD_REASON);
+        expect_reason(today, "mc1:/x.bin", GUARD_RENAME_TO, GUARD_CONFIRM, CARD_REASON);
+        expect_reason(today, "mc1:/", GUARD_WRITE, GUARD_CONFIRM, CARD_REASON);
+        expect_root_file(today, "mc1:/x.bin", GUARD_FREE, "");
+        expect_boot(today, "mc1:/loadout-bay.elf", GUARD_FREE);
+        expect_boot(today, "mc1:/OPL/conf_opl.cfg", GUARD_CONFIRM);
+    }
+    // Off the memory cards nothing is a card's root.
+    expect_root_file(&multi, "mass0:/x.bin", GUARD_FREE, "");
+    expect_root_file(&multi, "hdd0:+OPL/x.bin", GUARD_FREE, "");
+
+    // Every reason fits the reply's field.
+    check("multi-install reasons fit", strlen(MULTI_FOLDERS) < GUARD_REASON_MAX && strlen(MULTI_ROOT) < GUARD_REASON_MAX
+                                           && strlen(MULTI_OPL_FILE) < GUARD_REASON_MAX
+                                           && strlen(MULTI_OPL_FOLDER) < GUARD_REASON_MAX);
 }
 
 static void test_stick(void)
@@ -654,7 +827,7 @@ static void test_decode(void)
     expect_undecoded("no device", "usb0:/A%23B");
 
     // What a memory card's and the stick's drivers read as a pattern or refuse: refused there, a name on the disk.
-    static const char *const odd[] = {"%3F", "%2A", "%3A", "%22", "%3C", "%3E", "%7C", "%5C", "%01", "%09", "%1F"};
+    static const char *const odd[] = {"%3F", "%2A", "%22", "%3C", "%3E", "%7C", "%5C", "%01", "%09", "%1F"};
     static const char *const refusing[] = {"mc0:/", "mc1:/SAVE/", "mass0:/"};
     for (size_t i = 0; i < sizeof(odd) / sizeof(odd[0]); i++)
     {
@@ -670,6 +843,28 @@ static void test_decode(void)
         check(text, guard_decode(text, &path, NULL) == 0 && strlen(path.inner) == 3
                         && (unsigned long)(unsigned char)path.inner[1] == strtoul(odd[i] + 1, NULL, 16));
     }
+
+    // A ':' inside a name: a memory card's driver keeps it, as games make such files (Tester H's H2), so on both cards it
+    // decodes, anywhere in a name and in any folder; the stick refuses it, as before; the disk keeps today's rule, where an
+    // existing name may hold it. It is never taken unescaped, nor as part of the device.
+    expect_decoded("mc0:/BESLES-54135GTA30001/1%3A The Sicilian Gambit", GUARD_MC0, "",
+                   "BESLES-54135GTA30001/1: The Sicilian Gambit");
+    expect_decoded("mc1:/SAVE%3A/A%3AB%3A", GUARD_MC1, "", "SAVE:/A:B:");
+    expect_decoded("mc0:/%3A", GUARD_MC0, "", ":");
+    expect_decoded("MC1:/SAVE/a%3a.", GUARD_MC1, "", "SAVE/a:.");
+    expect_undecoded("':' on the stick", "mass0:/A%3AB");
+    expect_undecoded("':' in a folder on the stick", "mass0:/APPS%3A/x");
+    expect_decoded("hdd0:+OPL/A%3AB", GUARD_HDD, "+OPL", "A:B");
+    static const char *const unescaped[] = {"mc0:/A:B", "mc1:/SAVE/1: x", "mass0:/A:B", "hdd0:+OPL/A:B", "mc0:/:"};
+    for (size_t i = 0; i < sizeof(unescaped) / sizeof(unescaped[0]); i++)
+        expect_undecoded(unescaped[i], unescaped[i]);
+    expect_undecoded("a ':' for the device's /", "mc0:%3A/x");
+    expect_undecoded("two ':' after the device", "mc0::/x");
+    expect_undecoded("a device spelled with an escape", "mc0%3A/x");
+    // A name Loadout Bay makes keeps guard_parse's rules on every device: no ':'.
+    static const char *const made[] = {"mc0:/A:B", "mc1:/SAVE/A:B", "mass0:/A:B", "hdd0:+OPL/A:B"};
+    for (size_t i = 0; i < sizeof(made) / sizeof(made[0]); i++)
+        expect_invalid(made[i], made[i]);
 
     // The whole text, escapes and all, is at most 255 bytes; a name it decodes to may be longer than guard_parse's 64,
     // as names other tools made are.
@@ -751,6 +946,9 @@ static void test_forms(void)
     check("a name of dots is no path", guard_decode("mc1:/.../X.", &forms[0], NULL) == -EINVAL);
     check("a listed name of dots keeps them", guard_forms("mc1:/.../X.", forms) == 3 && strcmp(forms[2].inner, ".../X") == 0);
     check("no trailing dot on a card, no third form", guard_forms("mc1:/A#B/x.y", forms) == 2);
+    // A ':' inside a card's name is one of its bytes: the device is the text's first ':'.
+    check("a ':' on a card", guard_forms("mc0:/BOOT:/x:y", forms) == 2 && forms[0].device == GUARD_MC0
+                                 && strcmp(forms[0].inner, "BOOT:/x:y") == 0 && strcmp(forms[1].inner, "BOOT_/x_y") == 0);
 
     // A name over 64 bytes: whole in its bytes' form, its last 64 in the others.
     char text[400];
@@ -804,6 +1002,7 @@ int main(void)
     test_opl_settings();
     test_folders();
     test_cards();
+    test_multi_install();
     test_stick();
     test_config_room();
     test_boot();

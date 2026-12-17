@@ -201,9 +201,18 @@ public sealed class SaveBackups(SaveBackupStore store, CardJobs jobs, Func<strin
     public void MarkIncomplete(SaveContent save)
     {
         ArgumentNullException.ThrowIfNull(save);
+        MarkIncomplete(save, save.ContentHash);
+    }
+
+    /// <summary>
+    /// Notes the same of a part the card reads no further than <paramref name="part"/>, by <paramref name="key"/>
+    /// (<see cref="Ps2CardReader.PartKeyOf"/>), which <see cref="ToKeep"/> goes by.
+    /// </summary>
+    internal void MarkIncomplete(SaveContent part, string key)
+    {
         try
         {
-            store.MarkIncomplete(save.ContentHash, save.Folder, clock.GetUtcNow());
+            store.MarkIncomplete(key, part.Folder, clock.GetUtcNow());
         }
         catch (SqliteException ex)
         {
@@ -239,6 +248,12 @@ public sealed class SaveBackups(SaveBackupStore store, CardJobs jobs, Func<strin
             return false;
         }
     }
+
+    /// <summary>
+    /// What a read gives to back up (<see cref="SaveRead.OrKnownPart"/>): the save, or the part of one known to be incomplete
+    /// that the card gives; null for any other that didn't read whole.
+    /// </summary>
+    internal SaveContent? ToKeep(SaveRead? read) => read?.OrKnownPart(IsIncomplete).Save;
 
     /// <summary>
     /// True when a backup on this PC holds a save of these contents whole (<see cref="SaveContent.ContentHash"/>, from any card):
@@ -545,10 +560,7 @@ public sealed class SaveBackups(SaveBackupStore store, CardJobs jobs, Func<strin
             var held = JobFiles();
             if (records.FirstOrDefault(record => held.Contains(record.File)) is { } kept)
             {
-                var made = TimeZoneInfo.ConvertTime(kept.Made, clock.LocalTimeZone);
-                throw new SaveBackupException(string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"The backup of {kept.Title} made {made:d MMM yyyy}, {made:HH:mm} is the copy from before a change that didn't finish. Loadout needs it to put the card back."));
+                throw new SaveBackupException(CardTexts.HeldForChange(kept.Title, TimeZoneInfo.ConvertTime(kept.Made, clock.LocalTimeZone)));
             }
 
             foreach (var record in records)
@@ -563,8 +575,10 @@ public sealed class SaveBackups(SaveBackupStore store, CardJobs jobs, Func<strin
     /// <summary>
     /// Deletes a whole card's backup from this PC for good. An open card job's own backup closes the job too, as it was the
     /// copy from before that change. A record listed before a move that this delete waited out is looked up again where the
-    /// move took its file (C17-10), so it never deletes nothing. Throws the <see cref="IOException"/> or
-    /// <see cref="UnauthorizedAccessException"/> of a file that can't be deleted, its record kept.
+    /// move took its file (C17-10), so it never deletes nothing. Throws <see cref="SaveBackupException"/>, deleting nothing,
+    /// when another card job that didn't finish names it (a format's, final review A's M1), as <see cref="Delete(IEnumerable{BackedUpSave})"/>
+    /// does; and the <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/> of a file that can't be deleted,
+    /// its record kept.
     /// </summary>
     public void Delete(WholeCardRecord card)
     {
@@ -581,6 +595,11 @@ public sealed class SaveBackups(SaveBackupStore store, CardJobs jobs, Func<strin
             var job = card.JobId is { } id
                 ? jobs.All().FirstOrDefault(open => open.Id == id && jobs.HasOwnBackup(open) && SamePath(open.BackupFile!, file))
                 : null;
+            if (job is null && jobs.All().Any(open => open.BackupFile is { } named && !jobs.HasOwnBackup(open) && SamePath(named, file)))
+            {
+                throw new SaveBackupException(CardTexts.HeldForChange(card.CardName, TimeZoneInfo.ConvertTime(card.Made, clock.LocalTimeZone)));
+            }
+
             File.Delete(file);
             if (job is not null)
             {
@@ -1333,7 +1352,7 @@ public sealed class SaveBackups(SaveBackupStore store, CardJobs jobs, Func<strin
             return known;
         }
 
-        BackupFiles.Sweep(root);
+        BackupFiles.Sweep(root, clock.GetUtcNow());
         BeforeScan?.Invoke();
         var files = known.Select(record => record.File).Concat(unread.Keys).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var options = new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 1, IgnoreInaccessible = true, MatchCasing = MatchCasing.CaseInsensitive };
@@ -1419,7 +1438,7 @@ public sealed class SaveBackups(SaveBackupStore store, CardJobs jobs, Func<strin
             return cards;
         }
 
-        BackupFiles.Sweep(root!);
+        BackupFiles.Sweep(root!, clock.GetUtcNow());
         BeforeScan?.Invoke();
         var files = cards.Select(card => card.File).Concat(unread.Keys).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var options = new EnumerationOptions { IgnoreInaccessible = true };

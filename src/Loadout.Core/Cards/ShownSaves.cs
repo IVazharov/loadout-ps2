@@ -122,6 +122,7 @@ public sealed class ShownSaves
             AddChoice add => [.. add.Saves.Select(save => save.Folder)],
             CopyChoice copy => [.. copy.Saves.Select(save => save.Folder)],
             RestoreChoice restore => [restore.Backup.Folder],
+            PutBackChoice putBack => [.. putBack.Backups.Select(backup => backup.Folder)],
             _ => [],
         };
     }

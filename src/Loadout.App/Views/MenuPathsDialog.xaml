@@ -94,7 +94,7 @@
                                          AutomationProperties.HelpText="{Binding PathHelp, TargetNullValue=''}" />
                             </DockPanel>
                             <StackPanel Grid.Column="3" Margin="12,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="{Binding StateText}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite">
+                                <TextBlock Text="{Binding StateText, NotifyOnTargetUpdated=True}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" TargetUpdated="LiveLine_TargetUpdated">
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
                                             <Setter Property="Foreground" Value="{DynamicResource AppMuted}" />
@@ -120,7 +120,7 @@
             <!-- The values as the launcher's file will hold them, and what the boxes take; their lines keep their place. -->
             <TextBlock x:Name="ValuesText" Margin="72,4,0,0" Text="{Binding Values}" TextWrapping="Wrap" Foreground="{DynamicResource AppMuted}" />
             <TextBlock Margin="72,4,0,0" Text="{Binding Hint}" TextWrapping="Wrap" Foreground="{DynamicResource AppMuted}" />
-            <TextBlock x:Name="NoteText" Margin="0,16,0,0" MinHeight="40" Text="{Binding Note}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite">
+            <TextBlock x:Name="NoteText" Margin="0,16,0,0" MinHeight="40" Text="{Binding Note, NotifyOnTargetUpdated=True}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" TargetUpdated="LiveLine_TargetUpdated">
                 <TextBlock.Style>
                     <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
                         <Setter Property="Foreground" Value="{DynamicResource AppMuted}" />

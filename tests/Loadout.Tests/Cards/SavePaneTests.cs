@@ -399,6 +399,17 @@ public sealed class SavePaneTests
         Assert.Equal("2 selected", SavePane.Of(whole with { Selected = [Rows(read)[1], Rows(read)[2]] }).Toolbar.Middle);
     }
 
+    // On a real card the icon comes seconds after the save is selected: its background alone looked like a broken picture.
+    [Theory]
+    [InlineData(SaveDetailsKind.One, true, SaveDetailsPicture.Icon)]
+    [InlineData(SaveDetailsKind.One, false, SaveDetailsPicture.PlainCard)]
+    [InlineData(SaveDetailsKind.Locked, true, SaveDetailsPicture.Icon)]
+    [InlineData(SaveDetailsKind.Locked, false, SaveDetailsPicture.PlainCard)]
+    [InlineData(SaveDetailsKind.Several, false, SaveDetailsPicture.None)]
+    [InlineData(SaveDetailsKind.None, false, SaveDetailsPicture.None)]
+    public void TheIconsBackgroundShowsOnlyWithTheIcon(SaveDetailsKind kind, bool iconThere, SaveDetailsPicture shown) =>
+        Assert.Equal(shown, new SaveDetailsView(kind, "KINGDOM HEARTS II", null, [], null, null, false, false).PictureWith(iconThere));
+
     [Fact]
     public void SaveDetailsOfOneSaveShowItsTitleGameSizeFolderAndBackups()
     {

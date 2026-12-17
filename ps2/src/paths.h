@@ -85,6 +85,13 @@
 // The most bytes one PATH_READ or PATH_WRITE carries.
 #define PATHS_CHUNK_MAX (64 * 1024)
 
+// The writes a memory card's driver gets of one PATH_WRITE chunk: fileXio sends what stands before the next 64-byte
+// boundary of the chunk's memory by itself, 56 bytes as control.c holds a request, then 16 KiB at a time. The driver
+// writes the file's size in its folder at each of them, so these are the sizes a write leaves a file at when the PS2 goes
+// off meanwhile, by which Loadout knows such a file for its own (BayWire.CardFileCuts): they change only together.
+#define PATHS_CARD_FIRST_PIECE 56
+#define PATHS_CARD_PIECE (16 * 1024)
+
 // PATH_TREE's reply: u64 files, u64 folders, u64 bytes, u32 names left out, u32 files of 4 GiB or more, u32 done (1 when
 // the walk ended), u32 the strictest class a delete gets, its reason, then the first file of 4 GiB or more's path in the
 // wire form (escaped), NUL-padded.
@@ -106,7 +113,7 @@ int paths_request(const u8 *payload, u32 length, u32 fields, int exact, u32 know
 // (PATHS_MADE: the last name of PATH_WRITE's, PATH_COMMIT's and PATH_RENAME's new path), which keeps guard_parse's rules,
 // no escape and at most 64 bytes; or one it makes where a memory card may take an odd name (PATHS_MADE_ON_CARD: PATH_MKDIR,
 // and PATH_WRITE and PATH_COMMIT with the new card file flag), which on a memory card may also carry escapes within the
-// card's rules (guard_decode's: none of ? * : " < > | \, no byte below 0x20, not "." or ".."; at most
+// card's rules (guard_decode's: none of ? * " < > | \, no byte below 0x20, not "." or ".."; a ':' is one; at most
 // PATHS_CARD_NAME_MAX bytes by paths_names_fit), as real saves have such names, and elsewhere is PATHS_MADE.
 #define PATHS_EXISTING 0
 #define PATHS_MADE 1
@@ -180,7 +187,7 @@ enum guard_class paths_classify(const struct guard_setup *setup, const struct gu
                                 char *reason);
 
 // The class of writing path: the guard's, and also, from the launchers' lists, that of <name>.part and
-// <name>.bak, which the write makes. reason has GUARD_REASON_MAX bytes.
+// <name>.bak, which the write makes, and what a file adds (paths_file_rule). reason has GUARD_REASON_MAX bytes.
 enum guard_class paths_write_class(const struct guard_setup *setup, const struct guard_path *path, char *reason);
 
 // The class of deleting path: the guard's (a folder takes the strictest of the protected places inside
@@ -189,6 +196,24 @@ enum guard_class paths_write_class(const struct guard_setup *setup, const struct
 // (whose class in the lists is taken too), and a folder keeps its Confirm files and its .bak files.
 enum guard_class paths_delete_class(const struct guard_setup *setup, const struct guard_path *path, int *keep,
                                     char *reason);
+
+// What a change of path adds once a command has found it is a file, which its path alone doesn't tell: on a memory card
+// that holds a FreeMcBoot multi-install, Never for a file at the card's root (guard_root_file), which the classes above
+// judge as a save's folder there. Keeps the stricter in *class, with its reason (GUARD_REASON_MAX bytes).
+void paths_file_rule(const struct guard_setup *setup, const struct guard_path *path, enum guard_class *class,
+                     char *reason);
+
+// What a change of path adds once the command has found the entry there, kind 1 a file or 2 a folder (paths_is_folder):
+// for a file, paths_file_rule. -EACCES with its reason when that is Never, whatever the flags say; else 0, the reason
+// left as it was.
+int paths_found_rule(const struct guard_setup *setup, const struct guard_path *path, int kind, char *reason);
+
+// Whether an entry whose mode fileXio gives as mode is a folder: off a memory card, iomanX's folder kind (FIO_S_ISDIR). On
+// a card, the BIOS's MCMAN is an older driver, whose mode iomanX converts bit by bit, the card's copy-protect bit (0x0008)
+// becoming a link's: a copy-protected folder comes as link and folder (0x5000), a copy-protected file as link and file
+// (0x6000), and FIO_S_ISDIR takes such a folder for a file. There iomanX's folder bit (0x1000) alone decides; an entry with
+// neither kind (a damaged card's) is a file, as MCMAN takes it.
+int paths_is_folder(int on_card, u32 mode);
 
 // The class of op on a place a folder walk found, given as its text with the names' bytes: GUARD_DELETE as a file
 // the folder's delete takes along (the place's class, and that of its .bak when Confirm), else as guard_classify_place:
@@ -308,9 +333,10 @@ int paths_commit_part(const struct paths_fs *fs, const char *io, const char *par
 
 // Whether PATH_WRITE's and PATH_COMMIT's new card file flag takes path (paths_parse, PATHS_MADE_ON_CARD): a file on
 // a memory card, not its root, in a place Free by what it is in each of its forms (guard_classify_place: no launcher's
-// file, settings file or OPL's settings, nothing Never, no multi-install card), with a name of at most
-// PATHS_CARD_NAME_MAX bytes; then the card's question, as for every card change. 0; -EINVAL for another device or place;
-// -ENAMETOOLONG; -ECANCELED without the confirmed flag, with the reason (GUARD_REASON_MAX bytes).
+// file, settings file or OPL's settings, nothing Never, nor a file at a multi-install card's root: paths_file_rule),
+// with a name of at most PATHS_CARD_NAME_MAX bytes; then the card's question, as for every card change. 0; -EINVAL for
+// another device or place; -ENAMETOOLONG; -ECANCELED without the confirmed flag, with the reason (GUARD_REASON_MAX
+// bytes).
 int paths_new_card_file(const struct guard_setup *setup, const struct guard_path *path, u32 flags, char *reason);
 
 // The file the new card file flag writes straight to its name, from its first chunk until its commit: this connection's,
@@ -369,8 +395,8 @@ struct paths_tree
 
 // Starts PATH_TREE's count of path (paths_parse, as spelled for the command), whose text text is the request's: kind is
 // 1 for a file of size bytes, 2 for a folder or a root, at io (paths_io). It takes the class a delete of path gets
-// (paths_delete_class) with its reason. A file is counted whole and the count is done; a folder's walk starts (open).
-// 0, or -ENAMETOOLONG.
+// (paths_delete_class, and for a file paths_file_rule) with its reason. A file is counted whole and the count is done;
+// a folder's walk starts (open). 0, or -ENAMETOOLONG.
 int paths_tree_start(const struct guard_setup *setup, const char *text, const struct guard_path *path, const char *io,
                      int kind, u64 size, struct paths_tree *tree);
 
@@ -542,6 +568,12 @@ void paths_card_time(u32 seconds, u8 time[8]);
 // guard's status of writing path (paths_classify, the card's question included): -EACCES for a Never place, -ECANCELED
 // without the confirmed flag, with the reason (GUARD_REASON_MAX bytes), or 0. Times alone are judged as a write.
 int paths_setinfo_rule(const struct guard_setup *setup, const struct guard_path *path, u32 mode, u32 flags, char *reason);
+
+// PATH_SETINFO's rule once the entry at path is found, kind 1 a file or 2 a folder: paths_found_rule's -EACCES first,
+// whatever the flags say, then paths_setinfo_rule's status. The command asks paths_setinfo_rule with the confirmed flag
+// before it looks for the entry, so a Never place, a bad mode and the root are refused before anything is read.
+int paths_setinfo_found(const struct guard_setup *setup, const struct guard_path *path, int kind, u32 mode, u32 flags,
+                        char *reason);
 
 // For a mode on the folder at io (as paths_io gives it) whose path is path: everything inside it, on a fresh listing
 // through fs, judged as the folder's delete takes it along (paths_walk_classify), must be Free, as the fixed rules' drivers

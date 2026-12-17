@@ -49,7 +49,7 @@ public sealed record CardFacts(
     /// What Loadout Bay's guard answers for a card's BOOT on a card with a system-update folder (guard.c's ancestor_class,
     /// CARD_BOOT_FILE: DEV1 modchips and LoadBOOTer may start BOOT/BOOT.ELF there), which <see cref="OfImage"/> mirrors.
     /// </summary>
-    internal const string SystemUpdateBoot = "The PS2 can start from a file inside this folder on this memory card.";
+    internal const string SystemUpdateBoot = "The PS2 can start from this folder.";
 
     // The name a launcher's settings file goes by when Loadout can't tell the launcher.
     private const string SomeLauncher = "A launcher";

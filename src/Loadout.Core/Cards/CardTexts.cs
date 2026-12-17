@@ -1,5 +1,6 @@
 using System.Globalization;
 using Loadout.Bay;
+using Loadout.Persistence;
 
 namespace Loadout.Cards;
 
@@ -104,8 +105,14 @@ public static partial class CardTexts
     /// <summary>The PS2 not answering in time, with the next step (the UX review's UX-044).</summary>
     public const string Ps2DidntAnswer = "the PS2 didn't answer. Check that the PS2 is on and shows Loadout Bay, then choose Connect again.";
 
-    /// <summary>Why a FreeMcBoot multi-install is only read, until the multi-install gate (<see cref="CardRules.MultiInstallWritable"/>).</summary>
+    /// <summary>Why a FreeMcBoot multi-install is only read while the multi-install gate is shut (<see cref="CardRules.MultiInstallWritable"/>).</summary>
     public const string MultiInstall = "Loadout only reads this card" + MultiInstallWhy;
+
+    /// <summary>
+    /// What the other tabs and pages say last of a memory card with a FreeMcBoot multi-install, whose files and settings they
+    /// leave as they are (<see cref="Setup.OplTexts.MultiInstallCard"/>, <see cref="Setup.MenuTexts.MultiInstallCard"/>).
+    /// </summary>
+    public const string MultiInstallSavesThere = "The card's saves can be changed on the Memory cards tab.";
 
     /// <summary>Why a card image whose check failed is only read.</summary>
     public const string FilesDontAddUp = "Loadout only reads this card: its files don't add up, so changing it could lose saves.";
@@ -146,7 +153,7 @@ public static partial class CardTexts
 
     /// <summary>
     /// The problem of a save on the PS2 whose folder's name Loadout Bay can't take in a path (such as one holding '&lt;' or
-    /// ':'): it is only listed, never read, copied or deleted (wording for the UX review).
+    /// '?'): it is only listed, never read, copied or deleted (wording for the UX review).
     /// </summary>
     public const string NameUnread = "its name is one Loadout can't read";
 
@@ -237,6 +244,14 @@ public static partial class CardTexts
     /// </summary>
     public static string CardError(int slot) =>
         "Memory card " + Number(slot) + " answered with an error. The card may be damaged: back it up and check it in the PS2's browser.";
+
+    /// <summary>
+    /// Why a save, or a file beside the saves, on the memory card in <paramref name="slot"/> isn't read: a file of it came shorter
+    /// than it lists, twice. The card gave no error then, so it isn't <see cref="CardError"/>, and what most often cures it is
+    /// said first (wording for the UX review; fix round 16's re-review, M3).
+    /// </summary>
+    public static string ReadShort(int slot) =>
+        "Memory card " + Number(slot) + " didn't give all of it. Take the card out, put it back and try again; if it happens again, the card may be damaged.";
 
     /// <summary>
     /// Why a save holding a program or driver (<c>.ELF</c>, <c>.IRX</c>) wasn't written: Loadout Bay couldn't read a
@@ -414,10 +429,10 @@ public static partial class CardTexts
     public const string OplNotAsWritten = "it didn't read back as Loadout wrote it";
 
     /// <summary>
-    /// Why OPL's card on the PS2's hard disk isn't changed: its name is one FILE_RUNS can't take, so its pieces can't be
-    /// counted after the write (wording for the UX review).
+    /// Why OPL's card on the PS2's hard disk is only read: its file's name is one that Loadout Bay makes no file of, nor counts
+    /// the pieces of (FILE_RUNS), such as the <c>SLUS_207.45;_0.bin</c> an early Loadout made (wording for the UX review).
     /// </summary>
-    public const string OplNameUncounted = "Loadout can't count the pieces of a card with this name, so it doesn't change it.";
+    public const string OplNameOnlyRead = "Loadout only reads this card: its file has a name Loadout can't write.";
 
     /// <summary>
     /// Why OPL's card on the PS2's hard disk wasn't put back: the file there now, not a card or one whose check fails,
@@ -440,22 +455,27 @@ public static partial class CardTexts
     /// G13 (the controller's ruling): a change cut short whose record the next Connect's put-right closes as made in full (OPL's
     /// card on the PS2's hard disk, its new card whole; a save written to a memory card, whole), told once: Ok "OPL's card
     /// for Kingdom Hearts II was changed after all" (wording for the UX review). H4: a drive's card whose new card is whole,
-    /// as its drive is plugged in again (<paramref name="drive"/>), says the drive went instead.
+    /// as its drive is plugged in again (<paramref name="drive"/>), says the drive went instead, and a memory card by how its job
+    /// saw the change end (<paramref name="ended"/>): taken out of the PS2 then, or answering with an error.
     /// </summary>
-    public static CardNews ChangedAfterAll(string sentenceName, bool drive = false) => new(
+    public static CardNews ChangedAfterAll(string sentenceName, CardJobEnd ended = CardJobEnd.NotKnown, bool drive = false) => new(
         CardNewsKind.Ok,
         Sentence(sentenceName) + " was changed after all",
-        (drive ? "The drive was taken out or stopped answering" : "The connection was lost") + " just after Loadout changed it. The change is there.");
+        ended == CardJobEnd.Failed
+            ? "The card gave an error as Loadout changed it, but the change is there."
+            : (drive ? "The drive was taken out or stopped answering" : ended == CardJobEnd.TakenOut ? "The card was taken out" : "The connection was lost")
+                + " just after Loadout changed it. The change is there.");
 
     /// <summary>
-    /// H4 (the controller's ruling, G13 extended): a save's delete from the memory card in <paramref name="slot"/> made in full
-    /// before the cut, its record closed at the next Connect, told once: Ok "KINGDOM HEARTS II was deleted from memory card 2
-    /// after all", with "Backups on this PC has it." when its backup reads (wording for the UX review).
+    /// H4 (the controller's ruling, G13 extended): a save's delete from the memory card in <paramref name="slot"/> cut short whose
+    /// save is gone at the next Connect, told once: Ok "KINGDOM HEARTS II is no longer on memory card 2", with "Backups on this
+    /// PC has it." when its backup reads (wording for the UX review). Not that the delete was made after all: where the record
+    /// waited, the user may have deleted the save in the PS2's browser since (fix round 16's re-review, M4).
     /// </summary>
     public static CardNews DeletedAfterAll(string title, int slot, bool backedUp) => new(
         CardNewsKind.Ok,
-        title + " was deleted from memory card " + Number(slot) + " after all",
-        "The connection was lost just after Loadout deleted it." + (backedUp ? " Backups on this PC has it." : string.Empty));
+        title + " is no longer on memory card " + Number(slot),
+        backedUp ? "Backups on this PC has it." : string.Empty);
 
     /// <summary>
     /// OPL's card on the PS2's hard disk whose backup couldn't be put back (Appendix B): Error "… isn't whole", its record
@@ -546,19 +566,26 @@ public static partial class CardTexts
     /// (<paramref name="backedUp"/>), the body says so first and Delete it is the default; Keep stays the default only when no
     /// other whole copy is known (wording for the UX review). A save Restore… was writing (<paramref name="restoring"/>) is
     /// spoken of as a restore: "Restore it again afterwards", "while Loadout was restoring it to memory card 2" (task 18's fix
-    /// round 10a, J3).
+    /// round 10a, J3). What cut it short is said as <see cref="CutWhile"/> says it (<paramref name="ended"/>).
     /// </summary>
     public static CardQuestion HalfWritten(
-        string title, int slot, DateTime? replacedSaved, bool replacedIncomplete = false, int? stillOnSlot = null, bool backedUp = false, bool restoring = false)
+        string title,
+        int slot,
+        DateTime? replacedSaved,
+        bool replacedIncomplete = false,
+        int? stillOnSlot = null,
+        bool backedUp = false,
+        bool restoring = false,
+        CardJobEnd ended = CardJobEnd.NotKnown)
     {
         var safe = stillOnSlot is { } other ? title + " is still on memory card " + Number(other)
             : backedUp ? title + " is backed up on this PC"
             : null;
         var (doing, again) = restoring ? ("restoring", "Restore") : ("copying", "Copy");
         var cut = safe is null
-            ? "The PS2 went off or the connection was lost while Loadout was " + doing + " " + title + " to memory card " + Number(slot)
+            ? CutWhile(ended) + doing + " " + title + " to memory card " + Number(slot)
                 + ", so the save there may be incomplete. Keep it only if you'll check it in the PS2's browser."
-            : safe + ", so deleting this copy loses nothing. " + again + " it again afterwards. The PS2 went off or the connection was lost while Loadout was "
+            : safe + ", so deleting this copy loses nothing. " + again + " it again afterwards. " + CutWhile(ended)
                 + doing + " it to memory card " + Number(slot) + ", so the copy there may be incomplete.";
         var replaced = replacedSaved is not { } saved ? string.Empty
             : replacedIncomplete ? " The save it replaced may be incomplete too, as an earlier copy didn't finish, so Loadout doesn't put it back."
@@ -583,11 +610,11 @@ public static partial class CardTexts
     /// The question for a save half-deleted from the memory card in <paramref name="slot"/> (Appendix B; Kind Warn): "Restore
     /// it" is its Cancel and default, as closing the dialog must never delete; but a save whose backup is known to be
     /// incomplete (<paramref name="backupIncomplete"/>, the owner's call 2) is never offered back: "Leave it as it is" is then
-    /// its Cancel (wording for the UX review).
+    /// its Cancel (wording for the UX review). <paramref name="ended"/> as <see cref="CutWhile"/> says it.
     /// </summary>
-    public static CardQuestion HalfDeleted(string title, int slot, bool backupIncomplete = false) => new(
+    public static CardQuestion HalfDeleted(string title, int slot, bool backupIncomplete = false, CardJobEnd ended = CardJobEnd.NotKnown) => new(
         "A save on memory card " + Number(slot) + " was only partly deleted",
-        "The PS2 went off or the connection was lost while Loadout was deleting " + title + " from memory card " + Number(slot) + ". "
+        CutWhile(ended) + "deleting " + title + " from memory card " + Number(slot) + ". "
             + (backupIncomplete ? "Its backup on this PC may be incomplete, as a copy that didn't finish left it, so Loadout doesn't put it back. " : "Its backup on this PC is whole. ")
             + LeaveInPs2("the card"),
         CardQuestionKind.Warn,
@@ -608,19 +635,64 @@ public static partial class CardTexts
     /// <summary>
     /// A replace on the memory card in <paramref name="slot"/> cut between its delete and its write, found at the next
     /// Connect: the save is no longer on the card and nothing is written unasked (wording for the UX review). Without
-    /// <paramref name="replacedSaved"/> no backup of the replaced save is known any more.
+    /// <paramref name="replacedSaved"/> no backup of the replaced save is known any more. <paramref name="ended"/> as
+    /// <see cref="CutWhile"/> says it.
     /// </summary>
-    public static CardNews ReplaceCut(string title, int slot, DateTime? replacedSaved) => new(
+    public static CardNews ReplaceCut(string title, int slot, DateTime? replacedSaved, CardJobEnd ended = CardJobEnd.NotKnown) => new(
         CardNewsKind.Warn,
         title + " isn't on memory card " + Number(slot),
-        "The PS2 went off or the connection was lost while Loadout was replacing it, so it is no longer on the card."
+        CutWhile(ended) + "replacing it, so it is no longer on the card."
             + (replacedSaved is { } saved ? " " + ReplacedBackedUp(saved) : string.Empty));
 
-    /// <summary>A format of the memory card in <paramref name="slot"/> cut short, found at the next Connect (Appendix B): Warn "Memory card 2 may not be formatted whole".</summary>
-    public static CardNews FormatCutShort(int slot) => new(
+    /// <summary>
+    /// A save on the memory card in <paramref name="slot"/> whose write (<paramref name="restoring"/> for Restore…'s) or
+    /// delete (<paramref name="deleting"/>) was cut short, found changed after that at the next Connect: its folder isn't the
+    /// cut's own remnant, so it is left as it is, nothing deleted (final review A's C1). Warn "KINGDOM HEARTS II on memory
+    /// card 1 was changed since" (wording for the UX review); <paramref name="backupSaved"/> (UTC) names the replaced save's
+    /// backup, or the deleted one's, only when its file reads. <paramref name="ended"/> as <see cref="CutWhile"/> says it.
+    /// </summary>
+    public static CardNews ChangedAfterCut(string title, int slot, bool deleting, bool restoring, DateTime? backupSaved, CardJobEnd ended = CardJobEnd.NotKnown) => new(
+        CardNewsKind.Warn,
+        title + " on memory card " + Number(slot) + " was changed since",
+        CutWhile(ended)
+            + (deleting ? "deleting it from" : restoring ? "restoring it to" : "copying it to") + " memory card " + Number(slot)
+            + ", and the save there was changed after that, so Loadout left it as it is."
+            + (backupSaved is not { } saved ? string.Empty
+                : deleting ? " The save Loadout was deleting is backed up on this PC, saved " + When(saved) + "."
+                : " " + ReplacedBackedUp(saved)));
+
+    /// <summary>
+    /// A format of the memory card in <paramref name="slot"/> cut short, found at the next Connect (Appendix B): Warn "Memory
+    /// card 2 may not be formatted whole"; its backup is promised only when <paramref name="backedUp"/>, the record naming one
+    /// whose file is there (final review A's M1; the words without one for the UX review). <paramref name="ended"/> as
+    /// <see cref="CutWhile"/> says it.
+    /// </summary>
+    public static CardNews FormatCutShort(int slot, bool backedUp, CardJobEnd ended = CardJobEnd.NotKnown) => new(
         CardNewsKind.Warn,
         "Memory card " + Number(slot) + " may not be formatted whole",
-        "The PS2 went off while it was formatted. Its backup is under ON THIS PC: format the card again, then Copy to… puts saves back.");
+        CutWhile(ended) + "formatting it. "
+            + (backedUp ? "Its backup is under ON THIS PC: format the card again, then Copy to… puts saves back." : "Format the card again."));
+
+    /// <summary>
+    /// What cut a change of a memory card in the PS2 short, as the next Connect's question or news of it begins (wording for the
+    /// UX review), by how the job saw it end (<see cref="CardJobRecord.Ended"/>): the card taken out; that Loadout couldn't
+    /// finish, when the card or Loadout Bay gave an error; else every cause it can have had, as a job cut off can't tell which.
+    /// </summary>
+    private static string CutWhile(CardJobEnd ended) => ended switch
+    {
+        CardJobEnd.TakenOut => "The card was taken out while Loadout was ",
+        CardJobEnd.Failed => "Loadout couldn't finish ",
+        _ => "The card was taken out, the PS2 went off or the connection was lost while Loadout was ",
+    };
+
+    /// <summary>
+    /// Why a backup can't be deleted: a card job that didn't finish names it (Delete backups…, Delete this backup…): "The
+    /// backup of KINGDOM HEARTS II made 28 Nov 2026, 09:30 is the copy from before a change that didn't finish. Loadout
+    /// needs it to put the card back." <paramref name="made"/> is in this PC's time.
+    /// </summary>
+    public static string HeldForChange(string title, DateTimeOffset made) => string.Create(
+        CultureInfo.InvariantCulture,
+        $"The backup of {title} made {made:d MMM yyyy}, {made:HH:mm} is the copy from before a change that didn't finish. Loadout needs it to put the card back.");
 
     /// <summary>
     /// A memory card whose change that didn't finish couldn't be checked at the Connect (Loadout Bay failed to read it), so
@@ -743,6 +815,24 @@ public static partial class CardTexts
     /// <summary>C13-13 done: Ok "KINGDOM HEARTS II on memory card 1 is left as it is" (wording for the UX review).</summary>
     public static CardNews LeftAsItIs(string title, string card) =>
         new(CardNewsKind.Ok, title + " on " + card + " is left as it is", "Loadout no longer checks the change that didn't finish.");
+
+    /// <summary>
+    /// M1 of fix round 12's re-review: the question for a memory card whose format didn't finish and whose record waits at
+    /// each Connect (Kind Warn, Cancel the default): "Leave memory card 1 as it is?", saying that its whole-card backup can be
+    /// deleted once it is left (wording for the UX review).
+    /// </summary>
+    public static CardQuestion LeaveFormatAsItIsQuestion(string card) => new(
+        "Leave " + card + " as it is?",
+        "Formatting it didn't finish, and Loadout can't tell what it left. Leaving it changes nothing on the card, and Loadout stops checking it at each Connect. Its backup from before the format can be deleted again afterwards.",
+        CardQuestionKind.Warn,
+        Destructive: false,
+        CancelIsDefault: true,
+        "_Leave it as it is",
+        "_Cancel");
+
+    /// <summary>M1 of fix round 12's re-review done: Ok "Memory card 1 is left as it is" (wording for the UX review).</summary>
+    public static CardNews CardLeftAsItIs(string card) =>
+        new(CardNewsKind.Ok, Sentence(card) + " is left as it is", "Loadout no longer checks the change that didn't finish.");
 
     /// <summary>
     /// What every question and busy line of a write to a memory card says, naming it: "Leave memory card 2 in the PS2, and the

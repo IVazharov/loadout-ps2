@@ -9,8 +9,9 @@ namespace Loadout.Cards;
 /// over the network first, and has Export….
 /// <para>
 /// Each drag's files are in a folder of its own under <paramref name="root"/>, Loadout's alone. File Explorer copies them
-/// after the drop: on its own thread they stay until it says its copy ended, then go (<see cref="Ended"/>); else they stay
-/// <see cref="Keep"/>, and go at the next drag or start after that. A drag that dropped nothing leaves none.
+/// after the drop: on its own thread they stay until it says its copy ended, then go at once (<see cref="Ended"/>); else they
+/// stay <see cref="Keep"/>, and go at the next clean-up after that, unless a copy of them is under way or another program
+/// holds one open (<see cref="Clean"/>). A drag that dropped nothing leaves none.
 /// </para>
 /// </summary>
 /// <param name="root">The folder of the drags' folders, Loadout's own, in this PC's temporary folder.</param>
@@ -24,8 +25,9 @@ public sealed class SaveDrag(string root, SaveBackups backups, TimeProvider cloc
     /// <summary>How long a drag's files stay after its drop: File Explorer copies them meanwhile, or asks about one there already.</summary>
     public static TimeSpan Keep { get; } = TimeSpan.FromMinutes(10);
 
-    // The folders, by name, of drops a program still copies on its own thread, which no clean-up takes.
-    private readonly HashSet<string> _copying = new(StringComparer.OrdinalIgnoreCase);
+    // The folders, by name, of the drops made, with what their target says of its copy on its own thread; no clean-up takes
+    // one while that copy is under way.
+    private readonly Dictionary<string, AsyncDrop> _drops = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _lock = new();
 
     /// <summary>True for a list whose saves can be dragged out: their bytes are on this PC, not on the PS2.</summary>
@@ -110,12 +112,13 @@ public sealed class SaveDrag(string root, SaveBackups backups, TimeProvider cloc
     }
 
     /// <summary>
-    /// The drag of these files is over: with nothing dropped they go at once; dropped on a program that copies them on its own
-    /// thread (Windows' asynchronous drop, <see cref="AsyncDrop"/>), they stay until that copy ended (<paramref name="copying"/>),
-    /// however long it asks "Replace or Skip Files", no clean-up taking them meanwhile, and go then (Tester I's I1); dropped on
-    /// another, once <see cref="Keep"/> is over (<see cref="Clean"/>). The task completes as they went, or were left for later.
+    /// The drag of these files is over: with nothing dropped they go at once; dropped, they stay for the target, which may
+    /// copy them on its own thread (Windows' asynchronous drop, <paramref name="drop"/>): once it says that copy ended, they go
+    /// at once (Tester I's I1, Tester K's K1), whenever it started it, however long it asked "Replace or Skip Files" meanwhile;
+    /// a target that never says it leaves them to <see cref="Clean"/>, once <see cref="Keep"/> is over. The task completes as
+    /// they went, never for a target that doesn't say its copy ended.
     /// </summary>
-    public Task Ended(IReadOnlyList<string> files, bool dropped, Task? copying = null)
+    public Task Ended(IReadOnlyList<string> files, bool dropped, AsyncDrop? drop = null)
     {
         ArgumentNullException.ThrowIfNull(files);
         if (files.Count == 0)
@@ -130,35 +133,41 @@ public sealed class SaveDrag(string root, SaveBackups backups, TimeProvider cloc
             return Task.CompletedTask;
         }
 
-        if (copying is null)
+        if (drop is null)
         {
             return Task.CompletedTask;
         }
 
+        var name = Path.GetFileName(folder);
         lock (_lock)
         {
-            _copying.Add(Path.GetFileName(folder));
+            _drops[name] = drop;
         }
 
         return GoneAsync();
 
-        // A copy that failed ended too.
+        // A copy that failed, or was skipped, ended too. A program may still hold a file a moment after (File Explorer closing
+        // it, a scanner): tried again each second for a while, then left for the next clean-up.
         async Task GoneAsync()
         {
-            await Task.WhenAny(copying).ConfigureAwait(false);
+            await drop.Ended.ConfigureAwait(false);
             lock (_lock)
             {
-                _copying.Remove(Path.GetFileName(folder));
+                _drops.Remove(name);
             }
 
-            Remove(folder);
+            for (var tries = 1; !Remove(folder) && tries < 30; tries++)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+            }
         }
     }
 
     /// <summary>
     /// Deletes the folders of drags that began longer than <see cref="Keep"/> ago: at each start of Loadout, before each drag,
     /// and once a drop's time is over; only folders with a name Loadout gives them, never another one somebody made there. One
-    /// whose file another program still holds waits for the next time.
+    /// whose drop is still copied on its target's own thread, or whose file another program has open (a Loadout started again
+    /// doesn't know what File Explorer still copies), waits for the next time.
     /// </summary>
     public void Clean()
     {
@@ -167,9 +176,13 @@ public sealed class SaveDrag(string root, SaveBackups backups, TimeProvider cloc
             var old = clock.GetUtcNow() - Keep;
             foreach (var folder in new DirectoryInfo(root) is { Exists: true } there ? there.GetDirectories() : [])
             {
-                if (Guid.TryParseExact(folder.Name, "N", out _) && folder.CreationTimeUtc <= old && !Copying(folder.Name))
+                if (Guid.TryParseExact(folder.Name, "N", out _) && folder.CreationTimeUtc <= old && !Copying(folder.Name) && !Held(folder))
                 {
                     Remove(folder.FullName);
+                    lock (_lock)
+                    {
+                        _drops.Remove(folder.Name);
+                    }
                 }
             }
         }
@@ -179,16 +192,41 @@ public sealed class SaveDrag(string root, SaveBackups backups, TimeProvider cloc
         }
     }
 
-    // True while the drop of the drag with this folder is copied on the target's own thread.
+    // True while the drop of the drag with this folder is copied on the target's own thread, also one it started after the
+    // drag was over (Minor 4 of round 10b's review).
     private bool Copying(string name)
     {
         lock (_lock)
         {
-            return _copying.Contains(name);
+            return _drops.TryGetValue(name, out var drop) && drop.InOperation;
         }
     }
 
-    private static void Remove(string folder)
+    // True when another program has a file of this folder open: opening it with no sharing fails (Minor 5 of round 10b's
+    // review), also for a program that would let it be deleted.
+    private static bool Held(DirectoryInfo folder)
+    {
+        foreach (var file in folder.EnumerateFiles("*", SearchOption.AllDirectories))
+        {
+            try
+            {
+                using var handle = File.OpenHandle(file.FullName, FileMode.Open, FileAccess.Read, FileShare.None);
+            }
+            catch (IOException ex) when (ex is not FileNotFoundException and not DirectoryNotFoundException)
+            {
+                return true;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Deletes a drag's folder; false when it is still there.
+    private static bool Remove(string folder)
     {
         try
         {
@@ -196,10 +234,13 @@ public sealed class SaveDrag(string root, SaveBackups backups, TimeProvider cloc
             {
                 Directory.Delete(folder, recursive: true);
             }
+
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Left for the next time.
+            return false;
         }
     }
 

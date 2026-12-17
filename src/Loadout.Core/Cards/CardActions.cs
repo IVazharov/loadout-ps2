@@ -113,15 +113,18 @@ public static partial class CardActions
     /// folder, a second file of one folder, the rules' <see cref="CardRules.LeftOut"/>, and one whose save on the card can't be
     /// backed up first (C13-5). An Error when none of the files reads, and a message when nothing is left to add; the room is
     /// checked before any question, a Warn message when they don't fit; else the question, Kind Warn with "_Add and replace"
-    /// for a replace. Throws <see cref="OperationCanceledException"/> when cancelled while reading, and the card's failure to
-    /// read as <see cref="CardReadFailedException"/>.
+    /// for a replace. <paramref name="isIncomplete"/> is whether a save is known to be incomplete, as
+    /// <see cref="CopyFrom.IsIncomplete"/>: the part a cut copy left on the card is replaced as any save there
+    /// (<see cref="SaveRead.OrKnownPart"/>). Throws <see cref="OperationCanceledException"/> when cancelled while reading, and
+    /// the card's failure to read as <see cref="CardReadFailedException"/>.
     /// </summary>
     public static async Task<AddPlan> PlanAddAsync(
         CardTarget to,
         IReadOnlyList<(string FileName, SaveFileRead Read)> files,
         Func<DiscId, string?> titleOf,
         IProgress<CardNews>? progress,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<string, bool>? isIncomplete = null)
     {
         ArgumentNullException.ThrowIfNull(to);
         ArgumentNullException.ThrowIfNull(files);
@@ -169,7 +172,7 @@ public static partial class CardActions
             .Select(add => add.Save!.Folder)
             .ToList();
         var theirs = new Dictionary<string, SaveRead>(StringComparer.Ordinal);
-        await ReadEachAsync(to, wanted, read => theirs[read.Folder] = read, progress, ct).ConfigureAwait(false);
+        await ReadEachAsync(to, wanted, read => theirs[read.Folder] = read.OrKnownPart(isIncomplete), progress, ct).ConfigureAwait(false);
 
         var items = new List<string>();
         var writes = new List<SaveContent>();
@@ -194,7 +197,8 @@ public static partial class CardActions
 
             var item = CardTexts.AddItem(add.Title, CardRoom.SaveKb(save), add.FileName);
             var sizes = save.Files.Select(file => (file.Name, (long)file.Data.Length)).ToList();
-            var landing = Land(to, save.Folder, save.ContentHash, sizes, theirs.GetValueOrDefault(save.Folder));
+            var read = theirs.GetValueOrDefault(save.Folder);
+            var landing = Land(to, save.Folder, save.ContentHash, sizes, read);
             switch (landing.Verdict)
             {
                 case Landing.New:
@@ -208,7 +212,7 @@ public static partial class CardActions
                     same++;
                     break;
                 case Landing.CantBackUp:
-                    items.Add(CardTexts.LeftOutItem(add.FileName, CardTexts.ThereNotBackedUp));
+                    items.Add(CardTexts.LeftOutItem(add.FileName, CardTexts.ThereNotBackedUpFor(read)));
                     break;
                 default:
                     items.Add(item + Replaces(landing.There!, landing.There!.Modified > save.Modified));
@@ -314,10 +318,10 @@ public static partial class CardActions
         }
 
         SaveRead? read = null;
-        await ReadEachAsync(card, [folder], each => read = each, progress, ct).ConfigureAwait(false);
+        await ReadEachAsync(card, [folder], each => read = each.OrKnownPart(backups.IsIncomplete), progress, ct).ConfigureAwait(false);
         var judged = read?.Save is { } save ? row with { ContentHash = save.ContentHash } : row with { Problem = read?.Problem ?? CardTexts.NotASave };
         card = card with { Read = card.Read with { Saves = [.. card.Read.Saves.Select(each => ReferenceEquals(each, row) ? judged : each)] } };
-        return Plan(backups, card, folder, source, titleOf, out _);
+        return Plan(backups, card, folder, source, titleOf, out _, read);
     }
 
     /// <summary>
@@ -341,7 +345,8 @@ public static partial class CardActions
 
     // PlanRestore's plan, and whether reading the save there could change it (H2): a save without a hash that a usable backup
     // that fits is the same as by its saved time and size alone, on a card that may take saves, where the rules don't refuse it.
-    private static RestorePlan Plan(SaveBackups backups, CardTarget? card, string folder, CardSource source, Func<DiscId, string?> titleOf, out bool readTells)
+    // A read of the save there (read) that failed as the card's own gives its why, as the runner does (10c's Minor 5).
+    private static RestorePlan Plan(SaveBackups backups, CardTarget? card, string folder, CardSource source, Func<DiscId, string?> titleOf, out bool readTells, SaveRead? read = null)
     {
         ArgumentNullException.ThrowIfNull(backups);
         ArgumentNullException.ThrowIfNull(folder);
@@ -368,7 +373,7 @@ public static partial class CardActions
         var unknown = source.Kind == CardSourceKind.Unknown;
         var off = unknown ? null
             : here is null ? CardTexts.CardNotHere(name, kind)
-            : here.CantTake ?? (row is not null && BackupProblem(row) is not null ? CardTexts.LeftOutReason(CardTexts.ThereNotBackedUp) : null);
+            : here.CantTake ?? (row is not null && BackupProblem(row) is not null ? CardTexts.LeftOutReason(CardTexts.ThereNotBackedUpFor(read)) : null);
         var from = CardTexts.BackedUpFrom(name);
         var free = (here?.Read.FreeKb ?? 0) + (row?.Kb ?? 0);
         var asOnCard = list.Select(backup => row is not null && IsOnCard(row, backup)).ToList();
@@ -441,6 +446,103 @@ public static partial class CardActions
             Show = Show,
         };
         return new RestorePlan(question, list, option => option >= 0 && option < list.Count && enabled[option] ? new RestoreChoice(here!, list[option]) : null);
+    }
+
+    /// <summary>
+    /// Put them back's plan (the owner's call "Put back several"): after a delete of several saves backed up first, each put
+    /// back on <paramref name="card"/> from the backup that delete made (<paramref name="saves"/>: each folder with the
+    /// <see cref="SaveContent.ContentHash"/> it backed up, found among <see cref="SaveBackups.Versions"/> from
+    /// <paramref name="source"/>, its newest), as Restore… puts back a save no longer on its card. One question in Restore…'s
+    /// style names how many go back and the card; its items are those saves with their KB, and each left out with why: one
+    /// the rules never put on the card or that is locked there, one on the card again (never replaced), one whose backup was
+    /// changed or deleted since or may be incomplete, and one past the room the saves before it leave (Restore…'s figures:
+    /// a cluster more for each on a memory card in the PS2, the root's growth on a card image, a game's room on PCSX2's
+    /// folder card). Refused with a message (OK only) saying why when the card is one Loadout doesn't know, isn't here or
+    /// can't take saves now, or no save can go back.
+    /// </summary>
+    public static PutBackPlan PlanPutBack(
+        SaveBackups backups, CardTarget? card, CardSource source, IReadOnlyList<(string Folder, string ContentHash)> saves, Func<DiscId, string?> titleOf)
+    {
+        ArgumentNullException.ThrowIfNull(backups);
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(saves);
+        ArgumentNullException.ThrowIfNull(titleOf);
+        var here = card is not null && card.Card.Source.Is(source) ? card : null;
+        var kind = here?.Card.Kind ?? KindOf(source.Kind);
+        var name = here?.Card.Source.SentenceName ?? source.SentenceName;
+        var title = CardTexts.PutBackQuestion(saves.Count, name, kind, []).Title.TrimEnd('?');
+        var off = source.Kind == CardSourceKind.Unknown ? CardTexts.RestoreSourceUnknown
+            : here is null ? CardTexts.CardNotHere(name, kind)
+            : here.CantTake;
+        if (here is null || off is not null)
+        {
+            return new PutBackPlan(CardTexts.Refused(title, off!), null, off);
+        }
+
+        var going = new List<(SaveBackupRecord Record, string Title)>();
+        var items = new List<string>();
+        var cant = new List<string>();
+        var leftOut = new List<string>();
+        foreach (var (folder, hash) in saves)
+        {
+            var list = backups.Versions(folder, source);
+            var row = There(here, folder);
+            var record = list.FirstOrDefault(each => string.Equals(each.ContentHash, hash, StringComparison.OrdinalIgnoreCase));
+            var saveTitle = row is not null || list.Count > 0 ? SaveNames.RestoreTitle(row, list, titleOf) : SaveNames.Title(null, folder, titleOf);
+            var why = (here.Read.Facts is { } facts ? Never(facts, name, folder, saveTitle) : null)
+                ?? (row is not null ? CardTexts.OnCardAgain(name)
+                    : record is not { Usable: true } ? CardTexts.PutBackBackupChanged
+                    : record.Incomplete ? CardTexts.PutBackBackupIncomplete
+                    : null);
+            if (why is null)
+            {
+                var before = PutBackRoom(here, [.. going.Select(each => (each.Record.Folder, each.Record.Kb))]);
+                var with = PutBackRoom(here, [.. going.Select(each => (each.Record.Folder, each.Record.Kb)), (folder, record!.Kb)]);
+                if (with.Needed > with.Free)
+                {
+                    // A game's room on PCSX2's folder card is told as the game's, the others' after those before it.
+                    why = with.PerGame
+                        ? CardTexts.PutBackNoRoom(with.Needed, with.Free, perGame: true)
+                        : CardTexts.PutBackNoRoom(with.Needed - before.Needed, with.Free - before.Needed, perGame: false);
+                }
+            }
+
+            if (why is not null)
+            {
+                items.Add(CardTexts.PutBackLeftOutItem(saveTitle, why));
+                cant.Add(CardTexts.CantGoBack(saveTitle, why));
+                leftOut.Add(CardTexts.LeftOutNow(saveTitle, why));
+                continue;
+            }
+
+            going.Add((record!, saveTitle));
+            items.Add(CardTexts.SaveItem(saveTitle, record!.Kb));
+        }
+
+        if (going.Count == 0)
+        {
+            var none = string.Join(" ", cant);
+            return new PutBackPlan(CardTexts.Refused(title, none), null, none);
+        }
+
+        return new PutBackPlan(
+            CardTexts.PutBackQuestion(going.Count, name, kind, items),
+            new PutBackChoice(here, [.. going.Select(each => each.Record)]) { LeftOut = leftOut },
+            null);
+    }
+
+    // The KB the saves need written on a card where none of them is, and the KB free for them: on PCSX2's folder card holding
+    // more than one game sees, its game's room (F1); else the card's free KB, with a cluster more for each on a memory card in
+    // the PS2 and the root's growth on a card image, as Restore… counts one.
+    private static (int Needed, int Free, bool PerGame) PutBackRoom(CardTarget target, IReadOnlyList<(string Folder, int Kb)> writes)
+    {
+        if (writes.Count > 0 && FolderRoomOf(target, writes) is { } room)
+        {
+            return (room.NeededKb, room.FreeKb, room.PerGame);
+        }
+
+        var kb = writes.Sum(write => write.Kb);
+        return (kb + (target.Card.Kind == CardKind.Ps2Slot ? writes.Count : Root(target, writes.Count)), target.Read.FreeKb ?? 0, false);
     }
 
     // I4 (task 18's fix round 10a): a picker's backups that would read alike, by when they were saved and their size, each say
@@ -543,11 +645,16 @@ public static partial class CardActions
             : CardTexts.UseAsItIsQuestion(choice.Card.Card.Source.SentenceName);
     }
 
-    /// <summary>C13-13: the question before a memory card's change that didn't finish is left as it is.</summary>
+    /// <summary>
+    /// C13-13: the question before a memory card's change that didn't finish is left as it is; a format's in its own words
+    /// (M1 of fix round 12's re-review).
+    /// </summary>
     public static CardQuestion QuestionFor(LeaveRecordChoice choice)
     {
         ArgumentNullException.ThrowIfNull(choice);
-        return CardTexts.LeaveAsItIsQuestion(choice.Job.Title, choice.Job.Source.SentenceName);
+        return choice.Job.Kind == CardJobKind.FormatRealCard
+            ? CardTexts.LeaveFormatAsItIsQuestion(choice.Job.Source.SentenceName)
+            : CardTexts.LeaveAsItIsQuestion(choice.Job.Title, choice.Job.Source.SentenceName);
     }
 
     /// <summary>
@@ -612,8 +719,9 @@ public static partial class CardActions
     /// (<see cref="DriveCard.AbandonAsync"/>, C13-4; <see cref="OplHddCard.AbandonAsync"/>, task 13d; the caller passes the
     /// card's open records), and for a drive card only such a record names (<see cref="MissingRead"/>: its file or its
     /// <c>VMC</c> folder gone, so its put-right can neither check nor put it back), each of its writes with a backup of its own,
-    /// usable or not (re-review 4's Minor 1, K1); for a memory card, each of its save's records that
-    /// <see cref="CardPutRight.FindAsync"/> left waiting (C13-13; the caller passes those it found nothing for).
+    /// usable or not (re-review 4's Minor 1, K1); for a memory card, each of its records of a save or a format that
+    /// <see cref="CardPutRight.FindAsync"/> left waiting (C13-13, and a format's since M1 of fix round 12's re-review, so its
+    /// whole-card backup can be deleted again; the caller passes those it found nothing for).
     /// </summary>
     public static Task<IReadOnlyList<CardChoice>> WaysOutAsync(CardTarget card, CardJobs jobs, IReadOnlyList<CardJobRecord> waiting, CancellationToken ct)
     {
@@ -623,7 +731,8 @@ public static partial class CardActions
         var mine = waiting.Where(job => card.Card.Source.Is(job.Source)).ToList();
         if (card.Card.Kind == CardKind.Ps2Slot)
         {
-            return Task.FromResult<IReadOnlyList<CardChoice>>([.. mine.Where(job => job.Kind is CardJobKind.WriteRealCard or CardJobKind.DeleteRealCard).Select(job => new LeaveRecordChoice(job))]);
+            return Task.FromResult<IReadOnlyList<CardChoice>>(
+                [.. mine.Where(job => job.Kind is CardJobKind.WriteRealCard or CardJobKind.DeleteRealCard or CardJobKind.FormatRealCard).Select(job => new LeaveRecordChoice(job))]);
         }
 
         CardJobKind? writes = card.Card.Kind switch

@@ -53,7 +53,7 @@ public sealed partial class CardJobRunner
         {
             var title = Title(row);
             var read = reads.GetValueOrDefault(row.Folder);
-            if (read?.Save is not { Folders.Count: 0 } save)
+            if (_backups.ToKeep(read) is not { Folders.Count: 0 } save)
             {
                 leftOut.Add(row.Folder, CardTexts.LeftOutNow(title, CardTexts.CantBackItUp(read?.Save is not null ? CardTexts.HoldsFolder : read?.Problem)));
                 continue;
@@ -67,7 +67,7 @@ public sealed partial class CardJobRunner
                     incomplete.Add(row.Folder);
                 }
 
-                units.Add(new Unit(title, row.Folder, null, _backups.BackUp(save, on.Card.Source, null).File));
+                units.Add(new Unit(title, row.Folder, null, _backups.BackUp(save, on.Card.Source, null).File) { Hash = save.ContentHash });
                 deleted.Add(row);
             }
             catch (SaveBackupException ex)
@@ -152,12 +152,19 @@ public sealed partial class CardJobRunner
         }
 
         // The owner's call 4: one save deleted with its backup made first can be put back from the news, but for one known to be
-        // incomplete, whose backup Restore… never offers (the review of fix round 7a's M3).
+        // incomplete, whose backup Restore… never offers (the review of fix round 7a's M3). Of several, those backed up first
+        // (but such a one) are put back together when there are two or more (the owner's call "Put back several").
         int? free = on.Read.FreeKb is { } kb ? kb + deleted.Sum(row => row.Kb) : null;
         var done = With(CardTexts.Deleted(units.Count, name, free, backedUp), leftOut.Sentences, warns: true);
+        var back = units.Where(unit => unit.Backup is not null && unit.Hash is not null && !incomplete.Contains(unit.Folder)).ToList();
         return units is [{ Backup: not null } one] && !incomplete.Contains(one.Folder)
             ? done with { Link = new CardNewsLink(CardNewsLinkKind.PutBack, CardTexts.PutItBackLink) { Card = on.Card.Source, Folder = one.Folder } }
-            : done;
+            : units.Count > 1 && back.Count > 1
+                ? done with
+                {
+                    Link = new CardNewsLink(CardNewsLinkKind.PutThemBack, CardTexts.PutThemBackLink) { Card = on.Card.Source, Saves = [.. back.Select(unit => (unit.Folder, unit.Hash!))] },
+                }
+                : done;
     }
 
     // Restore…: the backup read, the save there now compared by hash, backed up first and replaced, as one change.
@@ -223,8 +230,9 @@ public sealed partial class CardJobRunner
             }
 
             var read = reads.GetValueOrDefault(row.Folder);
-            if (read?.Save is not { Folders.Count: 0 } now)
+            if (_backups.ToKeep(read) is not { Folders.Count: 0 } now)
             {
+                run.Note(card.Card, read);
                 return CardTexts.NothingDone(CardWork.Restore, CardTexts.LeftOutNow(title, CardTexts.ThereNotBackedUpFor(read)));
             }
 
@@ -256,7 +264,7 @@ public sealed partial class CardJobRunner
         {
             try
             {
-                unit = new Unit(title, record.Folder, save, _backups.BackUp(there, card.Card.Source, null).File) { ReplacedSaved = there.Modified, Restores = true };
+                unit = new Unit(title, record.Folder, save, _backups.BackUp(there, card.Card.Source, null).File) { ReplacedSaved = there.Modified, Restores = true, Hash = there.ContentHash };
             }
             catch (SaveBackupException ex)
             {
@@ -275,6 +283,92 @@ public sealed partial class CardJobRunner
         return CardTexts.Restored(title, record.Saved, name, replaced: there is not null);
     }
 
+    // Put them back (the owner's call "Put back several"): each backup a delete of several made put back on its card as
+    // Restore… puts back a save no longer there, in one change: no trim takes those backups meanwhile, each is read and judged
+    // by its own files' rules, and a write cut short is asked of as a restore. A save on the card again is left out, never
+    // replaced, as is one whose backup doesn't read, that the rules leave out, or that the room on a memory card in the PS2
+    // left by those before it doesn't hold; the news says how many came back, and which didn't and why, the plan's first.
+    private async Task<CardNews> PutBackAsync(PutBackChoice choice, Run run)
+    {
+        var card = choice.Card;
+        if (choice.Backups.Any(record => !card.Card.Source.Is(record.Source)))
+        {
+            throw new ArgumentException("A backup goes back only to the card it came from.", nameof(choice));
+        }
+
+        if (card.CantTake is not null)
+        {
+            throw new ArgumentException("A card that can't take saves isn't changed.", nameof(choice));
+        }
+
+        var name = card.Card.Source.SentenceName;
+        var kind = card.Card.Kind;
+        var leftOut = new LeftOut(choice.Backups.Select(record => record.Folder));
+        using var used = _backups.Use([.. choice.Backups.Select(record => (record.Folder, record.ContentHash))]);
+        var units = new List<Unit>();
+        var free = card.Read.FreeKb;
+        foreach (var record in choice.Backups)
+        {
+            var row = card.Read.Saves.FirstOrDefault(each => each.Folder == record.Folder);
+            var title = SaveNames.RestoreTitle(row, [record, .. _backups.Of(record.Folder, record.Source)], TitleOf);
+            if (row is not null)
+            {
+                leftOut.Add(record.Folder, CardTexts.LeftOutNow(title, CardTexts.OnCardAgain(name)));
+                continue;
+            }
+
+            SaveContent save;
+            try
+            {
+                save = _backups.Read(record);
+            }
+            catch (InvalidDataException ex)
+            {
+                leftOut.Add(record.Folder, CardTexts.LeftOutNow(title, ex.Message));
+                continue;
+            }
+
+            if (RulesLeaveOut(card, save) is { } rule)
+            {
+                leftOut.Add(record.Folder, CardTexts.LeftOutNow(title, rule));
+                continue;
+            }
+
+            // On a memory card in the PS2 each is a write: it must fit in the room the ones before it leave.
+            if (kind == CardKind.Ps2Slot && free is { } room)
+            {
+                var needed = CardRoom.NeededKb(Sizes(save), realCard: true);
+                if (needed > room)
+                {
+                    leftOut.Add(record.Folder, CardTexts.LeftOutNow(title, CardTexts.PutBackNoRoom(needed, room, perGame: false)));
+                    continue;
+                }
+
+                free = room - needed;
+            }
+
+            units.Add(new Unit(title, record.Folder, save, null) { Restores = true });
+        }
+
+        IReadOnlyList<string> sentences = [.. choice.LeftOut, .. leftOut.Sentences];
+        if (units.Count == 0)
+        {
+            return CardTexts.NothingDone(CardWork.Restore, string.Join(" ", sentences));
+        }
+
+        run.Tell(CardTexts.PutBackBusy(name, kind, 1, units.Count));
+        var outcome = await ChangeAsync(card.Card, units, step => CardTexts.PutBackBusy(name, kind, Ordinal(step), step.Of), run, run.Ct).ConfigureAwait(false);
+        if (outcome.Failure is { } failure)
+        {
+            var news = outcome.Cancelled
+                ? CardTexts.Stopped(CardWork.Restore, [.. units.Take(outcome.Done).Select(unit => unit.Title)], units.Count)
+                : Failed(failure, card, CardWork.Restore, units, outcome.Done, null);
+            return With(news, await GoneAsync(card.Card, units, failure).ConfigureAwait(false), warns: false);
+        }
+
+        return With(CardTexts.PutBack(units.Count, units.Count + sentences.Count, name), sentences, warns: true);
+    }
+
     // Format…: the whole card backed up first and read back, the second question when saves couldn't be read, then the
     // format, which can't be stopped. A memory card in the PS2 is backed up when the page's read holds saves, as RealCard
     // formats only a card whose top folder is as that read found it. Any other card checks nothing against that read, so it
@@ -291,6 +385,7 @@ public sealed partial class CardJobRunner
         var name = card.Card.Source.SentenceName;
         var image = card.Card.Kind != CardKind.Ps2Slot;
         string? backupFile = null;
+        string? sign = null;
         if (image || card.Read is { State: CardState.Ready, Saves.Count: > 0 })
         {
             var (whole, failure) = await ReadWholeAsync(card, run).ConfigureAwait(false);
@@ -300,11 +395,14 @@ public sealed partial class CardJobRunner
                 {
                     OperationCanceledException => CardTexts.FormatStopped(name),
                     CardChangedException => CardTexts.CardChanged(name),
+                    CardSameNamesException => CardTexts.FormatSameNames(name),
                     _ when DriveGoneBeforeFormat(failure!, card) is { } gone => gone,
                     _ => CardTexts.FormatNotRead(name, failure!.Message),
                 };
             }
 
+            // Final review A's I1: a card on this PC is formatted only while it is still the card read here.
+            sign = whole.Sign;
             if (!image || HoldsAnything(whole))
             {
                 try
@@ -336,7 +434,7 @@ public sealed partial class CardJobRunner
         run.Tell(CardTexts.Formatting(name, card.Card.Kind, Pcsx2Running()));
         try
         {
-            await card.Card.FormatAsync(backupFile, CancellationToken.None).ConfigureAwait(false);
+            await card.Card.FormatAsync(backupFile, sign, CancellationToken.None).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (run.Ct.IsCancellationRequested)
         {
@@ -367,6 +465,7 @@ public sealed partial class CardJobRunner
             {
                 OperationCanceledException => CardTexts.Stopped(CardWork.Delete, [], of),
                 CardChangedException => CardTexts.CardChanged(name),
+                CardSameNamesException => CardTexts.WholeCardSameNames(name),
                 _ when DriveGone(failure!, card, CardWork.Delete, 0, of) is { } gone => gone,
                 _ => CardTexts.WholeCardNotRead(name, failure!.Message),
             });

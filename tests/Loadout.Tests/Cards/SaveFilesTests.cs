@@ -174,6 +174,23 @@ public sealed class SaveFilesTests
         Assert.Equal(ThreeFiles.Modified, Reads(bytes).Modified);
     }
 
+    /// <summary>
+    /// The plan's WlaunchElfsPsuReads (Tester F's F2, final review A's triage 38): the .psu files wLaunchELF made on this PC's
+    /// fixture card read as the saves it holds, file for file; nothing to check where those files aren't kept.
+    /// </summary>
+    [LocalCardFixturesFact(LocalCardFixtures.SaveFiles)]
+    public void WlaunchElfsPsuReads()
+    {
+        foreach (var path in LocalCardFixturesFactAttribute.SaveFiles.Value.Where(path => Path.GetFileName(path).StartsWith("wlaunchelf-", StringComparison.Ordinal)))
+        {
+            var read = SaveFileReader.Read(Path.GetFileName(path), File.ReadAllBytes(path));
+            Assert.True(read is { Save: not null, Problem: null }, $"{Path.GetFileName(path)}: {read.Problem}");
+            var own = CardFixtureBuilder.TheSaves.Single(save => save.Folder == read.Save!.Folder);
+            Assert.Equal(own.Files.Select(file => file.Name).Order(StringComparer.Ordinal), read.Save!.Files.Select(file => file.Name).Order(StringComparer.Ordinal));
+            Assert.Equal(own.ContentHash, read.Save.ContentHash);
+        }
+    }
+
     /// <summary>Every save file on this PC reads, and is what its own header and its SOURCE.txt say.</summary>
     [LocalCardFixturesFact(LocalCardFixtures.SaveFiles)]
     public void EverySaveSiteFileReads()

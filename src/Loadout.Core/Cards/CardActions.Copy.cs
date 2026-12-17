@@ -11,9 +11,10 @@ public static partial class CardActions
     /// back to it): the OPL cards of the selected saves' own games first, on the PS2 then on drives (the owner's call 3), the
     /// memory cards (memory card 1 first), the other OPL cards on the PS2, those on drives, then PCSX2's; a card that can't
     /// take saves listed with why, and never picked; another game's OPL card warns that the saves' game won't see them there
-    /// (<see cref="CardTexts.OtherGamesCard"/>). The default is the card last copied to (<paramref name="lastCopiedTo"/>);
-    /// else, the selected saves all of one game with its own OPL card (its <see cref="CardGame.NamedCard"/>), that card on the
-    /// PS2; else the first card that can take them. One save of Backups on this PC (<see cref="CopyFrom.BackedUp"/>) has a
+    /// (<see cref="CardTexts.OtherGamesCard"/>). The default is the card last copied to (<paramref name="lastCopiedTo"/>) where
+    /// the saves' games can use it, a memory card, a card of PCSX2's or the OPL card of those games themselves; else the first
+    /// such card in that order, so their own OPL card on the PS2 before a memory card; else, with none, the first card that can
+    /// take them. One save of Backups on this PC (<see cref="CopyFrom.BackedUp"/>) has a
     /// "Backup" picker over its backups (<see cref="CardQuestion.FirstPicker"/>, the owner's call 1), whose pick is copied
     /// (<see cref="CopyPlan.ChoiceWith"/>). Ticked, the box moves the saves: "Move … to another card", "_Move", and with every
     /// save on the card picked already, the same, "_Delete from memory card 1" (the owner's call 8). Behind a Busy line ("Reading memory card 1") it reads, by
@@ -96,7 +97,7 @@ public static partial class CardActions
         if (source is not null)
         {
             var unknown = saves.Where(save => save.Problem is null && save.Hash is null && open.Any(target => There(target, save.Row.Folder) is not null)).ToList();
-            await ReadEachAsync(source, [.. unknown.Select(save => save.Row.Folder)], read => unknown.First(save => save.Row.Folder == read.Folder).Take(read), progress, ct)
+            await ReadEachAsync(source, [.. unknown.Select(save => save.Row.Folder)], read => unknown.First(save => save.Row.Folder == read.Folder).Take(read.OrWhyPart(from.IsIncomplete)), progress, ct)
                 .ConfigureAwait(false);
         }
 
@@ -119,7 +120,7 @@ public static partial class CardActions
                 .ToList();
             try
             {
-                await ReadEachAsync(target, wanted, read => theirs[(target, read.Folder)] = read, progress, ct).ConfigureAwait(false);
+                await ReadEachAsync(target, wanted, read => theirs[(target, read.Folder)] = read.OrKnownPart(from.IsIncomplete), progress, ct).ConfigureAwait(false);
             }
             catch (CardReadFailedException failed) when (ReferenceEquals(failed.Card, target))
             {
@@ -269,7 +270,7 @@ public static partial class CardActions
             };
         }
 
-        var first = Default(picked, discs, lastCopiedTo, installed);
+        var first = Default(picked, discs, lastCopiedTo);
         var shown = Show(firstVersion, first, false);
         var question = CardTexts.CopyQuestion(titles, shown.Body ?? Body(false)) with
         {
@@ -421,15 +422,16 @@ public static partial class CardActions
         };
     }
 
-    // The picker's default: the card last copied to; the one game's own OPL card on the PS2; the first that can take them.
-    private static int Default(List<CardTarget> picked, List<DiscId?> discs, CardSource? lastCopiedTo, IReadOnlyList<CardGame> installed)
+    // The picker's default among those that can take saves now: the card last copied to, where the saves' games can use it; the
+    // first such card as the picker lists them (Ordered: the games' own OPL cards, then the memory cards); then any.
+    private static int Default(List<CardTarget> picked, List<DiscId?> discs, CardSource? lastCopiedTo)
     {
         int? Pick(Func<CardTarget, bool> rule) => picked.FindIndex(target => target.CantTake is null && rule(target)) is var at and >= 0 ? at : null;
-        var game = discs.Distinct().ToList() is [{ } only] ? only : (DiscId?)null;
-        return (lastCopiedTo is null ? null : Pick(target => target.Card.Source.Is(lastCopiedTo)))
-            ?? (game is { } disc && installed.Any(each => each.Id == disc && each.NamedCard is not null)
-                ? Pick(target => target.Card.Kind == CardKind.OplOnHdd && target.Games.Contains(disc))
-                : null)
+
+        // A memory card and PCSX2's cards serve any game; an OPL card only the games whose settings name it.
+        bool Usable(CardTarget target) => target.Card.Kind is not (CardKind.OplOnHdd or CardKind.OplOnDrive) || Own(target, discs);
+        return (lastCopiedTo is null ? null : Pick(target => Usable(target) && target.Card.Source.Is(lastCopiedTo)))
+            ?? Pick(Usable)
             ?? Pick(_ => true)
             ?? 0;
     }
@@ -467,7 +469,8 @@ public static partial class CardActions
             }
 
             var item = CardTexts.SaveItem(save.Title, save.Row.Kb);
-            var landing = Land(target, save.Row.Folder, save.Hash, save.Files, theirs.GetValueOrDefault((target, save.Row.Folder)));
+            var read = theirs.GetValueOrDefault((target, save.Row.Folder));
+            var landing = Land(target, save.Row.Folder, save.Hash, save.Files, read);
             switch (landing.Verdict)
             {
                 case Landing.New:
@@ -480,7 +483,7 @@ public static partial class CardActions
                     same.Add(save.Row);
                     break;
                 case Landing.CantBackUp:
-                    items.Add(CardTexts.LeftOutItem(save.Title, CardTexts.ThereNotBackedUp));
+                    items.Add(CardTexts.LeftOutItem(save.Title, CardTexts.ThereNotBackedUpFor(read)));
                     break;
                 default:
                     var newer = landing.There!.Modified > save.Row.Modified;

@@ -474,6 +474,27 @@ public sealed class BackupsNeverLostTests : IDisposable
         Assert.False(File.Exists(files[2]));
     }
 
+    // Final review B's M1: Keep a backup… holds the save's backups while its picker is open, as Restore… does: the 5th newest
+    // picked survives a new version's trim meanwhile, and Keep then keeps it for good; without the hold it is gone.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ABackupPickedToKeepWhileItsBackupsAreHeldSurvivesANewVersionAndIsKept(bool held)
+    {
+        var backups = Backups();
+        var files = Enumerable.Range(1, 6).Select(seed => Make(backups, seed, Card1)).ToList();
+        var picked = Record(backups, files[1], Card1);
+
+        using (held ? backups.UseAllOf(Kh2Folder, Card1) : null)
+        {
+            Make(backups, 7, Card1);
+            Assert.Equal(held, backups.Keep(picked, true));
+        }
+
+        Make(backups, 8, Card1);
+        Assert.Equal(held, File.Exists(files[1]));
+    }
+
     [Fact]
     public void OfSeveralSavesToCopyTheNewestOfEachIsInUse()
     {

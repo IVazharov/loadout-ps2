@@ -51,12 +51,15 @@ public static partial class CardTexts
     /// another program holds, "Another program has PCSX2's Mcd001 open"; a path gone, "PCSX2's Mcd001 isn't there any more".
     /// Null for any other failure, which keeps its own message. Logs keeps Windows' (wording for the UX review). A read
     /// (<paramref name="reading"/>) Windows doesn't allow says "Windows doesn't let Loadout open PCSX2's Mcd001", as a
-    /// read-only file reads (fix round 10c's M5).
+    /// read-only file reads (fix round 10c's M5). A change refused in a folder (<paramref name="folder"/>, a file made new
+    /// there, and the saves backups folder) says "Windows doesn't let Loadout change My saves: its permissions may not allow
+    /// it", as its rights are the likelier cause (10c's re-review, Minor 8; for the UX review).
     /// </summary>
-    public static string? WindowsFailure(Exception failure, string what, string? drive = null, bool reading = false)
+    public static string? WindowsFailure(Exception failure, string what, string? drive = null, bool reading = false, bool folder = false)
     {
         ArgumentNullException.ThrowIfNull(failure);
         ArgumentNullException.ThrowIfNull(what);
+        folder |= what == SavesBackupsFolder;
         for (var each = failure; each is not null; each = each.InnerException)
         {
             // Win32 errors only (0x8007xxxx): ERROR_FILE_NOT_FOUND 2, ERROR_PATH_NOT_FOUND 3, ERROR_ACCESS_DENIED 5,
@@ -84,9 +87,17 @@ public static partial class CardTexts
 
         return null;
 
-        string Denied() => reading ? "Windows doesn't let Loadout open " + what : "Windows doesn't let Loadout change " + what + ": it may be read-only or open in another program";
+        string Denied() => reading ? "Windows doesn't let Loadout open " + what
+            : folder ? "Windows doesn't let Loadout change " + what + ": its permissions may not allow it"
+            : "Windows doesn't let Loadout change " + what + ": it may be read-only or open in another program";
         string Gone() => Sentence(what) + " isn't there any more";
     }
+
+    /// <summary>
+    /// A card's file Windows couldn't read for a reason <see cref="WindowsFailure"/> has no words for: "Loadout couldn't read
+    /// PCSX2's Mcd001", never Windows' own text, which goes to Logs (10c's re-review, Minor 6; for the UX review).
+    /// </summary>
+    public static string CouldntReadFile(string what) => "Loadout couldn't read " + what;
 
     /// <summary>True for the PS2 not answering in time, the failure itself or the one inside it.</summary>
     public static bool TimedOut(Exception failure) =>
@@ -162,6 +173,21 @@ public static partial class CardTexts
     /// </summary>
     public static CardNews RestoreSame(string title, DateTime saved, string card) =>
         new(CardNewsKind.Ok, title + " is already as saved " + When(saved), "This backup is the same as the save on " + card + ", so Loadout changed nothing.");
+
+    /// <summary>
+    /// Why a memory card in the PS2 with two saves of one folder name can't be backed up whole (for the UX review): Loadout Bay
+    /// gives a save by its name.
+    /// </summary>
+    public const string WholeCardSameName = "Two saves on this card have the same folder name, so Loadout can't back up the whole card.";
+
+    /// <summary>
+    /// Back up the whole card, or Delete…'s whole card first, on a memory card in the PS2 with two saves of one folder name:
+    /// Error "Memory card 1 isn't backed up" / <see cref="WholeCardSameName"/>.
+    /// </summary>
+    public static CardNews WholeCardSameNames(string card) => new(CardNewsKind.Error, Sentence(card) + " isn't backed up", WholeCardSameName);
+
+    /// <summary>Format… of such a card, which backs it up whole first: Error "Memory card 1 wasn't formatted" / <see cref="WholeCardSameName"/>.</summary>
+    public static CardNews FormatSameNames(string card) => new(CardNewsKind.Error, Sentence(card) + " wasn't formatted", WholeCardSameName);
 
     /// <summary>Back up the whole card that couldn't read the card: Error "Memory card 1 isn't backed up" / "Loadout couldn't read it: &lt;message&gt;.".</summary>
     public static CardNews WholeCardNotRead(string card, string message) =>

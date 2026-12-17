@@ -53,12 +53,12 @@ public static class BayMemoryCards
     public static async Task<IReadOnlyList<MemoryCardPlan>> PlanAsync(LoadoutBayClient bay, IReadOnlyList<DiscId> games, CancellationToken cancellationToken = default)
     {
         var cards = (await bay.ListFilesAsync(BayFolder.Vmc, cancellationToken).ConfigureAwait(false)).Select(file => file.Name).ToHashSet(StringComparer.Ordinal);
-        var settingsFiles = (await bay.ListFilesAsync(BayFolder.Cfg, cancellationToken).ConfigureAwait(false)).Select(file => file.Name).ToHashSet(StringComparer.Ordinal);
+        var settingsFiles = (await bay.ListFilesAsync(BayFolder.Cfg, cancellationToken).ConfigureAwait(false)).ToDictionary(file => file.Name, StringComparer.Ordinal);
         var plans = new List<MemoryCardPlan>();
         foreach (var id in games.DistinctBy(id => id.Canonical))
         {
-            var settings = settingsFiles.Contains(OplGameSettings.FileName(id))
-                ? OplGameSettings.Parse(await bay.ReadFileAsync(BayFolder.Cfg, OplGameSettings.FileName(id), cancellationToken).ConfigureAwait(false))
+            var settings = settingsFiles.TryGetValue(OplGameSettings.FileName(id), out var listed)
+                ? OplGameSettings.Parse(await WholeFile.ReadAsync(bay, BayFolder.Cfg, listed, cancellationToken).ConfigureAwait(false))
                 : OplGameSettings.Empty;
             var card = OplVmcGroups.CardName(id);
             var state = MemoryCardState.None;
@@ -81,7 +81,8 @@ public static class BayMemoryCards
 
     /// <summary>
     /// Each whole game's memory card as OPL sees it, by canonical disc ID: the card slot 1 of its
-    /// settings names, and whether that card is in OPL's VMC folder.
+    /// settings names, and whether that card is in OPL's VMC folder. A game whose settings the PS2 can't
+    /// read to their end is left out, as its card isn't known.
     /// </summary>
     public static async Task<IReadOnlyDictionary<string, MemoryCardStatus>> ReadStatusAsync(
         LoadoutBayClient bay, IReadOnlyList<InstalledGameRow> games, CancellationToken cancellationToken = default)
@@ -90,7 +91,7 @@ public static class BayMemoryCards
         ArgumentNullException.ThrowIfNull(games);
         var cards = (await bay.ListFilesAsync(BayFolder.Vmc, cancellationToken).ConfigureAwait(false))
             .ToDictionary(file => file.Name, file => (long)file.Size, StringComparer.Ordinal);
-        var settingsFiles = (await bay.ListFilesAsync(BayFolder.Cfg, cancellationToken).ConfigureAwait(false)).Select(file => file.Name).ToHashSet(StringComparer.Ordinal);
+        var settingsFiles = (await bay.ListFilesAsync(BayFolder.Cfg, cancellationToken).ConfigureAwait(false)).ToDictionary(file => file.Name, StringComparer.Ordinal);
         var named = new List<(string Key, string Title, string? Card)>();
         foreach (var game in games.Where(game => !game.Incomplete))
         {
@@ -99,11 +100,18 @@ public static class BayMemoryCards
                 continue;
             }
 
-            var file = OplGameSettings.FileName(id);
-            var card = settingsFiles.Contains(file)
-                ? OplGameSettings.Parse(await bay.ReadFileAsync(BayFolder.Cfg, file, cancellationToken).ConfigureAwait(false)).MemoryCard
-                : null;
-            named.Add((id.Canonical, game.Title, card));
+            try
+            {
+                var card = settingsFiles.TryGetValue(OplGameSettings.FileName(id), out var listed)
+                    ? OplGameSettings.Parse(await WholeFile.ReadAsync(bay, BayFolder.Cfg, listed, cancellationToken).ConfigureAwait(false)).MemoryCard
+                    : null;
+                named.Add((id.Canonical, game.Title, card));
+            }
+            catch (LoadoutBayException ex) when (ex.Status == BayWire.StatusIo)
+            {
+                // Its settings can't be read to their end, so this game's card isn't known. This only shows things: the other
+                // games' cards still are, while PlanAsync and GiveCardAsync, which write, go on refusing.
+            }
         }
 
         var statuses = new Dictionary<string, MemoryCardStatus>(StringComparer.Ordinal);
@@ -197,8 +205,8 @@ public static class BayMemoryCards
         // Read again, as an earlier game of the queue may have written the same settings file.
         var name = OplGameSettings.FileName(DiscId.TryParse(plan.DiscId, out var id) ? id : throw new ArgumentException("The plan's disc ID does not parse.", nameof(plan)));
         var files = await bay.ListFilesAsync(BayFolder.Cfg, cancellationToken).ConfigureAwait(false);
-        var settings = files.Any(file => file.Name == name)
-            ? OplGameSettings.Parse(await bay.ReadFileAsync(BayFolder.Cfg, name, cancellationToken).ConfigureAwait(false))
+        var settings = files.FirstOrDefault(file => file.Name == name) is { } listed
+            ? OplGameSettings.Parse(await WholeFile.ReadAsync(bay, BayFolder.Cfg, listed, cancellationToken).ConfigureAwait(false))
             : OplGameSettings.Empty;
         if (settings.MemoryCard is null)
         {
@@ -268,7 +276,10 @@ public static class BayMemoryCards
     private static async Task BackUpBeforeDeleteAsync(
         LoadoutBayClient bay, MemoryCardPlan plan, Func<string, byte[], CancellationToken, Task> backUpReplaced, CancellationToken cancellationToken)
     {
-        var card = await bay.ReadFileAsync(BayFolder.Vmc, plan.FileName, cancellationToken).ConfigureAwait(false);
+        // One that reads less far than it lists is a failure, never the card.
+        var listed = (await bay.ListFilesAsync(BayFolder.Vmc, cancellationToken).ConfigureAwait(false)).FirstOrDefault(file => file.Name == plan.FileName);
+        var card = await WholeFile.ReadAsync(bay, BayFolder.Vmc, listed ?? new BayFile(plan.FileName, 0), cancellationToken).ConfigureAwait(false);
+
         try
         {
             await backUpReplaced(plan.Card, card, cancellationToken).ConfigureAwait(false);

@@ -29,13 +29,23 @@ internal static class SaveDragOut
     private static readonly PropertyInfo? InDragDrop =
         typeof(InputManager).GetProperty("InDragDrop", BindingFlags.Instance | BindingFlags.NonPublic) is { PropertyType: var type, CanWrite: true } property && type == typeof(bool) ? property : null;
 
+    // 1 once Logs was told that this WPF has no such flag (Minor 6 of round 10b's review), so an update of .NET shows it.
+    private static int _toldNoFlag;
+
     /// <summary>
-    /// Drags <paramref name="data"/>, copied only. Gives whether it was dropped, and the copy the drop target goes on with on
-    /// its own thread, which completes as it ends (null when it copied as the drop was made, or nothing was dropped).
+    /// Drags <paramref name="data"/>, copied only. Gives whether it was dropped, and what the drop target says of its copy on
+    /// its own thread: whether it started it, before the drag was over or after, and when it ended. Tells
+    /// <paramref name="log"/> once a session when this WPF has no flag of a drag under way to set.
     /// </summary>
-    public static (bool Dropped, Task? Copying) Drag(DataObject data, DragDropEffects allowed)
+    public static (bool Dropped, AsyncDrop Drop) Drag(DataObject data, DragDropEffects allowed, Action<string> log)
     {
         ArgumentNullException.ThrowIfNull(data);
+        ArgumentNullException.ThrowIfNull(log);
+        if (InDragDrop is null && Interlocked.Exchange(ref _toldNoFlag, 1) == 0)
+        {
+            log("Saves dragged out: this version of WPF has no InputManager.InDragDrop, so Loadout can't tell WPF a drag is under way. The drag works; only WPF's mouse state right after a drag may be off.");
+        }
+
         var drop = new AsyncDrop();
         var input = InputManager.Current;
         InDragDrop?.SetValue(input, true);
@@ -51,8 +61,7 @@ internal static class SaveDragOut
         }
 
         // A target that started its copy has the drop, whatever it answered meanwhile.
-        var copying = drop.Copying;
-        return (copying is not null || (result == DragDropDrop && effect != 0), copying);
+        return (drop.Started || (result == DragDropDrop && effect != 0), drop);
     }
 
     // As WPF's drag source: Esc or a second mouse button pressed stops the drag, letting every button go drops, and Windows'
@@ -94,7 +103,13 @@ internal static class SaveDragOut
 
         public int QueryGetData(ref FORMATETC format) => inner.QueryGetData(ref format);
 
-        public void SetData(ref FORMATETC formatIn, ref STGMEDIUM medium, bool release) => inner.SetData(ref formatIn, ref medium, release);
+        // File Explorer says its copy on its own thread ended by setting the effect it performed, never by EndOperation
+        // (Tester K's K1); WPF's data object refuses the format as before.
+        public void SetData(ref FORMATETC formatIn, ref STGMEDIUM medium, bool release)
+        {
+            drop.SetData(DataFormats.GetDataFormat((ushort)formatIn.cfFormat).Name);
+            inner.SetData(ref formatIn, ref medium, release);
+        }
 
         public void SetAsyncMode(bool doOpAsync) => drop.AsyncMode = doOpAsync;
 

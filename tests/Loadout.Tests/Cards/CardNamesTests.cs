@@ -16,6 +16,11 @@ public sealed class CardNamesTests
     {
         // Its settings come first, whatever disc ID the card's own name holds.
         Assert.Equal(("Kingdom Hearts II", (string?)null), CardNames.OplCard("Mine", [Game(Kh2, "Kingdom Hearts II", "Mine")], Titles));
+
+        // A name that isn't one OPL gives is shown as it is, an odd byte of it as its file's name reads.
+        Assert.Equal(("SLUS_210.05;_0", (string?)null), CardNames.OplCard("SLUS_210.05;_0", [], Titles));
+        Assert.Equal(("Pokémon;_0", (string?)null), CardNames.OplCard(System.Text.Encoding.Latin1.GetString(System.Text.Encoding.UTF8.GetBytes("Pokémon;_0")), [], Titles));
+        Assert.Equal("Pokémon;_0.bin", CardTexts.OplCardTip(System.Text.Encoding.Latin1.GetString(System.Text.Encoding.UTF8.GetBytes("Pokémon;_0")), null));
         Assert.Equal(
             ("Kingdom Hearts II: Final Mix+", (string?)null),
             CardNames.OplCard("SLUS_210.05_0", [Game(Kh2FinalMix, "Kingdom Hearts II: Final Mix+", "SLUS_210.05_0")], Titles));

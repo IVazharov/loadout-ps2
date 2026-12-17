@@ -408,7 +408,7 @@ public static partial class OplFiles
     // Why Loadout wouldn't make a settings file at path, after "… isn't offered:": a multi-install card, the guard's
     // reason; null when it would.
     private static string? NotChanged(SetupSnapshot snapshot, string path) =>
-        LauncherConfigs.OnMultiInstallCard(snapshot.Info, path) ? "it is a multi-install, for several PS2 models, and Loadout leaves such a card as it is."
+        LauncherConfigs.OnMultiInstallCard(snapshot.Info, path) ? OplTexts.MultiInstallNotOffered
         : Blocked(snapshot, path, SettingsName);
 
     // The device of the OPL whose file the tab shows: the hard disk when an OPL starts from it or none is started (OPL
@@ -733,7 +733,7 @@ public static partial class OplFiles
 
         if (LauncherConfigs.OnMultiInstallCard(snapshot.Info, path))
         {
-            return (PlaceOf(path) == OplPlace.Card1 ? "Memory card 1" : "Memory card 2") + " is a multi-install, for several PS2 models, and Loadout leaves such a card as it is.";
+            return OplTexts.MultiInstallCard(PlaceOf(path) == OplPlace.Card1 ? "memory card 1" : "memory card 2");
         }
 
         if (file.Class == BayPathClass.Never)

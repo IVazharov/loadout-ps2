@@ -26,6 +26,12 @@ public enum CardNewsLinkKind
 
     /// <summary>After a whole-card backup or an export: File Explorer at its file or files ("Show in folder").</summary>
     ShowInFolder,
+
+    /// <summary>
+    /// After a delete of several saves backed up first: each put back from the backup that delete made, after one question
+    /// ("Put them back", the owner's call "Put back several").
+    /// </summary>
+    PutThemBack,
 }
 
 /// <summary>
@@ -42,6 +48,12 @@ public sealed record CardNewsLink(CardNewsLinkKind Kind, string Label)
 
     /// <summary>After an export, every file it wrote, <see cref="File"/> the first; empty for the others.</summary>
     public IReadOnlyList<string> Files { get; init; } = [];
+
+    /// <summary>
+    /// For Put them back, each save the delete backed up: its folder and the <see cref="SaveContent.ContentHash"/> it backed up,
+    /// in the order deleted; empty for the others.
+    /// </summary>
+    public IReadOnlyList<(string Folder, string ContentHash)> Saves { get; init; } = [];
 }
 
 /// <summary>

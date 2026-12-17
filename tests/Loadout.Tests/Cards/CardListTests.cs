@@ -91,7 +91,7 @@ public sealed class CardListTests
         Assert.Equal(("99 KB free", true, false), Slot(Ready(99)));
         Assert.Equal(("Full", true, false), Slot(Ready(0)));
 
-        // A card only read (a multi-install before the gate) says so; one whose room CARD_INFO didn't give counts its saves.
+        // A card only read (a multi-install while its gate is shut) says so; one whose room CARD_INFO didn't give counts its saves.
         Assert.Equal(("3,412 KB free · only read", false, false), Slot(Ready(3_412) with { ReadOnlyReason = CardTexts.MultiInstall }));
         Assert.Equal(("2 saves", false, false), Slot(Ready(null, saves: 2)));
     }

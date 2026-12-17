@@ -131,6 +131,47 @@ public sealed record CardJobRecord(
     /// that still has each of them so (task 18's fix round 10c, M2): folder names alone don't prove the card.
     /// </summary>
     public IReadOnlyList<(string Name, DateTime Modified)>? CardTimes { get; init; }
+
+    /// <summary>
+    /// The SHA-256 (lower-case hex) of each file a save's write writes, by name; null for a record that doesn't keep them. The
+    /// put-right takes a folder for the cut's remnant only when its files are the write's own by these, but for one file
+    /// under way, shorter than the write's (final review A's C1).
+    /// </summary>
+    public IReadOnlyList<(string Name, string Hash)>? FileHashes { get; init; }
+
+    /// <summary>
+    /// Each size below its own that a cut may leave a file of the write at (<see cref="Bay.BayWire.CardFileCuts"/>), by the
+    /// file's name, with the SHA-256 (lower-case hex) of so much of it; null for a record that doesn't keep them (one made
+    /// before 0.12.0-dev.235). The put-right takes a shorter file for the one under way only by these, as a game may save a
+    /// shorter one in place (fix round 14's re-review, I2).
+    /// </summary>
+    public IReadOnlyList<(string Name, long Length, string Hash)>? FileCuts { get; init; }
+
+    /// <summary>
+    /// The save's folder on the card as listed (each file's name, size and time, as <see cref="CardJobs.NoteListing"/> keeps
+    /// it) when the put-right of a record that waits last noted what it holds as incomplete; null until then. While the folder
+    /// lists the same, the put-right doesn't read it again (fix round 13's re-review).
+    /// </summary>
+    public string? NotedListing { get; init; }
+
+    /// <summary>
+    /// How the job saw its change of a memory card end while the record stayed (<see cref="CardJobs.NoteEnded"/>), for what the
+    /// next Connect says cut it short; <see cref="CardJobEnd.NotKnown"/> also for a job recorded before this was kept.
+    /// </summary>
+    public CardJobEnd Ended { get; init; }
+}
+
+/// <summary>How a job saw its change of a memory card end (<see cref="CardJobRecord.Ended"/>).</summary>
+public enum CardJobEnd
+{
+    /// <summary>Not seen: the PS2 went off, the connection was lost or the card was taken out, and nothing tells which.</summary>
+    NotKnown = 0,
+
+    /// <summary>The card was taken out of the PS2, or another was put in.</summary>
+    TakenOut = 1,
+
+    /// <summary>The card, still in its slot, or Loadout Bay answered with an error.</summary>
+    Failed = 2,
 }
 
 /// <summary>
@@ -164,7 +205,7 @@ public sealed class SaveBackupStore
     private const string WholeCardColumns = "file, card_name, made, saves, reason, " + SourceColumns + ", job_id";
 
     private const string JobColumns =
-        "id, kind, " + SourceColumns + ", card_name, folder, title, replacing, old_hash, new_hash, backup_file, files, card_folders, started, restores, times, card_times";
+        "id, kind, " + SourceColumns + ", card_name, folder, title, replacing, old_hash, new_hash, backup_file, files, card_folders, started, restores, times, card_times, file_hashes, noted_listing, file_cuts, taken_out";
 
     private const string AnswerColumns = "console_key, host, last_seen, auto_backup, bay_started, card1, card2, last_auto";
 
@@ -254,6 +295,19 @@ public sealed class SaveBackupStore
         SqliteFile.AddColumnIfMissing(connection, "card_jobs", "restores", "INTEGER NOT NULL DEFAULT 0");
         SqliteFile.AddColumnIfMissing(connection, "card_jobs", "times", "TEXT NULL");
         SqliteFile.AddColumnIfMissing(connection, "card_jobs", "card_times", "TEXT NULL");
+
+        // The SHA-256 of each file a save's write writes (final review A's C1); none for a job recorded before.
+        SqliteFile.AddColumnIfMissing(connection, "card_jobs", "file_hashes", "TEXT NULL");
+
+        // The save's folder as listed when a record that waits noted it as incomplete (fix round 13's re-review); none until then.
+        SqliteFile.AddColumnIfMissing(connection, "card_jobs", "noted_listing", "TEXT NULL");
+
+        // The sizes a cut may leave each of those files at, with the SHA-256 of so much of it (fix round 14's re-review, I2);
+        // none for a job recorded before.
+        SqliteFile.AddColumnIfMissing(connection, "card_jobs", "file_cuts", "TEXT NULL");
+
+        // Whether the card was taken out under the job (fix round 16); not known for one recorded before.
+        SqliteFile.AddColumnIfMissing(connection, "card_jobs", "taken_out", "INTEGER NOT NULL DEFAULT 0");
     }
 
     /// <summary>
@@ -573,11 +627,15 @@ public sealed class SaveBackupStore
 
     internal void RemoveWholeCard(string file) => Execute("DELETE FROM whole_cards WHERE file = $file;", parameters => parameters.AddWithValue("$file", file));
 
-    /// <summary>Points a whole card's backup at the file's new place, in place of a record there already, as <see cref="MoveBackup"/> does.</summary>
+    /// <summary>
+    /// Points a whole card's backup, and a card job that names it (a format's), at the file's new place, in place of a record
+    /// there already, as <see cref="MoveBackup"/> does.
+    /// </summary>
     internal void MoveWholeCard(string from, string to) => Execute(
         """
         DELETE FROM whole_cards WHERE file = $to AND file <> $from AND EXISTS (SELECT 1 FROM whole_cards WHERE file = $from);
         UPDATE whole_cards SET file = $to WHERE file = $from;
+        UPDATE card_jobs SET backup_file = $to WHERE backup_file = $from COLLATE NOCASE;
         """,
         parameters =>
         {
@@ -593,8 +651,8 @@ public sealed class SaveBackupStore
         using var command = connection.CreateCommand();
         command.CommandText =
             $"""
-            INSERT INTO card_jobs (kind, {SourceColumns}, card_name, folder, title, replacing, old_hash, new_hash, backup_file, files, card_folders, started, restores, times, card_times)
-            VALUES ($kind, {SourceValues}, $card, $folder, $title, $replacing, $old, $new, $backup, $files, $folders, $started, $restores, $times, $cardTimes);
+            INSERT INTO card_jobs (kind, {SourceColumns}, card_name, folder, title, replacing, old_hash, new_hash, backup_file, files, card_folders, started, restores, times, card_times, file_hashes, file_cuts)
+            VALUES ($kind, {SourceValues}, $card, $folder, $title, $replacing, $old, $new, $backup, $files, $folders, $started, $restores, $times, $cardTimes, $hashes, $cuts);
             SELECT last_insert_rowid();
             """;
         command.Parameters.AddWithValue("$kind", job.Kind.ToString());
@@ -616,6 +674,12 @@ public sealed class SaveBackupStore
         command.Parameters.AddWithValue(
             "$cardTimes",
             job.CardTimes is { } seen ? JsonSerializer.Serialize(seen.Select(folder => new JobTime(folder.Name, 0, folder.Modified.Ticks))) : DBNull.Value);
+        command.Parameters.AddWithValue(
+            "$hashes",
+            job.FileHashes is { } hashes ? JsonSerializer.Serialize(hashes.Select(file => new JobHash(file.Name, file.Hash))) : DBNull.Value);
+        command.Parameters.AddWithValue(
+            "$cuts",
+            job.FileCuts is { } cuts ? JsonSerializer.Serialize(cuts.Select(cut => new JobCut(cut.Name, cut.Length, cut.Hash))) : DBNull.Value);
         return Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
     }
 
@@ -657,6 +721,14 @@ public sealed class SaveBackupStore
                 CardTimes = reader.IsDBNull(19)
                     ? null
                     : [.. (JsonSerializer.Deserialize<List<JobTime>>(reader.GetString(19)) ?? []).Select(folder => (folder.Name, new DateTime(folder.Modified, DateTimeKind.Utc)))],
+                FileHashes = reader.IsDBNull(20)
+                    ? null
+                    : [.. (JsonSerializer.Deserialize<List<JobHash>>(reader.GetString(20)) ?? []).Select(file => (file.Name, file.Hash))],
+                NotedListing = reader.IsDBNull(21) ? null : reader.GetString(21),
+                FileCuts = reader.IsDBNull(22)
+                    ? null
+                    : [.. (JsonSerializer.Deserialize<List<JobCut>>(reader.GetString(22)) ?? []).Select(cut => (cut.Name, cut.Length, cut.Hash))],
+                Ended = (CardJobEnd)reader.GetInt64(23),
             });
         }
 
@@ -664,6 +736,24 @@ public sealed class SaveBackupStore
     }
 
     internal void RemoveJob(long id) => Execute("DELETE FROM card_jobs WHERE id = $id;", parameters => parameters.AddWithValue("$id", id));
+
+    /// <summary>Keeps the save's folder as listed when a record that waits noted it (<see cref="CardJobRecord.NotedListing"/>).</summary>
+    internal void NoteListing(long id, string listing) => Execute(
+        "UPDATE card_jobs SET noted_listing = $listing WHERE id = $id;",
+        parameters =>
+        {
+            parameters.AddWithValue("$id", id);
+            parameters.AddWithValue("$listing", listing);
+        });
+
+    /// <summary>Keeps how a job saw its change end (<see cref="CardJobRecord.Ended"/>), as its number in <c>taken_out</c>.</summary>
+    internal void NoteEnded(long id, CardJobEnd end) => Execute(
+        "UPDATE card_jobs SET taken_out = $end WHERE id = $id;",
+        parameters =>
+        {
+            parameters.AddWithValue("$id", id);
+            parameters.AddWithValue("$end", (int)end);
+        });
 
     private const string SourceValues = "$sourceKind, $sourceKey, $sourceName, $sourceStem, $sourceSentence";
 
@@ -775,4 +865,10 @@ public sealed class SaveBackupStore
 
     // An entry's times a save's write gives it, as its record keeps them (UTC ticks); the folder's own under the empty name.
     private sealed record JobTime(string Name, long Created, long Modified);
+
+    // A file's SHA-256 a save's write writes, as its record keeps it.
+    private sealed record JobHash(string Name, string Hash);
+
+    // A size a cut may leave such a file at, with the SHA-256 of so much of it, as its record keeps it.
+    private sealed record JobCut(string Name, long Length, string Hash);
 }

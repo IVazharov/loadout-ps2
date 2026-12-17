@@ -42,7 +42,7 @@ public sealed partial class CardJobRunner
                 read =>
                 {
                     var title = titles.GetValueOrDefault(read.Folder) ?? BayWire.NameText(read.Folder);
-                    if (read.Save is not { Folders.Count: 0 } save)
+                    if (_backups.ToKeep(read) is not { Folders.Count: 0 } save)
                     {
                         failed.Add((title, name, read.Save is null ? read.Problem ?? string.Empty : CardTexts.HoldsFolder));
                     }
@@ -111,6 +111,7 @@ public sealed partial class CardJobRunner
             {
                 OperationCanceledException => CardTexts.Stopped(CardWork.BackUp, [], card.Read.Saves.Count),
                 CardChangedException => CardTexts.CardChanged(name),
+                CardSameNamesException => CardTexts.WholeCardSameNames(name),
                 _ when DriveGone(failure!, card, CardWork.BackUp, 0, card.Read.Saves.Count) is { } gone => gone,
                 _ => CardTexts.WholeCardNotRead(name, failure!.Message),
             };
@@ -177,7 +178,7 @@ public sealed partial class CardJobRunner
         {
             _backups.Delete(choice.Backup);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SaveBackupException)
         {
             return CardTexts.WholeCardNotDeleted(card, ex.Message);
         }
@@ -209,16 +210,17 @@ public sealed partial class CardJobRunner
         }
     }
 
-    // C13-13: a memory card's record that waits, left: it closes, and nothing on the card changes.
+    // C13-13: a memory card's record that waits, left: it closes, and nothing on the card changes; a format's too (M1 of fix
+    // round 12's re-review), whose whole-card backup stays and can then be deleted.
     private CardNews Leave(LeaveRecordChoice choice)
     {
         var job = choice.Job;
-        if (job.Kind is not (CardJobKind.WriteRealCard or CardJobKind.DeleteRealCard))
+        if (job.Kind is not (CardJobKind.WriteRealCard or CardJobKind.DeleteRealCard or CardJobKind.FormatRealCard))
         {
-            throw new ArgumentException("Only a memory card's save record is left as it is.", nameof(choice));
+            throw new ArgumentException("Only a memory card's record of a save or a format is left as it is.", nameof(choice));
         }
 
         _jobs.Close(job);
-        return CardTexts.LeftAsItIs(job.Title, job.Source.SentenceName);
+        return job.Kind == CardJobKind.FormatRealCard ? CardTexts.CardLeftAsItIs(job.Source.SentenceName) : CardTexts.LeftAsItIs(job.Title, job.Source.SentenceName);
     }
 }

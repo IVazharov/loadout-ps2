@@ -690,8 +690,7 @@ public sealed class LoadoutBayClient : IDisposable
         for (var offset = 0; offset < content.Length;)
         {
             await AbandonIfCancelledAsync(Leftover(path, newCardFile, offset), cancellationToken).ConfigureAwait(false);
-            var most = offset == 0 ? BayWire.PathFirstChunkMaxBytes : BayWire.FileChunkMaxBytes;
-            var chunk = content.Slice(offset, Math.Min(most, content.Length - offset));
+            var chunk = content.Slice(offset, Math.Min(BayWire.PathChunkMaxBytes(offset), content.Length - offset));
             var request = PathRequest(path, flags, 4 + chunk.Length);
             BinaryPrimitives.WriteUInt32LittleEndian(request.AsSpan(BayWire.PathFieldsBytes), (uint)offset);
             chunk.Span.CopyTo(request.AsSpan(BayWire.PathFieldsBytes + 4));
@@ -1383,6 +1382,13 @@ public sealed class LoadoutBayClient : IDisposable
         }
     }
 
+    /// <summary>The failure of a read or write of <paramref name="path"/> that its device's driver reported, in the device's words.</summary>
+    internal static LoadoutBayException ReadFailed(string? path) => new(
+        path?.StartsWith("mc", StringComparison.OrdinalIgnoreCase) == true ? "The PS2's memory card driver reported an error with memory card " + (path[2] == '1' ? "2." : "1.")
+        : path?.StartsWith("mass", StringComparison.OrdinalIgnoreCase) == true ? "The PS2's USB stick driver reported an error."
+        : BayWire.DescribeStatus(BayWire.StatusIo),
+        BayWire.StatusIo);
+
     // PATH commands give their own statuses a path's meaning, to the path and, for a rename, the new path; newCardFile for a
     // write with BayWire.PathFlagNewCardFile, whose name has no .part to keep room for. The guard's refusals carry its reason.
     private static void ThrowIfPathFailed(int status, byte[] payload, string? path, string? to = null, bool newCardFile = false)
@@ -1446,7 +1452,7 @@ public sealed class LoadoutBayClient : IDisposable
             BayWire.StatusNoSpace => "There isn't room for " + path + " in its partition on the PS2.",
             BayWire.StatusBrokenPipe => "Part of " + path + " did not arrive, so the file on the PS2 was left as it was.",
             BayWire.StatusInvalid => "Loadout Bay can't do that with " + path + ".",
-            BayWire.StatusIo when card => "The PS2's memory card driver reported an error with memory card " + (path![2] == '1' ? "2." : "1."),
+            BayWire.StatusIo => ReadFailed(path).Message,
             _ => BayWire.DescribeStatus(status),
         };
         throw new LoadoutBayException(message, status);

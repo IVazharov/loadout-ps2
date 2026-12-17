@@ -51,10 +51,11 @@ public enum CardFilesRule
 public static class CardRules
 {
     /// <summary>
-    /// Whether the ordinary saves of a FreeMcBoot multi-install may be changed: false until the multi-install gate passes in
-    /// PCSX2 (the spec's "Multi-install cards"), so such a card is only read.
+    /// Whether the ordinary saves of a FreeMcBoot multi-install may be changed (the spec's "Multi-install cards"): true since
+    /// the multi-install gate passed in PCSX2 (Memory cards, task 19), FreeMcBoot's folders staying locked by these rules and
+    /// by Loadout Bay's guard. False would make such a card only read again, with the adviser's texts.
     /// </summary>
-    public const bool MultiInstallWritable = false;
+    public const bool MultiInstallWritable = true;
 
     private const string OplFolder = "OPL";
 
@@ -152,8 +153,9 @@ public static class CardRules
     /// The text that follows a save's shown name when it is left out of a copy to <paramref name="target"/> (named in a
     /// sentence as <paramref name="targetName"/>, "memory card 1"), or null when it goes: a locked part, onto any card;
     /// OPL's <c>OPL</c> folder onto a memory card in the PS2; a folder holding a file a launcher starts, a driver it loads or
-    /// its settings on the target, or one locked there; onto PCSX2's folder card, a save whose names it can't hold
-    /// (<see cref="Pcsx2FolderCard.CantHold"/>, by the saves on it); and onto a memory card in the PS2
+    /// its settings on the target, or one locked there; one named as a file at the target's root (on a FreeMcBoot
+    /// multi-install also in another case or with dots or spaces after it); onto PCSX2's folder card, a save whose names it
+    /// can't hold (<see cref="Pcsx2FolderCard.CantHold"/>, by the saves on it); and onto a memory card in the PS2
     /// (<paramref name="targetIsRealCard"/>, which must agree with the target's kind), a save or a file of it whose name
     /// Loadout Bay can't write (<see cref="CardCanName"/>), and a program or driver while Loadout Bay couldn't read a
     /// launcher's settings.
@@ -199,6 +201,14 @@ public static class CardRules
         if (Lock(target, folder).Kind == SaveLockKind.Locked)
         {
             return LeftOutMark + "it's locked on " + targetName;
+        }
+
+        // A file at the card's root of that name: the card's driver (McChange) and the PS2's take no folder of the same name, and
+        // on a multi-install none of it in another case or with dots or spaces after it, so the save is left out here, not the
+        // whole job refused at the write.
+        if (target.RootFiles.Any(file => target.MultiInstall ? SameName(folder, file) : file == folder))
+        {
+            return LeftOutMark + "a file at the top level of " + targetName + " has the same name";
         }
 
         if (target.Kind == CardKind.Pcsx2Folder && Pcsx2FolderCard.CantHold(folder, files, target.TopFolders.Keys) is { } cantHold)
@@ -315,8 +325,8 @@ public static class CardRules
     /// <summary>
     /// True for a name (its bytes one character each) Loadout Bay writes on a memory card: 1 to 31 bytes, and a path
     /// <see cref="BayWire.IsPath"/> takes on a card in its escaped form, so the rule can't drift from Loadout Bay's: none of
-    /// <c>? * : " &lt; &gt; | \</c> or <c>/</c>, no byte below 0x20, not "." or "..", nor a name of nothing but dots and
-    /// spaces; one ending in a dot or a space is written as given.
+    /// <c>? * " &lt; &gt; | \</c> or <c>/</c>, no byte below 0x20, not "." or "..", nor a name of nothing but dots and
+    /// spaces; one ending in a dot or a space, or holding a <c>:</c>, is written as given.
     /// </summary>
     public static bool CardCanName(string name)
     {
@@ -324,6 +334,24 @@ public static class CardRules
         return name.Length is > 0 and <= McLayout.MostNameBytes
             && !name.Any(character => character > (char)0xFF)
             && BayWire.IsPath("mc0:/" + BayWire.EscapeName(name));
+    }
+
+    /// <summary>
+    /// True for one of FreeMcBoot's folders on a multi-install card, as Loadout Bay's guard names them (task 19b) and in any
+    /// spelling (<see cref="NameIs"/>): every <c>B?EXEC-*</c>, <c>B?DATA-SYSTEM</c>, <c>SYS-CONF</c>, <c>BOOT</c> and
+    /// <c>APPS</c>.
+    /// </summary>
+    internal static bool IsFreeMcBoots(string folder) =>
+        IsExecFolder(folder) || NameIs(folder, "B?DATA-SYSTEM") || NameIs(folder, "SYS-CONF") || NameIs(folder, "BOOT") || NameIs(folder, "APPS");
+
+    /// <summary>
+    /// True for two names a card's guard takes for one: the same without the dots and spaces they end in, in any case of their
+    /// ASCII letters.
+    /// </summary>
+    internal static bool SameName(string name, string other)
+    {
+        var (first, second) = (Bare(name), Bare(other));
+        return first.Length == second.Length && first.Zip(second).All(pair => Lower(pair.First) == Lower(pair.Second));
     }
 
     /// <summary>
@@ -481,11 +509,12 @@ public static class CardRules
 
     private static bool HasFolder(CardFacts card, string pattern) => card.TopFolders.Keys.Any(folder => NameIs(folder, pattern));
 
-    // B?EXEC-* : a folder the BIOS starts something from, of any region.
+    // B?EXEC-* : a folder the BIOS starts something from, of any region; "BXEXEC-" itself too, as the card's check (McCheck) and
+    // Loadout Bay's guard take it.
     private static bool IsExecFolder(string folder)
     {
         var bare = Bare(folder);
-        return bare.Length > 7 && Lower(bare[0]) == 'b' && Matches(bare[2..7], "EXEC-");
+        return bare.Length >= 7 && Lower(bare[0]) == 'b' && Matches(bare[2..7], "EXEC-");
     }
 
     // A path relative to a card's root that is in the top folder, judged as NameIs judges a card's names.

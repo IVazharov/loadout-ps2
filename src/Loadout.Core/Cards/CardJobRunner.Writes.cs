@@ -81,7 +81,7 @@ public sealed partial class CardJobRunner
                 return news!;
             }
 
-            reads = read;
+            reads = read.ToDictionary(each => each.Key, each => each.Value.OrWhyPart(_backups.IsIncomplete), StringComparer.Ordinal);
         }
 
         var saves = new List<(string Title, SaveContent Save)>();
@@ -163,7 +163,11 @@ public sealed partial class CardJobRunner
             // Deleted at the source: the saves the target read back as written, and once it is all done, those there the same.
             var gone = written.Select(unit => unit.Folder)
                 .Concat(outcome.Cancelled ? [] : plan.Same.Concat(plan.Alike))
-                .Select(folder => new Unit(saves.Concat(others).First(each => each.Save.Folder == folder).Title, folder, null, sourceBackups[folder]))
+                .Select(folder =>
+                {
+                    var moved = saves.Concat(others).First(each => each.Save.Folder == folder);
+                    return new Unit(moved.Title, folder, null, sourceBackups[folder]) { Hash = moved.Save.ContentHash };
+                })
                 .ToList();
             if (gone.Count > 0)
             {
@@ -340,8 +344,9 @@ public sealed partial class CardJobRunner
         foreach (var (title, save, row) in candidates)
         {
             var read = reads.GetValueOrDefault(save.Folder);
-            if (read?.Save is not { Folders.Count: 0 } there)
+            if (_backups.ToKeep(read) is not { Folders.Count: 0 } there)
             {
+                run.Note(to.Card, read);
                 leftOut.Add(save.Folder, CardTexts.LeftOutNow(title, CardTexts.ThereNotBackedUpFor(read)));
             }
             else if (string.Equals(there.ContentHash, save.ContentHash, StringComparison.OrdinalIgnoreCase))
@@ -403,7 +408,7 @@ public sealed partial class CardJobRunner
                 try
                 {
                     var file = _backups.BackUp(old.There, to.Card.Source, null).File;
-                    units.Add(new Unit(title, save.Folder, save, file) { ReplacedSaved = old.There.Modified });
+                    units.Add(new Unit(title, save.Folder, save, file) { ReplacedSaved = old.There.Modified, Hash = old.There.ContentHash });
                 }
                 catch (SaveBackupException ex)
                 {

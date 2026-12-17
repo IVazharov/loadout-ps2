@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Loadout.Bay;
 using Loadout.Persistence;
+using Loadout.Updates;
 
 namespace Loadout.Cards;
 
@@ -23,6 +24,13 @@ namespace Loadout.Cards;
 /// </summary>
 public sealed class RealCard : ICard
 {
+    /// <summary>
+    /// The oldest Loadout Bay whose card writes a cut leaves at <see cref="BayWire.CardFileCuts"/>' sizes: an older one's first
+    /// piece of a write had the length its build happened to give it. A write's record keeps its files' cuts
+    /// (<see cref="CardJobRecord.FileCuts"/>) only through this one or a newer.
+    /// </summary>
+    internal const string CutsBayVersion = "0.12.0-dev.235";
+
     private const string IconSysName = "icon.sys";
 
     // For the log: the change and the card don't agree, so nothing was changed.
@@ -127,12 +135,14 @@ public sealed class RealCard : ICard
     /// The whole card built as a <c>.ps2</c> with ECC (<see cref="McChange.BuildPs2"/>, 8 MB unless its files don't fit):
     /// every folder and file read over one connection, folders inside saves too, each with its mode (a save's usual one when
     /// Loadout Bay gives none) and its modified time as both times. A top folder whose name, or a name in it, Loadout Bay
-    /// can't take, or that Loadout Bay fails to read, is left out and named in <see cref="WholeRead.Unread"/> with why, as is
+    /// can't take, or that Loadout Bay fails to read, also a file in it that reads less far than it lists
+    /// (<see cref="Ps2CardReader.ReadFileAsync"/>), is left out and named in <see cref="WholeRead.Unread"/> with why, as is
     /// a file at the card's root. <paramref name="progress"/> gets each top folder as it is read. A card swapped meanwhile
     /// (Loadout Bay's swap status to any read, or CARD_INFO's swap sign once all is read) is <see cref="CardChangedException"/>
     /// and gives no image, so a whole-card backup never mixes two cards. While CARD_INFO fails (a look at either slot failed),
     /// the sign can't be asked and only the swap status stops the read; <see cref="FormatAsync"/> still checks the top folder
-    /// against the last read before it formats.
+    /// against the last read before it formats. Two saves of one folder name, which Loadout Bay can't tell apart, give no
+    /// image either: <see cref="CardSameNamesException"/>, before any save is read.
     /// </summary>
     public async Task<WholeRead> ReadWholeAsPs2Async(IProgress<CardStep>? progress, CancellationToken ct)
     {
@@ -154,6 +164,13 @@ public sealed class RealCard : ICard
         }
 
         var tops = top.Where(entry => entry.IsFolder).ToList();
+
+        // Two saves of one name: Loadout Bay gives a save by its name, so the backup would hold the first twice.
+        if (tops.GroupBy(entry => entry.Name, StringComparer.Ordinal).Any(named => named.Count() > 1))
+        {
+            throw new CardSameNamesException();
+        }
+
         var folders = new List<SaveContent>();
         var unread = new List<(string Title, string Why)>();
         for (var i = 0; i < tops.Count; i++)
@@ -280,12 +297,18 @@ public sealed class RealCard : ICard
 
         using var bay = await BeforeChangeAsync(() => _connect(ct)).ConfigureAwait(false);
         ThrowIfTooOld(bay);
+        IReadOnlyList<BayPathEntry> top = read.State == CardState.NotFormatted ? [] : await BeforeChangeAsync(() => TopAsync(bay, read, ct)).ConfigureAwait(false);
         IReadOnlyList<string> folders = read.State == CardState.NotFormatted
             ? await BeforeChangeAsync(() => UnformattedAsync(bay)).ConfigureAwait(false)
-            : [.. (await BeforeChangeAsync(() => TopAsync(bay, read, ct)).ConfigureAwait(false)).Where(entry => entry.IsFolder).Select(entry => entry.Name)];
+            : [.. top.Where(entry => entry.IsFolder).Select(entry => entry.Name)];
         ct.ThrowIfCancellationRequested();
+
+        // The top folders with their times prove the card to the put-right before its Warn (final review A's C1).
         var record = _jobs.Open(
-            new CardJobRecord(0, CardJobKind.FormatRealCard, Source, string.Empty, string.Empty, string.Empty, false, null, null, backupFile, [], folders, Clock.GetUtcNow()),
+            new CardJobRecord(0, CardJobKind.FormatRealCard, Source, string.Empty, string.Empty, string.Empty, false, null, null, backupFile, [], folders, Clock.GetUtcNow())
+            {
+                CardTimes = [.. top.Where(entry => entry is { IsFolder: true, Modified: not null }).Select(entry => (entry.Name, entry.Modified!.Value))],
+            },
             null,
             null);
         LoadoutBayException? failed = null;
@@ -301,9 +324,23 @@ public sealed class RealCard : ICard
         }
         catch (LoadoutBayException ex) when (Away(ex))
         {
-            // The card went, or another was put in, as it was to be formatted: mcFormat's own failures come so too, so the
-            // format may have begun, and the record stays for the next Connect.
-            throw new CardTakenOutException([], Source.SentenceName, ex);
+            // The card went, or another was put in, as it was to be formatted; but mcFormat's own failures come as no card too,
+            // and CARD_INFO then shows it in its slot still: that format failed, and is read back as any. The format may have
+            // begun either way, so the record stays for the next Connect.
+            var there = ex.Status == BayWire.StatusStale ? null : await SlotAsync(bay).ConfigureAwait(false);
+            if (there is { Kind: BayCardKind.Ps2 or BayCardKind.Ps2Unformatted, Swapped: false })
+            {
+                failed = new LoadoutBayException(CardTexts.CardError(_slot), ex.Status, ex);
+            }
+            else
+            {
+                if (ex.Status == BayWire.StatusStale || there is not null)
+                {
+                    _jobs.NoteEnded(record, CardJobEnd.TakenOut);
+                }
+
+                throw new CardTakenOutException([], Source.SentenceName, ex);
+            }
         }
         catch (LoadoutBayException ex) when (Failed(ex))
         {
@@ -333,9 +370,11 @@ public sealed class RealCard : ICard
         var cause = failed ?? unlisted;
         if (slot is null ? unlisted is not null && Away(unlisted) : slot is not { Kind: BayCardKind.Ps2 or BayCardKind.Ps2Unformatted, Swapped: false })
         {
+            _jobs.NoteEnded(record, CardJobEnd.TakenOut);
             throw new CardTakenOutException([], Source.SentenceName, cause);
         }
 
+        _jobs.NoteEnded(record, CardJobEnd.Failed);
         if (slot is { Kind: BayCardKind.Ps2Unformatted })
         {
             // Still in its slot, with no file system now: the format didn't finish. The record stays.
@@ -560,7 +599,7 @@ public sealed class RealCard : ICard
     // One save's change, its record open from before its first change; see the class.
     private async Task RunAsync(LoadoutBayClient bay, Unit unit, Job job, CancellationToken ct)
     {
-        var record = _jobs.Open(RecordOf(unit, job), null, null);
+        var record = _jobs.Open(RecordOf(unit, job, cutsKnown: !BayVersions.IsOlder(bay.Hello, CutsBayVersion)), null, null);
         try
         {
             if (unit.Delete is not null)
@@ -581,20 +620,31 @@ public sealed class RealCard : ICard
             // went), the record stays for the next Connect; only a change Loadout Bay refused at its look changed nothing.
             if (job.Changed || ex is GoneException)
             {
+                _jobs.NoteEnded(record, CardJobEnd.TakenOut);
                 throw new CardTakenOutException([.. job.Done], unit.Title, ex);
             }
 
             _jobs.Close(record);
             throw new CardChangedException(await AwayTextAsync(bay, ex).ConfigureAwait(false), ex);
         }
+        catch (Exception ex) when (!(ex is LoadoutBayException lost && Ps2CardReader.Lost(lost)))
+        {
+            // It failed, or was cancelled, with the card there and the connection up, its clean-up too where the record is
+            // still open; a record closed is left as it is.
+            _jobs.NoteEnded(record, CardJobEnd.Failed);
+            throw;
+        }
     }
 
     // A save's record: its folder and title, whether it replaces one and the replaced or deleted save's backup, the files
     // written in their order (or, for a delete, the ones the read listed), the top folder's folders with the save's own,
-    // and a written save's ContentHash as its NewHash, for the put-right to tell the whole save.
-    private CardJobRecord RecordOf(Unit unit, Job job)
+    // and a written save's ContentHash as its NewHash, each file's SHA-256 and those of what a cut may leave of it (none where the
+    // Loadout Bay connected cuts them elsewhere, CutsBayVersion), for the put-right to tell the whole save and its own remnant. Both kinds keep the other top folders with their times as this job saw them, those it changed itself
+    // left out: what proves the card to the put-right (fix round 10c's M2, final review A's C1).
+    private CardJobRecord RecordOf(Unit unit, Job job, bool cutsKnown)
     {
         IReadOnlyList<string> folders = job.Folders.Contains(unit.Folder) ? [.. job.Folders] : [.. job.Folders, unit.Folder];
+        IReadOnlyList<(string Name, DateTime Modified)> cardTimes = [.. job.Seen.Where(seen => seen.Name != unit.Folder && !job.Touched.Contains(seen.Name))];
         return unit.Write is { } write
             ? new CardJobRecord(
                 0,
@@ -613,10 +663,9 @@ public sealed class RealCard : ICard
             {
                 Restores = write.Restores,
                 Times = [(string.Empty, write.Save.Created, write.Save.Modified), .. write.Save.Files.Select(file => (file.Name, file.Created, file.Modified))],
-
-                // What proves the card, for the put-right that sets those times (fix round 10c's M2): the other top folders
-                // with their times as this job saw them, those it changed itself left out.
-                CardTimes = [.. job.Seen.Where(seen => seen.Name != unit.Folder && !job.Touched.Contains(seen.Name))],
+                CardTimes = cardTimes,
+                FileHashes = [.. write.Save.Files.Select(file => (file.Name, Convert.ToHexStringLower(SHA256.HashData(file.Data))))],
+                FileCuts = cutsKnown ? [.. write.Save.Files.SelectMany(CutsOf)] : null,
             }
             : new CardJobRecord(
                 0,
@@ -631,7 +680,23 @@ public sealed class RealCard : ICard
                 unit.Delete!.BackupFile,
                 [.. (unit.Row?.Files ?? []).Select(file => (file.Name, file.Size))],
                 folders,
-                Clock.GetUtcNow());
+                Clock.GetUtcNow())
+            {
+                CardTimes = cardTimes,
+            };
+    }
+
+    // The sizes a cut may leave a file being written at (BayWire.CardFileCuts), each with the SHA-256 of so much of it.
+    private static IEnumerable<(string Name, long Length, string Hash)> CutsOf(SaveFile file)
+    {
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var hashed = 0;
+        foreach (var cut in BayWire.CardFileCuts(file.Data.Length))
+        {
+            sha.AppendData(file.Data, hashed, cut - hashed);
+            hashed = cut;
+            yield return (file.Name, cut, Convert.ToHexStringLower(sha.GetCurrentHash()));
+        }
     }
 
     // A save deleted (with the user's yes; no backup is made here), then read back gone from the top folder. A delete that
@@ -903,7 +968,7 @@ public sealed class RealCard : ICard
             .FirstOrDefault(entry => !entry.IsFolder && entry.Name == file.Name);
         return entry is not null
             && entry.Size == (uint)file.Data.Length
-            && SHA256.HashData(await bay.ReadPathAsync(folder + "/" + entry.Wire, CancellationToken.None).ConfigureAwait(false)).AsSpan().SequenceEqual(SHA256.HashData(file.Data));
+            && SHA256.HashData(await Ps2CardReader.ReadFileAsync(bay, folder + "/" + entry.Wire, entry.Size, CancellationToken.None).ConfigureAwait(false)).AsSpan().SequenceEqual(SHA256.HashData(file.Data));
     }
 
     // An entry's modified time as set (one a card can't hold is left), and its mode's permission bits when asked and listed.
@@ -933,7 +998,7 @@ public sealed class RealCard : ICard
                 return false;
             }
 
-            var data = await bay.ReadPathAsync(folder + "/" + entry.Wire, CancellationToken.None).ConfigureAwait(false);
+            var data = await Ps2CardReader.ReadFileAsync(bay, folder + "/" + entry.Wire, entry.Size, CancellationToken.None).ConfigureAwait(false);
             if (!SHA256.HashData(data).AsSpan().SequenceEqual(SHA256.HashData(file.Data)))
             {
                 return false;
@@ -1032,7 +1097,7 @@ public sealed class RealCard : ICard
 
     // A folder of the card read whole, the folders in it too, with its mode and time from its parent's listing; null when a
     // name in it is one Loadout Bay can't take.
-    private static async Task<SaveContent?> FolderAsync(LoadoutBayClient bay, string path, BayPathEntry folder, CancellationToken ct)
+    private async Task<SaveContent?> FolderAsync(LoadoutBayClient bay, string path, BayPathEntry folder, CancellationToken ct)
     {
         var inside = await bay.ListPathAsync(path, allNames: true, ct).ConfigureAwait(false);
         if (inside.Any(entry => !BayWire.IsPath(path + "/" + entry.Wire)))
@@ -1063,10 +1128,16 @@ public sealed class RealCard : ICard
     }
 
     // A file read whole, its mode as listed (a save's usual one when Loadout Bay gives none), its modified time as both times.
-    private static async Task<SaveFile> FileAsync(LoadoutBayClient bay, string path, BayPathEntry file, CancellationToken ct)
+    // One that reads less far than it lists is a failure of the card's, as a status would be: it isn't in the whole card.
+    private async Task<SaveFile> FileAsync(LoadoutBayClient bay, string path, BayPathEntry file, CancellationToken ct)
     {
         var time = file.Modified ?? BayWire.PathEpoch;
-        var data = await bay.ReadPathAsync(path, ct).ConfigureAwait(false);
+        var data = await Ps2CardReader.ReadFileAsync(bay, path, file.Size, ct).ConfigureAwait(false);
+        if (data.Length < file.Size)
+        {
+            throw new LoadoutBayException(CardTexts.ReadShort(_slot), BayWire.StatusIo);
+        }
+
         return new SaveFile(file.Name, data, file.Mode == 0 ? SaveFileReader.UsualFileMode : file.Mode, time, time);
     }
 

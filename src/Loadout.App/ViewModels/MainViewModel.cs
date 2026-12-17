@@ -972,15 +972,15 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// True while the put-right's answers at a Connect are asked and made (F7), or it writes OPL's card's backup back (J2): an
-    /// update's restart waits.
+    /// True while the put-right's answers at a Connect are asked and made (F7), or it writes OPL's card's backup back (J2), or
+    /// a drive's cards are put right as it is plugged in: an update's restart waits.
     /// </summary>
-    public bool PutRightRuns => _putRights.Answering || _putRights.PuttingBack is not null;
+    public bool PutRightRuns => _putRights.Answering || _putRights.PuttingBack is not null || Setup.MemoryCards.PuttingRightOn is not null;
 
     /// <summary>
     /// What closing Loadout would stop: a backup, an install on the PS2, a save or a restore of PS2 Setup, the put-right's
-    /// answers at a Connect or its put-back of OPL's card, said for the question the window asks before it closes; null when
-    /// nothing runs.
+    /// answers at a Connect or its put-back of OPL's card, a drive's cards put right as it is plugged in, said for the question
+    /// the window asks before it closes; null when nothing runs.
     /// </summary>
     public string? CloseWarning()
     {
@@ -997,7 +997,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         // J2: a Connect's put-right writing OPL's card's backup back, a whole write and read again.
         var putBack = _putRights.PuttingBack is { } card ? Loadout.Cards.CardTexts.ClosingWhilePuttingBack(card) : null;
-        var parts = new[] { Backup.RunningBackup, install, setup, putRight, putBack }.Where(part => part is not null).ToList();
+
+        // A drive's cards put right as it is plugged in, which may write a card's backup back (final review B's note on part A).
+        var drivePutRight = Setup.MemoryCards.PuttingRightOn is { } plugged ? Loadout.Cards.CardTexts.ClosingWhilePuttingRightOn(plugged) : null;
+        var parts = new[] { Backup.RunningBackup, install, setup, putRight, putBack, drivePutRight }.Where(part => part is not null).ToList();
         return parts.Count == 0 ? null : string.Join(" ", parts);
     }
 

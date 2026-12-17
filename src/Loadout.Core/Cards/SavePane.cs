@@ -67,7 +67,31 @@ public sealed record SaveDetailsView(
     string? Reason,
     IconSys? Sys,
     bool ShowsBackups,
-    bool ShowsRestore);
+    bool ShowsRestore)
+{
+    /// <summary>
+    /// What stands at the left: the save's icon over its background once the icon is there, and until then, and when it never
+    /// comes, the plain card icon, as in the list; the background is never shown alone, as its four colours look like a picture
+    /// that didn't come out (the owner's console, fix round 17).
+    /// </summary>
+    public SaveDetailsPicture PictureWith(bool iconThere) =>
+        Kind is not (SaveDetailsKind.One or SaveDetailsKind.Locked) ? SaveDetailsPicture.None
+        : iconThere ? SaveDetailsPicture.Icon
+        : SaveDetailsPicture.PlainCard;
+}
+
+/// <summary>What SAVE DETAILS shows at its left (<see cref="SaveDetailsView.PictureWith"/>).</summary>
+public enum SaveDetailsPicture
+{
+    /// <summary>Nothing: no save selected, or several.</summary>
+    None,
+
+    /// <summary>The plain card icon, over no colours.</summary>
+    PlainCard,
+
+    /// <summary>The save's icon over the background its <c>icon.sys</c> gives.</summary>
+    Icon,
+}
 
 /// <summary>Everything the toolbar and SAVE DETAILS are shown from (<see cref="SavePane.Of"/>).</summary>
 public sealed record SavePaneInput

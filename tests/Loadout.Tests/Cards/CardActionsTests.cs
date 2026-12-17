@@ -136,8 +136,8 @@ public sealed class CardActionsTests : IDisposable
         // The game's own OPL card on the PS2, not the one on a drive.
         Assert.Same(oplKh2, plan.Targets[plan.Question.Picker.Selected]);
 
-        // The card last copied to in this session comes first.
-        plan = await CopyAsync(source, kh2Only, targets, lastCopiedTo: OplFfx with { Name = "renamed" }, installed: named);
+        // The card last copied to in this session comes first, where the save's game can use it.
+        plan = await CopyAsync(source, [Row(ffx, hashed: true)], targets, lastCopiedTo: OplFfx with { Name = "renamed" }, installed: named);
         Assert.Same(oplFfx, plan.Targets[plan.Question.Picker!.Selected]);
 
         // Saves of two games, or a game without its own card: memory card 1.
@@ -151,6 +151,59 @@ public sealed class CardActionsTests : IDisposable
         plan = await CopyAsync(source, kh2Only, [card2, readOnly1], lastCopiedTo: Card1);
         Assert.Same(card2, plan.Targets[plan.Question.Picker!.Selected]);
         Assert.Equal([false, true], plan.Question.Picker.Enabled);
+    }
+
+    // The owner's console: a copy to one game's OPL card, then another game's save: that card, where the save is of no use, was
+    // offered again. The card last copied to is offered only where every selected save's game can use it: a memory card, a card of
+    // PCSX2's, or the OPL card of those games; else the first card in the picker's order that is one, and another game's OPL card
+    // only when there is no other.
+    [Theory]
+    [InlineData("KH2", "Final Fantasy X's OPL card", "Kingdom Hearts II's OPL card")]
+    [InlineData("KH2", "Final Fantasy X's OPL card on a drive", "Kingdom Hearts II's OPL card")]
+    [InlineData("KH2", "Kingdom Hearts II's OPL card on a drive", "Kingdom Hearts II's OPL card on a drive")]
+    [InlineData("KH2", "memory card 2", "memory card 2")]
+    [InlineData("KH2", "PCSX2's Mcd001", "PCSX2's Mcd001")]
+    [InlineData("KH2", null, "Kingdom Hearts II's OPL card")]
+    [InlineData("KH2 and FFX", "Final Fantasy X's OPL card", "memory card 1")]
+    [InlineData("KH2 and FFX", "memory card 2", "memory card 2")]
+    [InlineData("a homebrew's", "Final Fantasy X's OPL card", "memory card 1")]
+    [InlineData("KH2, no memory card", "Final Fantasy X's OPL card", "PCSX2's Mcd001")]
+    [InlineData("KH2, other games' cards alone", "Final Fantasy X's OPL card on a drive", "Final Fantasy X's OPL card")]
+    public async Task CopyOffersTheLastCardAgainOnlyWhereTheSavesGamesCanUseIt(string saves, string? last, string offered)
+    {
+        var kh2 = Save(Kh2Folder, Kh2, 184);
+        var ffx = Save(FfxFolder, Ffx, 412);
+        var homebrew = Save("HOMEBREW", "Homebrew", 12);
+        var (_, source) = Card(Mcd002, CardKind.Pcsx2File, 3000, [kh2, ffx, homebrew], where: "Slot 2");
+        var cards = new Dictionary<string, (CardSource Source, CardTarget Target)>
+        {
+            ["PCSX2's Mcd001"] = (Mcd001, Card(Mcd001, CardKind.Pcsx2File, 7422, [], where: "Slot 1").Target),
+            ["Final Fantasy X's OPL card on a drive"] = (DriveFfx, Card(DriveFfx, CardKind.OplOnDrive, 6000, [], where: "USBSTICK (X:)", games: [FfxDisc]).Target),
+            ["Final Fantasy X's OPL card"] = (OplFfx, Card(OplFfx, CardKind.OplOnHdd, 7000, [], games: [FfxDisc]).Target),
+            ["Kingdom Hearts II's OPL card on a drive"] = (DriveKh2, Card(DriveKh2, CardKind.OplOnDrive, 8000, [], where: "USBSTICK (X:)", games: [Kh2Disc]).Target),
+            ["Kingdom Hearts II's OPL card"] = (OplKh2, Card(OplKh2, CardKind.OplOnHdd, 7910, [], games: [Kh2Disc]).Target),
+            ["memory card 2"] = (Card2, Card(Card2, CardKind.Ps2Slot, 6100, []).Target),
+            ["memory card 1"] = (Card1, Card(Card1, CardKind.Ps2Slot, 6000, []).Target),
+        };
+        IReadOnlyList<SaveRow> selected = saves switch
+        {
+            "KH2 and FFX" => [Row(kh2, hashed: true), Row(ffx, hashed: true)],
+            "a homebrew's" => [Row(homebrew, hashed: true)],
+            _ => [Row(kh2, hashed: true)],
+        };
+        var there = cards.Where(card => saves switch
+        {
+            "KH2, no memory card" => card.Key is "PCSX2's Mcd001" or "Final Fantasy X's OPL card" or "Final Fantasy X's OPL card on a drive",
+            "KH2, other games' cards alone" => card.Key is "Final Fantasy X's OPL card" or "Final Fantasy X's OPL card on a drive",
+            _ => true,
+        }).Select(card => card.Value.Target).ToList();
+        CardGame[] installed = [new(Kh2Disc, "Kingdom Hearts II", "SLUS_210.05_0"), new(FfxDisc, "Final Fantasy X", "SLUS_203.12_0")];
+
+        var plan = await CopyAsync(source, selected, there, lastCopiedTo: last is null ? null : cards[last].Source, installed: installed);
+
+        // As "the last one that isn't usable for this save is off" would do, but listed still, with its warning.
+        Assert.Same(cards[offered].Target, plan.Targets[plan.Question.Picker!.Selected]);
+        Assert.Equal(there.Count, plan.Targets.Count);
     }
 
     [Fact]
@@ -1445,15 +1498,25 @@ public sealed class CardActionsTests : IDisposable
             ("Use OPL's card for Kingdom Hearts II on USBSTICK (X:) as it is?", CardQuestionKind.Warn, true, "_Use the card as it is", "_Cancel"),
             (question.Title, question.Kind, question.CancelIsDefault, question.Confirm, question.Cancel));
 
-        // A memory card's save records that wait: each can be left as it is; another card's, and a format's, aren't offered.
+        // A memory card's records that wait: each save's, and a format's (M1 of fix round 12's re-review), can be left as it is;
+        // another card's aren't offered.
         var write = Job(4, CardJobKind.WriteRealCard, Card1, null, null) with { Folder = Kh2Folder, Title = Kh2 };
         var format = Job(5, CardJobKind.FormatRealCard, Card1, null, null);
         var otherCard = write with { Id = 6, Source = Card2 };
         var (_, card1) = Card(Card1, CardKind.Ps2Slot, 3000, []);
         ways = await CardActions.WaysOutAsync(card1, jobs, [write, format, otherCard], CancellationToken.None);
-        Assert.Equal<CardChoice>([new LeaveRecordChoice(write)], ways);
+        Assert.Equal<CardChoice>([new LeaveRecordChoice(write), new LeaveRecordChoice(format)], ways);
         question = CardActions.QuestionFor((LeaveRecordChoice)ways[0]);
         Assert.Equal(("Leave KINGDOM HEARTS II on memory card 1 as it is?", "_Leave it as it is", true), (question.Title, question.Confirm, question.CancelIsDefault));
+        question = CardActions.QuestionFor((LeaveRecordChoice)ways[1]);
+        Assert.Equal(
+            (
+                "Leave memory card 1 as it is?",
+                "Formatting it didn't finish, and Loadout can't tell what it left. Leaving it changes nothing on the card, and Loadout stops checking it at each Connect. Its backup from before the format can be deleted again afterwards.",
+                CardQuestionKind.Warn,
+                "_Leave it as it is",
+                true),
+            (question.Title, question.Body, question.Kind, question.Confirm, question.CancelIsDefault));
     }
 
     [Fact]
@@ -1669,6 +1732,43 @@ public sealed class CardActionsTests : IDisposable
     }
 
     [Fact]
+    public async Task ThePlansSayWhyTheOneThereCantBeBackedUpFirstWhenItsCardCantBeRead()
+    {
+        // 10c's re-review, Minor 5: the card read for the plan, failing as a card (SaveRead.CardFailed), says why, as the runner
+        // does. The plans read only a save there with no hash, a card's in the PS2 or a listed OPL card's.
+        const string Why = "Loadout couldn't read memory card 2, so the one there can't be backed up first";
+        var kh2 = Save(Kh2Folder, Kh2, 184, seed: 1);
+        var (_, source) = Card(Card1, CardKind.Ps2Slot, 3000, [kh2]);
+        var (failing, card2) = Card(Card2, CardKind.Ps2Slot, 6100, [Save(Kh2Folder, Kh2, 184, seed: 2, saved: Oct12)]);
+        failing.Problems[Kh2Folder] = "Loadout couldn't read memory card 2.";
+        failing.CardFails = true;
+
+        // Copy to…
+        var copy = await CopyAsync(source, [Row(kh2, hashed: false)], [card2]);
+        Assert.Equal(["KINGDOM HEARTS II · left out: " + Why], copy.Question.Show!(0, false).Items);
+
+        // Add from a file…
+        var add = await AddAsync(card2, ("Kingdom Hearts II.psu", Read(kh2)));
+        Assert.Equal(["Kingdom Hearts II.psu · left out: " + Why], add.Question.Items);
+
+        // Restore…, where it reads the save there (one of a backup's saved time and size, G6): every backup off, with why.
+        var backups = Backups();
+        backups.BackUp(Save(Kh2Folder, Kh2, 184, seed: 4, saved: Nov20), Card1, Kh2);
+        var (card, card1) = Card(Card1, CardKind.Ps2Slot, 3000, [Save(Kh2Folder, Kh2, 184, seed: 7, saved: Nov20)]);
+        card.Problems[Kh2Folder] = "Another program has memory card 1 open.";
+        card.CardFails = true;
+        var restore = await CardActions.PlanRestoreAsync(backups, card1, Kh2Folder, Card1, Titles, null, CancellationToken.None);
+        Assert.Equal([Kh2Folder], card.Reads);
+        Assert.Equal([false], restore.Question.Picker!.Enabled);
+        Assert.Equal("Backed up from memory card 1. Another program has memory card 1 open, so the one there can't be backed up first.", restore.Question.Show!(0, false).Note);
+
+        // A save's own problem stays the plain words.
+        failing.CardFails = false;
+        copy = await CopyAsync(source, [Row(kh2, hashed: false)], [card2]);
+        Assert.Equal(["KINGDOM HEARTS II · left out: the one there can't be backed up first"], copy.Question.Show!(0, false).Items);
+    }
+
+    [Fact]
     public async Task AddLeavesOutASaveWhoseOneThereCantBeBackedUpFirst()
     {
         var sh2 = Save(Sh2Folder, Sh2, 1203);
@@ -1864,6 +1964,141 @@ public sealed class CardActionsTests : IDisposable
         _ => null,
     };
 
+    [Fact]
+    public void PutThemBackAsksOnceNamingHowManyAndTheCard()
+    {
+        // The owner's call "Put back several": one question in Restore…'s style for every save a delete backed up, each going
+        // back from the backup that delete made, the newest of its content.
+        var backups = Backups();
+        var (kh2, ffx) = (Save(Kh2Folder, Kh2, 184), Save(FfxFolder, Ffx, 412));
+        backups.BackUp(Save(Kh2Folder, Kh2, 184, seed: 7, saved: Oct12), Card1, null);
+        backups.BackUp(kh2, Card1, null);
+        backups.BackUp(ffx, Card1, null);
+        var (_, card1) = Card(Card1, CardKind.Ps2Slot, 3000, []);
+
+        var plan = CardActions.PlanPutBack(backups, card1, Card1, [(Kh2Folder, kh2.ContentHash), (FfxFolder, ffx.ContentHash)], Titles);
+
+        Assert.Null(plan.Refusal);
+        var question = plan.Question;
+        Assert.Equal(
+            ("Restore 2 saves?", "The saves Loadout backed up before deleting them go back to memory card 1, each as it was. Leave the card in the PS2, and the PS2 on, until Loadout says it's done."),
+            (question.Title, question.Body));
+        Assert.Equal((CardQuestionKind.Warn, false, true, "_Restore", "Cancel"), (question.Kind, question.Destructive, question.CancelIsDefault, question.Confirm, question.Cancel));
+        Assert.Equal(["KINGDOM HEARTS II · 184 KB", "FINAL FANTASY X · 412 KB"], question.Items);
+        Assert.Null(question.Picker);
+        var choice = Assert.IsType<PutBackChoice>(plan.Choice(0, false));
+        Assert.Same(card1, choice.Card);
+        Assert.Equal([kh2.ContentHash, ffx.ContentHash], choice.Backups.Select(backup => backup.ContentHash));
+        Assert.Empty(choice.LeftOut);
+
+        // OPL's card on the PS2's hard disk says to leave the PS2 on; one save going back, "The save … goes back".
+        backups.BackUp(kh2, OplKh2, null);
+        var (_, opl) = Card(OplKh2, CardKind.OplOnHdd, 7910, []);
+        question = CardActions.PlanPutBack(backups, opl, OplKh2, [(Kh2Folder, kh2.ContentHash), (FfxFolder, ffx.ContentHash)], Titles).Question;
+        Assert.Equal(
+            ("Restore 1 save?", "The save Loadout backed up before deleting it goes back to OPL's card for Kingdom Hearts II, as it was. " + StayOn),
+            (question.Title, question.Body));
+    }
+
+    // The calls review's M2: a save restored to an older version, its first backup's, then deleted with others. The delete
+    // found that version backed up already, and it isn't the newest: what goes back is what was deleted, by its content.
+    [Fact]
+    public void PutThemBackPutsBackTheVersionDeletedNotTheNewestBackup()
+    {
+        var backups = Backups();
+        var (first, newer, ffx) = (Save(Kh2Folder, Kh2, 184, seed: 1, saved: Oct12), Save(Kh2Folder, Kh2, 184, seed: 2), Save(FfxFolder, Ffx, 412));
+        backups.BackUp(first, Card1, null);
+        backups.BackUp(newer, Card1, null);
+        backups.BackUp(ffx, Card1, null);
+        Assert.Equal(newer.ContentHash, backups.Versions(Kh2Folder, Card1)[0].ContentHash);
+        var (_, card1) = Card(Card1, CardKind.Ps2Slot, 3000, []);
+
+        var plan = CardActions.PlanPutBack(backups, card1, Card1, [(Kh2Folder, first.ContentHash), (FfxFolder, ffx.ContentHash)], Titles);
+
+        var choice = Assert.IsType<PutBackChoice>(plan.Choice(0, false));
+        Assert.Equal([first.ContentHash, ffx.ContentHash], choice.Backups.Select(backup => backup.ContentHash));
+    }
+
+    [Fact]
+    public void PutThemBackLeavesOutEachSaveThatCantGoBackWithWhy()
+    {
+        // KINGDOM HEARTS II is on the card again (never replaced); FINAL FANTASY X takes 413 KB of the 500 free, with the
+        // cluster Loadout Bay keeps free, so SILENT HILL 2's 301 KB don't fit; OKAMI's backup no longer reads; the PS2's own
+        // folder is never put on a card.
+        var backups = Backups();
+        var (kh2, ffx, sh2) = (Save(Kh2Folder, Kh2, 184), Save(FfxFolder, Ffx, 412), Save(Sh2Folder, Sh2, 300));
+        var okami = Save("BASLUS-21115OKAMI", "OKAMI", 64);
+        var system = Save("BAEXEC-SYSTEM", "PS2 system", 10);
+        foreach (var save in (SaveContent[])[kh2, ffx, sh2, okami, system])
+        {
+            backups.BackUp(save, Card1, null);
+        }
+
+        File.WriteAllBytes(Assert.Single(backups.Of(okami.Folder, Card1)).File, [1, 2, 3]);
+        var (_, card1) = Card(Card1, CardKind.Ps2Slot, 500, [Save(Kh2Folder, Kh2, 184, seed: 9)]);
+        IReadOnlyList<(string, string)> saves =
+            [(Kh2Folder, kh2.ContentHash), (FfxFolder, ffx.ContentHash), (Sh2Folder, sh2.ContentHash), (okami.Folder, okami.ContentHash), (system.Folder, system.ContentHash)];
+
+        var plan = CardActions.PlanPutBack(backups, card1, Card1, saves, Titles);
+
+        Assert.Equal(("Restore 1 save?", (string?)null), (plan.Question.Title, plan.Refusal));
+        Assert.Equal(
+            [
+                "KINGDOM HEARTS II · left out: it's on memory card 1 again",
+                "FINAL FANTASY X · 412 KB",
+                "SILENT HILL 2 · left out: it needs 301 KB, and 87 KB is free",
+                "OKAMI · left out: its backup from the delete was changed or deleted since Loadout made it",
+            ],
+            plan.Question.Items.Take(4));
+        Assert.StartsWith("PS2 system · left out: ", plan.Question.Items[4], StringComparison.Ordinal);
+        var choice = Assert.IsType<PutBackChoice>(plan.Choice(0, false));
+        Assert.Equal([FfxFolder], choice.Backups.Select(backup => backup.Folder));
+        Assert.Equal(
+            [
+                "KINGDOM HEARTS II was left out: it's on memory card 1 again.",
+                "SILENT HILL 2 was left out: it needs 301 KB, and 87 KB is free.",
+                "OKAMI was left out: its backup from the delete was changed or deleted since Loadout made it.",
+            ],
+            choice.LeftOut.Take(3));
+        Assert.Equal(5 - 1, choice.LeftOut.Count);
+
+        // None can go: a message, OK only, with why for each.
+        (_, card1) = Card(Card1, CardKind.Ps2Slot, 100, [Save(Kh2Folder, Kh2, 184, seed: 9)]);
+        plan = CardActions.PlanPutBack(backups, card1, Card1, saves.Take(2).ToList(), Titles);
+        Assert.Equal(
+            "KINGDOM HEARTS II can't go back: it's on memory card 1 again. FINAL FANTASY X can't go back: it needs 413 KB, and 100 KB is free.",
+            plan.Refusal);
+        Assert.Equal(("Restore 2 saves", plan.Refusal, string.Empty, "OK"), (plan.Question.Title, plan.Question.Body, plan.Question.Confirm, plan.Question.Cancel));
+        Assert.Null(plan.Choice(0, false));
+    }
+
+    [Fact]
+    public void PutThemBackIsRefusedForACardNotHereOrThatCantTakeSaves()
+    {
+        var backups = Backups();
+        var (kh2, ffx) = (Save(Kh2Folder, Kh2, 184), Save(FfxFolder, Ffx, 412));
+        backups.BackUp(kh2, Card1, null);
+        backups.BackUp(ffx, Card1, null);
+        IReadOnlyList<(string, string)> saves = [(Kh2Folder, kh2.ContentHash), (FfxFolder, ffx.ContentHash)];
+        const string NotHere = "Memory card 1 isn't here: connect to the PS2, or use Copy to… for another card.";
+
+        // Not here, or another card in its place.
+        var (_, card2) = Card(Card2, CardKind.Ps2Slot, 3000, []);
+        foreach (var plan in new[] { CardActions.PlanPutBack(backups, null, Card1, saves, Titles), CardActions.PlanPutBack(backups, card2, Card1, saves, Titles) })
+        {
+            Assert.Equal(NotHere, plan.Refusal);
+            Assert.Equal(("Restore 2 saves", NotHere), (plan.Question.Title, plan.Question.Body));
+            Assert.Null(plan.Choice(0, false));
+        }
+
+        // A card that can't take saves now, with its reason.
+        var (_, multi) = Card(Card1, CardKind.Ps2Slot, 6000, [], readOnly: CardTexts.MultiInstall);
+        var refused = CardActions.PlanPutBack(backups, multi, Card1, saves, Titles);
+        Assert.Equal(multi.CantTake, refused.Refusal);
+        Assert.NotNull(refused.Refusal);
+        Assert.Null(refused.Choice(0, false));
+    }
+
     // A save of kb KB on a card (an icon.sys titled so and a data file), its data's first byte the seed, saved then.
     private static SaveContent Save(string folder, string title, int kb, int seed = 0, DateTime? saved = null)
     {
@@ -1956,6 +2191,9 @@ public sealed class CardActionsTests : IDisposable
 
         public Dictionary<string, string> Problems { get; } = new(StringComparer.Ordinal);
 
+        // True when a problem is the card's own (its file can't be read), not the save's.
+        public bool CardFails { get; set; }
+
         // Folders whose read gives neither a save nor a problem.
         public HashSet<string> Nothing { get; } = new(StringComparer.Ordinal);
 
@@ -1973,7 +2211,7 @@ public sealed class CardActionsTests : IDisposable
                 ct.ThrowIfCancellationRequested();
                 var save = saves.FirstOrDefault(each => each.Folder == folder);
                 await eachSave(
-                    Problems.TryGetValue(folder, out var problem) ? new SaveRead(folder, null, problem)
+                    Problems.TryGetValue(folder, out var problem) ? new SaveRead(folder, null, problem) { CardFailed = CardFails }
                     : Nothing.Contains(folder) ? new SaveRead(folder, null, null)
                     : new SaveRead(folder, save, save is null ? "It isn't on the card." : null));
             }

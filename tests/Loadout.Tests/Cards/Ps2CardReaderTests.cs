@@ -213,12 +213,12 @@ public sealed class Ps2CardReaderTests : IDisposable
     [Fact]
     public async Task ANameLoadoutBayCantTakeGivesAProblemAndNoRequestButItsTitlesRead()
     {
-        // Real saves' names: GTA III's file ends in dots, which a memory card keeps; '<', ':' and Shift-JIS's 0x5C ('\')
+        // Real saves' names: GTA III's file ends in dots, which a memory card keeps; '<', '?' and Shift-JIS's 0x5C ('\')
         // as a second byte are names no path to a card may carry.
         var gta = CardFixtureBuilder.Save("BASLUS-20062GTA30000", "GTA3", ("icon.sys", 964), ("1 'THE EXCHANGE'...", 2_000));
         var lessThan = CardFixtureBuilder.Save("BESLES-50288C<", "Less than", ("icon.sys", 964), ("data", 10));
         var shiftJis = CardFixtureBuilder.Save("BISLPM-65000\u0083\\", "Shift-JIS", ("icon.sys", 964), ("data", 10));
-        var colon = CardFixtureBuilder.Save("BESLES-51234GODFATHER", "Godfather", ("icon.sys", 964), ("1: The Sicilian Gambit", 10));
+        var colon = CardFixtureBuilder.Save("BESLES-51234GODFATHER", "Godfather", ("icon.sys", 964), ("1? The Sicilian Gambit", 10));
         using var bay = Bay(new FakeCard().WithSave(gta).WithSave(lessThan).WithSave(shiftJis).WithSave(colon));
 
         var read = await ReadAsync(bay);
@@ -251,6 +251,33 @@ public sealed class Ps2CardReaderTests : IDisposable
         Assert.Equal([CardTexts.NameUnread, CardTexts.NameUnread, CardTexts.FileNameUnread], copies.Select(copy => copy.Problem));
         Assert.DoesNotContain(bay.PathRequests.Skip(before), request => !request.Path.StartsWith("mc0:/BASLUS-20062GTA30000", StringComparison.Ordinal) && request.Path != "mc0:/");
         Assert.Equal(gta.ContentHash, gtaCopy.Save!.ContentHash);
+    }
+
+    [Fact]
+    public async Task ASaveWithAColonInItsNamesIsReadWhole()
+    {
+        // Tester H's H2: a game's file named with a ':', and a folder with one, which a memory card's driver keeps; Loadout
+        // Bay takes them in a path since 0.12.0-dev.231, so they are read, copied and deleted as any save.
+        var vice = CardFixtureBuilder.Save("BESLES-54135GTA30001", "Vice City", ("icon.sys", 964), ("1: The Sicilian Gambit", 2_000));
+        var folder = CardFixtureBuilder.Save("BESLES-54135GTA:", "Colon", ("icon.sys", 964), ("A:B", 10));
+        using var bay = Bay(new FakeCard().WithSave(vice).WithSave(folder));
+
+        var read = await ReadAsync(bay);
+        var rows = read.Cards[0].Saves;
+        using var client = await LoadoutBayClient.ConnectAsync(Host, bay.Port);
+        var copies = new List<SaveRead>();
+        foreach (var row in rows)
+        {
+            copies.Add(await Ps2CardReader.ReadSaveAsync(client, 0, row, CancellationToken.None));
+        }
+
+        Assert.Equal(["BESLES-54135GTA30001", "BESLES-54135GTA:"], rows.Select(row => row.Folder));
+        Assert.All(rows, row => Assert.Null(row.Problem));
+        Assert.All(rows, row => Assert.True(row.CanDelete));
+        Assert.All(copies, copy => Assert.Null(copy.Problem));
+        Assert.Equal([vice.ContentHash, folder.ContentHash], copies.Select(copy => copy.Save!.ContentHash));
+        Assert.Contains(bay.PathReads, request => request.Path == "mc0:/BESLES-54135GTA30001/1%3A The Sicilian Gambit");
+        Assert.Contains(bay.PathReads, request => request.Path == "mc0:/BESLES-54135GTA%3A/A%3AB");
     }
 
     [Fact]
@@ -310,7 +337,7 @@ public sealed class Ps2CardReaderTests : IDisposable
     [Fact]
     public async Task ANeverFromPathTreeLocksAFolderWithItsReason()
     {
-        const string Reason = "The PS2 can start from a file inside this folder on this memory card.";
+        const string Reason = "The PS2 can start from this folder.";
         var boot = CardFixtureBuilder.Save("BOOT", "Boot", ("BOOT.ELF", 100));
         var game = Save("BASLUS-21005KH2S00", "Loadout test 1");
         var system = Save("BADATA-SYSTEM", "Your System Configuration", data: 100);
@@ -372,6 +399,32 @@ public sealed class Ps2CardReaderTests : IDisposable
         bay.PathFolders.UnionWith(["hdd0:+OPL", Vmc]);
         bay.PathFiles[Vmc + "/" + OplCard + ".bin"] = image;
         return bay;
+    }
+
+    // A card in OPL's folder under a name a path must escape, as an early Loadout made SLUS_207.45;_0.bin: listed like any other,
+    // its name as it is, and read; but only read, as Loadout Bay makes no file of such a name, nor does FILE_RUNS take one, with
+    // a space in it alone too.
+    [Theory]
+    [InlineData("SLUS_207.45;_0", true)]
+    [InlineData("My card #2", true)]
+    [InlineData("My card", true)]
+    [InlineData(OplCard, false)]
+    public async Task AnOplCardWhoseNameAPathMustEscapeIsListedAndOnlyRead(string name, bool onlyRead)
+    {
+        using var bay = OplHddCardTests.OplBay(null);
+        var image = CardFixtureBuilder.WithoutEcc(CardFixtureBuilder.Saves);
+        bay.PathFiles[Vmc + "/" + BayWire.EscapeName(name + ".bin")] = image;
+        bay.ConsoleInfo = SetupScenes.PlusOplInfo;
+        using var client = await LoadoutBayClient.ConnectAsync(Host, bay.Port);
+        var info = await client.GetConsoleInfoAsync();
+
+        var listed = (await Ps2CardReader.ReadAsync(client, info, null, CancellationToken.None)).OplCards;
+        var read = await Ps2CardReader.ReadOplCardAsync(client, Vmc, name, CancellationToken.None);
+
+        Assert.Equal([name], listed.Select(card => card.Name));
+        Assert.Equal((CardState.Ready, 3), (read.State, read.Saves.Count));
+        Assert.Equal(onlyRead ? "Loadout only reads this card: its file has a name Loadout can't write." : null, read.ReadOnlyReason);
+        Assert.NotNull(read.FreeKb);
     }
 
     public static TheoryData<string> OplCards => ["whole", "saves of PCSX2's", nameof(Damage.SizeDisagrees), nameof(Damage.NoDotEntries), nameof(Damage.BadSuperblock)];

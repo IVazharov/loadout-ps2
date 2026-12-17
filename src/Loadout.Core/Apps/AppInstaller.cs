@@ -408,16 +408,24 @@ public static class AppInstaller
         }
 
         var elf = restored.FirstOrDefault(path => string.Equals(path, app.ElfPath, StringComparison.OrdinalIgnoreCase));
-        var elfBackup = elf is null ? null : await bay.ReadPathAsync(elf + ".bak", cancellationToken).ConfigureAwait(false);
+        var elfBackup = elf is null ? null : await BackupAsync(elf).ConfigureAwait(false);
         if (elfBackup is not null && !PsElf.IsPs2Elf(elfBackup))
         {
             throw new InvalidDataException("The backup of " + app.ElfPath + " isn't a PS2 program, so it wasn't put back.");
         }
 
+        // Every backup read whole before the first is put back, as Loadout Bay then keeps the newer file in its place: one that
+        // doesn't read leaves the app as it is, with its whole previous version beside it.
+        var backups = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var path in restored)
+        {
+            backups[path] = path == elf ? elfBackup! : await BackupAsync(path).ConfigureAwait(false);
+        }
+
         // Each file is noted as perhaps put back once the request that makes it so goes, as InstallAsync's writes are.
         foreach (var path in restored)
         {
-            var backup = path == elf ? elfBackup! : await bay.ReadPathAsync(path + ".bak", cancellationToken).ConfigureAwait(false);
+            var backup = backups[path];
             await bay.WritePathAsync(path, backup, confirmed, null, () => changes?.FileRestoring(), cancellationToken).ConfigureAwait(false);
             changes?.FileRestored();
             if (path == elf && cache is not null)
@@ -432,6 +440,9 @@ public static class AppInstaller
             await bay.WritePathAsync(titlePath, newTitle, confirmed, null, () => changes?.FileRestoring(), cancellationToken).ConfigureAwait(false);
             changes?.FileRestored();
         }
+
+        Task<byte[]> BackupAsync(string path) =>
+            WholeFile.ReadAsync(bay, path + ".bak", files.First(file => string.Equals(file.Path, path + ".bak", StringComparison.OrdinalIgnoreCase)).Size, cancellationToken);
     }
 
     /// <summary>

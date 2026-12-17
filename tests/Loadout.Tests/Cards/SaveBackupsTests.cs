@@ -801,6 +801,34 @@ public sealed class SaveBackupsTests : IDisposable
         Assert.Null(backups.CantMoveTo(Path.Combine(_root, "Elsewhere")));
     }
 
+    // Final review A's M1: a whole card's backup an open format's record names moves with its record, and Delete this backup…
+    // refuses it while that record is open, as Delete backups… does a save's.
+    [Fact]
+    public async Task AWholeCardBackupAFormatsRecordNamesFollowsAMoveAndIsntDeleted()
+    {
+        var backups = Backups();
+        var card = backups.BackUpWholeCard(CardFixtureBuilder.Saves, Card1, 3, WholeCardReason.BeforeFormat);
+        var jobs = new CardJobs(new SaveBackupStore(Database), Data);
+        jobs.Open(
+            new CardJobRecord(0, CardJobKind.FormatRealCard, Card1, string.Empty, string.Empty, string.Empty, false, null, null, card.File, [], [Kh2], NextMorning),
+            null,
+            null);
+
+        var to = Path.Combine(_root, "Elsewhere", "PS2 Saves");
+        await backups.MoveAsync(to, new InlineProgress<int>(_ => { }), CancellationToken.None);
+
+        var named = Assert.Single(jobs.OpenFor(Card1)).BackupFile!;
+        Assert.Equal(Path.Combine(to, "Whole cards", Path.GetFileName(card.File)), named);
+        Assert.True(File.Exists(named));
+
+        _saves = to;
+        var whole = Assert.Single(Backups().WholeCards());
+        var refused = Assert.Throws<SaveBackupException>(() => Backups().Delete(whole));
+        Assert.Equal("The backup of Memory card 1 made 28 Nov 2026, 09:30 is the copy from before a change that didn't finish. Loadout needs it to put the card back.", refused.Message);
+        Assert.True(File.Exists(named));
+        Assert.Single(Backups().WholeCards());
+    }
+
     [Fact]
     public async Task MoveTakesEveryBackupAndItsRecords()
     {
@@ -900,7 +928,12 @@ public sealed class SaveBackupsTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => backups.BackUp(Kh2Save(), Card1, null));
         Assert.Throws<InvalidOperationException>(() => backups.BackUpWholeCard(CardFixtureBuilder.Saves, Card1, 3, WholeCardReason.BeforeFormat));
 
-        // Each listing deletes what was left of them.
+        // Each listing deletes what was left of them, an hour after or later (a younger one may be another Loadout's).
+        foreach (var left in Directory.EnumerateFiles(_saves, "*" + BackupFiles.Partial, SearchOption.AllDirectories))
+        {
+            File.SetLastWriteTimeUtc(left, (_clock.Now - BackupFiles.PartialAge).UtcDateTime);
+        }
+
         var after = Backups();
         Assert.Empty(after.AllSaves());
         Assert.Empty(Directory.EnumerateFiles(Path.Combine(_saves, "Kingdom Hearts II")));
@@ -1043,6 +1076,29 @@ public sealed class SaveBackupsTests : IDisposable
     }
 
     [Fact]
+    public void AListingLeavesAFileAnotherLoadoutMayStillBeWriting()
+    {
+        // Two Loadouts at once: a backup's file still being written younger than an hour may be the other one's; one older is
+        // what a crash left, and a listing deletes it, beside the saves and the whole cards.
+        var backups = Backups();
+        backups.BackUp(Kh2Save(), Card1, null);
+        backups.BackUpWholeCard(CardFixtureBuilder.Saves, Card1, 3, WholeCardReason.Asked);
+        string[] young = [Path.Combine(_saves, Guid.NewGuid().ToString("N") + BackupFiles.Partial), Path.Combine(WholeCards, Guid.NewGuid().ToString("N") + BackupFiles.Partial)];
+        string[] old = [Path.Combine(_saves, Guid.NewGuid().ToString("N") + BackupFiles.Partial), Path.Combine(WholeCards, Guid.NewGuid().ToString("N") + BackupFiles.Partial)];
+        foreach (var file in young.Concat(old))
+        {
+            File.WriteAllText(file, "half a backup");
+            File.SetLastWriteTimeUtc(file, (_clock.Now - (young.Contains(file) ? TimeSpan.FromMinutes(59) : TimeSpan.FromHours(1))).UtcDateTime);
+        }
+
+        Assert.Single(backups.AllSaves());
+        Assert.Single(backups.WholeCards());
+
+        Assert.All(young, file => Assert.Equal("half a backup", File.ReadAllText(file)));
+        Assert.All(old, file => Assert.False(File.Exists(file)));
+    }
+
+    [Fact]
     public async Task ASavesFolderThatIsntAFullPathIsAProblem()
     {
         const string Relative = "PS2 Saves of a Loadout test";
@@ -1094,11 +1150,12 @@ public sealed class SaveBackupsTests : IDisposable
         var backups = Backups();
         var made = backups.BackUp(Kh2Save(), Card1, null);
 
-        // Documents holds the saves folder; a folder in it, and the folder itself, are in it.
-        foreach (var to in new[] { Path.Combine(_root, "Documents"), Path.Combine(_saves, "sub"), _saves })
+        // Documents holds the saves folder; a folder in it, and the folder itself, are in it: each says which (10a's P5, G1).
+        foreach (var (to, why) in new[] { (Path.Combine(_root, "Documents"), "holds"), (Path.Combine(_saves, "sub"), "is in"), (_saves, "is") })
         {
             var refused = await Assert.ThrowsAsync<SaveBackupException>(() => backups.MoveAsync(to, null, CancellationToken.None));
-            Assert.Contains("saves folder", refused.Message, StringComparison.Ordinal);
+            Assert.Equal("\"" + to + "\" " + why + " the saves folder itself.", refused.Message);
+            Assert.Equal(refused.Message, backups.CantMoveTo(to));
         }
 
         Assert.Equal(made.File, Assert.Single(Backups().AllSaves()).Newest.File);

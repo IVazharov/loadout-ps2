@@ -97,8 +97,9 @@ int guard_name_ok(const char *name);
 // and no '/', not "." or "..", and off a memory card not ending in '.' or a space, which FatFs would drop (a card's driver
 // keeps them, as real saves have such names, so there only a name of nothing but dots and spaces is refused, which would
 // be "." or "..", or no name, if the driver dropped them); on a
-// memory card or the USB stick also with none of ? * : " < > | \ and no byte below 0x20, which their drivers read as
-// patterns or refuse. The whole text is at most GUARD_PATH_MAX bytes. *last_escaped (when not NULL) is 1 when the last
+// memory card or the USB stick also with none of ? * " < > | \ and no byte below 0x20, which their drivers read as
+// patterns or refuse, and on the stick no ':' (a card's driver keeps one inside a name, as games make such files; the
+// device's own ':' comes before the name). The whole text is at most GUARD_PATH_MAX bytes. *last_escaped (when not NULL) is 1 when the last
 // name of inner carries an escape. 0, or -EINVAL.
 int guard_decode(const char *text, struct guard_path *out, int *last_escaped);
 
@@ -136,6 +137,14 @@ enum guard_class guard_classify(const struct guard_setup *setup, const struct gu
 // deleted is kept as its .bak only when this says Confirm.
 enum guard_class guard_classify_place(const struct guard_setup *setup, const struct guard_path *path, enum guard_op op,
                                       char *reason, size_t reason_size);
+
+// The class of a change of path known to be a file, beyond guard_classify's: Never for a file at the root of a memory
+// card that holds a FreeMcBoot multi-install, which is FreeMcBoot's there, as its folders are. guard_classify can't
+// tell such a file from a save's folder by its path, so it judges a place at that root as a folder, which may be
+// deleted or get its times set, but for a rename (a card renames files only); a command that finds a file there asks
+// this too. Else Free, with an empty reason.
+enum guard_class guard_root_file(const struct guard_setup *setup, const struct guard_path *path, char *reason,
+                                 size_t reason_size);
 
 // The same Never and Confirm rules for a write, without the scope rule and without the protection
 // of Loadout Bay's own folder: where Loadout Bay may save its own update, which may be a USB stick.

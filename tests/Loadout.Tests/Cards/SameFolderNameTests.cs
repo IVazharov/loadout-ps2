@@ -85,6 +85,36 @@ public sealed class SameFolderNameTests : IDisposable
             (saves[1].Problem, saves[1].Files.Count, saves[1].CanDelete, saves[1].SharesName));
     }
 
+    [Fact]
+    public async Task BackUpTheWholeCardOfAMemoryCardInThePs2SaysWhyItCant()
+    {
+        // A memory card in the PS2 is read save by save, by name, so its whole-card backup would hold the first twice: it says
+        // why, never the error of a card image built with two saves of one name.
+        using var bay = new FakeLoadoutBay(version: Ps2CardReader.MinBayVersion);
+        bay.Cards[0] = FakeCard.From(TwoOfOneName());
+        CardRead read;
+        using (var client = await LoadoutBayClient.ConnectAsync(Host, bay.Port))
+        {
+            read = (await Ps2CardReader.ReadAsync(client, await client.GetConsoleInfoAsync(), null, CancellationToken.None)).Cards[0];
+        }
+
+        var card = new RealCard(ct => LoadoutBayClient.ConnectAsync(Host, bay.Port, ct), 0, SaveBackupsTests.Card1, _jobs, () => read);
+        var news = await RunAsync(new BackUpWholeChoice(new CardTarget(card, read, "slot 1", read.ReadOnlyReason, [])));
+
+        Assert.Equal(
+            new CardNews(CardNewsKind.Error, "Memory card 1 isn't backed up", "Two saves on this card have the same folder name, so Loadout can't back up the whole card."),
+            news);
+        Assert.Empty(_backups.WholeCards());
+
+        // Format… backs the whole card up first: it says the same, and formats nothing.
+        news = await RunAsync(new FormatChoice(new CardTarget(card, read, "slot 1", read.ReadOnlyReason, []), new FormatVerdict(null, [])));
+        Assert.Equal(
+            new CardNews(CardNewsKind.Error, "Memory card 1 wasn't formatted", "Two saves on this card have the same folder name, so Loadout can't back up the whole card."),
+            news);
+        Assert.Equal(3, bay.Cards[0]!.Contents().Folders.Count);
+        Assert.Empty(_backups.WholeCards());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -347,7 +347,7 @@ public sealed class StartupMenusTests : IDisposable
             Info("unknown", "fmcb|" + Card1Fmcb) + "marker=mc0:/SYS-CONF/FMCBUINST.dat\n",
             FixtureFile(Card1Fmcb, "FREEMCB-1966.CNF"))).Menus);
 
-        Assert.Equal("FreeMcBoot on memory card 1 is a multi-install, for several PS2 models, and Loadout leaves such a card as it is.", menu.ReadOnly);
+        Assert.Equal("FreeMcBoot is set up on memory card 1 for several PS2 models, so Loadout doesn't change FreeMcBoot's files or the start-up menu there. The card's saves can be changed on the Memory cards tab.", menu.ReadOnly);
         Assert.True(menu.ReadOnlyIsWarning);
         Assert.True(menu.CountsAsWay);
     }

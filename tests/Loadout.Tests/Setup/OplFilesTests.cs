@@ -484,13 +484,13 @@ public sealed class OplFilesTests : IDisposable
         var choice = Choose(Snapshot(PlusOplInfo + "marker=mc0:/SYS-CONF/FMCBUINST.dat\n", On(Card1File)));
 
         Assert.Equal(Card1File, choice.Path);
-        Assert.Equal("Memory card 1 is a multi-install, for several PS2 models, and Loadout leaves such a card as it is.", choice.Blocked);
+        Assert.Equal("FreeMcBoot is set up on memory card 1 for several PS2 models, so Loadout doesn't change FreeMcBoot's files or OPL's settings there. The card's saves can be changed on the Memory cards tab.", choice.Blocked);
         Assert.True(choice.BlockedIsWarning);
 
         // A new file that would go on such a card too.
         var fresh = Choose(Snapshot(SlimInfo + "marker=mc1:/SYS-CONF/uninstall.dat\n") with { Card2 = true });
         Assert.Equal(Card2File, fresh.NewPath);
-        Assert.Equal("Memory card 2 is a multi-install, for several PS2 models, and Loadout leaves such a card as it is.", fresh.Blocked);
+        Assert.Equal("FreeMcBoot is set up on memory card 2 for several PS2 models, so Loadout doesn't change FreeMcBoot's files or OPL's settings there. The card's saves can be changed on the Memory cards tab.", fresh.Blocked);
     }
 
     [Fact]
@@ -732,7 +732,7 @@ public sealed class OplFilesTests : IDisposable
         var multi = Snapshot(SlimInfo + "marker=mc0:/SYS-CONF/FMCBUINST.dat\n") with { Card1 = true, Card2 = true, Stick = true };
         var multiPlaces = OplFiles.Places(multi, Known);
         Assert.Equal([OplPlace.Card2, OplPlace.Stick], multiPlaces.Offered.Select(offer => offer.Place));
-        Assert.Equal("Memory card 1 isn't offered: it is a multi-install, for several PS2 models, and Loadout leaves such a card as it is.", multiPlaces.NotOffered[0]);
+        Assert.Equal("Memory card 1 isn't offered: FreeMcBoot is set up on it for several PS2 models, so Loadout doesn't change FreeMcBoot's files or OPL's settings there. The card's saves can be changed on the Memory cards tab.", multiPlaces.NotOffered[0]);
         Assert.Null(OplFiles.Choose(multi, Known, OplPlace.Stick).Blocked);
     }
 

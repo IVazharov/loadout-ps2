@@ -711,6 +711,76 @@ public static partial class CardTexts
             RailLine = "Restoring a save",
         };
 
+    /// <summary>
+    /// Put them back's question (Kind Warn, Cancel the default), in Restore…'s style: "Restore 3 saves?" / "The saves Loadout
+    /// backed up before deleting them go back to memory card 1, each as it was." (one save, "The save Loadout backed up before
+    /// deleting it goes back to memory card 1, as it was."), so a save the same delete took for good, with no backup, isn't
+    /// expected among them (the calls review's M6); each ending with the card to leave in the PS2, or the PS2 on for OPL's card
+    /// on its hard disk; its items each save going back ("KINGDOM HEARTS II · 184 KB") and each left out with why
+    /// (<see cref="PutBackLeftOutItem"/>); "_Restore" (the owner's call "Put back several"; for the UX review).
+    /// </summary>
+    public static CardQuestion PutBackQuestion(int count, string card, CardKind kind, IReadOnlyList<string> items) => new(
+        "Restore " + Saves(count) + "?",
+        (count == 1
+            ? "The save Loadout backed up before deleting it goes back to " + card + ", as it was."
+            : "The saves Loadout backed up before deleting them go back to " + card + ", each as it was.")
+        + Stay(kind, "the card"),
+        CardQuestionKind.Warn,
+        Destructive: false,
+        CancelIsDefault: true,
+        "_Restore",
+        Cancel)
+    {
+        Items = items,
+    };
+
+    /// <summary>Put them back's item for a save it leaves out: "KINGDOM HEARTS II · left out: it's on memory card 1 again".</summary>
+    public static string PutBackLeftOutItem(string title, string why) => title + LeftOutMark + Bare(why);
+
+    /// <summary>
+    /// Put them back's message when no save can go back (with <see cref="Refused"/>): a sentence for each, "KINGDOM HEARTS II can't
+    /// go back: it's on memory card 1 again." (for the UX review).
+    /// </summary>
+    public static string CantGoBack(string title, string why) => title + " can't go back: " + Bare(why) + ".";
+
+    /// <summary>Why Put them back leaves out a save on its card again, which it never replaces: "it's on memory card 1 again" (for the UX review).</summary>
+    public static string OnCardAgain(string card) => "it's on " + card + " again";
+
+    /// <summary>Why Put them back leaves out a save whose backup from the delete no longer holds it, or is gone (for the UX review).</summary>
+    public const string PutBackBackupChanged = "its backup from the delete was changed or deleted since Loadout made it";
+
+    /// <summary>Why Put them back leaves out a save whose backup may be incomplete, which never goes back on a card (for the UX review).</summary>
+    public const string PutBackBackupIncomplete = "its backup may be incomplete";
+
+    /// <summary>
+    /// Why Put them back leaves out a save past the room the saves before it leave: "it needs 184 KB, and 100 KB is free"; on
+    /// PCSX2's folder card holding more than one game sees, where the figures are those of its game's saves going back, it and
+    /// those before it, "its game's saves need 900 KB, and 500 KB is free for them" (the calls review's M6; for the UX review).
+    /// </summary>
+    public static string PutBackNoRoom(int neededKb, int freeKb, bool perGame) => perGame
+        ? "its game's saves need " + Kb(neededKb) + ", and " + Kb(Math.Max(0, freeKb)) + " is free for them"
+        : "it needs " + Kb(neededKb) + ", and " + Kb(Math.Max(0, freeKb)) + " is free";
+
+    /// <summary>
+    /// Put them back's busy line: "Restoring to memory card 1 · 1 of 3" / "Each goes back as it was when you deleted it.", with
+    /// the card to leave in the PS2, or the PS2 on for OPL's card on its hard disk; the rail's "Restoring saves · 1 of 3" (for
+    /// the UX review).
+    /// </summary>
+    public static CardNews PutBackBusy(string card, CardKind kind, int done, int of) =>
+        new(CardNewsKind.Busy, "Restoring to " + card + " · " + Of(done, of), "Each goes back as it was when you deleted it." + Stay(kind, card))
+        {
+            RailLine = "Restoring saves · " + Of(done, of),
+        };
+
+    /// <summary>
+    /// Put them back done: Ok "3 saves restored to memory card 1" / "Each is as it was when you deleted it."; with some left
+    /// out, "2 of 3 saves restored to memory card 1", the runner adding which and why (for the UX review).
+    /// </summary>
+    public static CardNews PutBack(int done, int of, string card) => new(
+        CardNewsKind.Ok,
+        (done >= of ? Saves(done) : Count(done) + " of " + Saves(of)) + " restored to " + card,
+        done == 1 ? "It's as it was when you deleted it." : "Each is as it was when you deleted it.");
+
     /// <summary>The last item of Format…'s first saves: "and 3 more".</summary>
     public static string AndMore(int count) => "and " + Count(count) + " more";
 
@@ -1104,7 +1174,7 @@ public static partial class CardTexts
         CardCancelKind.Copy => StopWritingQuestion(card),
         CardCancelKind.Add => Stopping("Stop writing " + card + "?", "Loadout is adding saves to it. If it stops now, the save being added is removed again; the ones before it stay.", "Keep adding"),
         CardCancelKind.Delete => Stopping("Stop writing " + card + "?", "Loadout is deleting saves from it. If it stops now, the saves it deleted stay deleted, and Backups on this PC has each of them.", "Keep deleting"),
-        CardCancelKind.Restore => Stopping("Stop writing " + card + "?", "Loadout is restoring a save on it. If it stops now, the save being written is removed again, and the one it replaced is in Backups on this PC.", "Keep restoring"),
+        CardCancelKind.Restore => Stopping("Stop writing " + card + "?", "Loadout is restoring saves to it. If it stops now, the save being written is removed again; any restored before it stay, and Backups on this PC has any save that was replaced.", "Keep restoring"),
         CardCancelKind.Format => Stopping("Stop formatting " + card + "?", "Loadout is backing it up before formatting it. If it stops now, nothing on the card changes.", "Keep formatting"),
         _ => null,
     };
@@ -1118,7 +1188,7 @@ public static partial class CardTexts
         CardCancelKind.Reading => "Stops reading the card; nothing changes.",
         CardCancelKind.Add => "Stops after removing the save being added; the saves before it are done.",
         CardCancelKind.Delete => "Stops after the save being deleted; the saves before it stay deleted, and Backups on this PC has them.",
-        CardCancelKind.Restore => "Stops and removes the save being written again; the one it replaced is in Backups on this PC.",
+        CardCancelKind.Restore => "Stops and removes the save being written again; any restored before it stay, and Backups on this PC has any save that was replaced.",
         CardCancelKind.BackUp => "Stops after the save being backed up; the saves before it are on this PC.",
         CardCancelKind.BackUpWholeCard => "Stops backing up the card; nothing is kept on this PC.",
         CardCancelKind.Export => "Stops after the save being exported; the saves before it stay where you put them.",
@@ -1137,6 +1207,13 @@ public static partial class CardTexts
     /// </summary>
     public static string ClosingWhilePuttingBack(string card) =>
         PuttingBackNow(card) + " Closing stops it, and the next Connect puts it back again. OPL may not load this card until then.";
+
+    /// <summary>
+    /// What closing Loadout stops while a drive's cards are put right as it is plugged in, a card's backup maybe written back
+    /// (final review B's note on part A; wording for the UX review).
+    /// </summary>
+    public static string ClosingWhilePuttingRightOn(string drive) =>
+        "Loadout is checking the cards on " + drive + " after a change that didn't finish, and may be putting one back. Closing stops it, and Loadout checks them again when the drive is plugged in next. OPL may not load such a card until then.";
 
     /// <summary>
     /// A job that met an error nothing handled, ended (wording for the UX review): Error "The card job stopped" / "Loadout met

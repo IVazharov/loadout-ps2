@@ -432,7 +432,8 @@ public sealed partial class CardsTabViewModel : ObservableObject, ISetupTab, IDi
     /// <summary>
     /// A card job's news link, clicked in PS2 Setup's status (the owner's call 4): Show memory card 2 selects the card the
     /// saves went to; Open the backup opens the whole-card backups' group and selects the backup a format made; Show in folder
-    /// opens File Explorer at a whole-card backup, or at the files an export wrote; Put it back runs Restore… of the save deleted, with its usual question.
+    /// opens File Explorer at a whole-card backup, or at the files an export wrote; Put it back runs Restore… of the save deleted, with its usual question;
+    /// Put them back puts back the saves a delete of several backed up, after one question (the owner's call "Put back several").
     /// A card or backup no longer listed does nothing.
     /// </summary>
     internal void FollowNewsLink(CardNewsLink link)
@@ -461,6 +462,9 @@ public sealed partial class CardsTabViewModel : ObservableObject, ISetupTab, IDi
                 break;
             case CardNewsLinkKind.PutBack when link.Card is { } from && link.Folder is { } folder:
                 _ = PutBackAsync(from, folder);
+                break;
+            case CardNewsLinkKind.PutThemBack when link.Card is { } deletedFrom && link.Saves.Count > 0:
+                _ = PutThemBackAsync(deletedFrom, link.Saves);
                 break;
         }
     }
