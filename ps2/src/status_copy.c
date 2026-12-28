@@ -1,0 +1,42 @@
+#include "status_copy.h"
+
+#define OPL_READY "Ready for the PC."
+#define OPL_CONNECT "Ready for the PC: connect when you can."
+
+const struct status_copy status_copy[STATUS_COUNT] = {
+    [STATUS_STARTING] = {KIND_BUSY, "Starting", "Loading the drivers."},
+    [STATUS_LINK_WAIT] = {KIND_BUSY, "Waiting for network", "Waiting for the cable link."},
+    [STATUS_LINK_DOWN] = {KIND_WARN, "No network cable", "Check the cable. Still trying\xE2\x80\xA6"},
+    [STATUS_DHCP_WAIT] = {KIND_BUSY, "Getting an address", "Asking the router."},
+    [STATUS_STATIC_WAIT] = {KIND_BUSY, "Setting the address", "From loadout-bay.cfg."},
+    [STATUS_DHCP_FAILED] = {KIND_ERROR, "No address from the router", "Check the router, or open Network."},
+    [STATUS_READY] = {KIND_READY, "Ready for the PC", "Open Loadout on the PC and connect."},
+    [STATUS_CONNECTED] = {KIND_CONNECTED, "Loadout connected", ""},
+    [STATUS_FILES] = {KIND_BUSY, "Loadout is copying or changing files", "Leave the PS2 on."},
+    [STATUS_INSTALLING] = {KIND_BUSY, "Installing a game", "Receiving the game\xE2\x80\xA6"},
+    [STATUS_CHECKING] = {KIND_BUSY, "Checking the copy", ""},
+    [STATUS_FINISHING] = {KIND_BUSY, "Finishing the install", "Writing the last data\xE2\x80\xA6"},
+    [STATUS_INSTALLED] = {KIND_DONE, "Game installed", "Ready for the next one."},
+    [STATUS_INSTALL_FAILED] = {KIND_ERROR, "Install didn't finish", "OPL won't list it. Install it again."},
+    [STATUS_CHECK_FAILED] = {KIND_ERROR, "Copy check failed", "OPL won't list it. Install it again."},
+    [STATUS_BENCH] = {KIND_BUSY, "Speed test", ""},
+    [STATUS_BENCH_DONE] = {KIND_DONE, "Speed test done", ""},
+    [STATUS_BENCH_FAILED] = {KIND_ERROR, "Speed test failed", ""},
+    [STATUS_UPDATING] = {KIND_BUSY, "Updating Loadout Bay", "Starting the new version\xE2\x80\xA6"},
+    [STATUS_UPDATE_FAILED] = {KIND_ERROR, "Update didn't start", "Start Loadout Bay again."},
+    [STATUS_OPL_MAKE] = {KIND_BUSY, "Making the new partition", "Leave the PS2 on."},
+    [STATUS_OPL_COPY] = {KIND_BUSY, "Copying OPL's files", "Leave the PS2 on."},
+    [STATUS_OPL_CHECK] = {KIND_BUSY, "Checking the copy", "Leave the PS2 on."},
+    [STATUS_OPL_SWITCH] = {KIND_BUSY, "Changing OPL's partition", "Leave the PS2 on."},
+    [STATUS_OPL_RESTART] = {KIND_BUSY, "Starting again", "The screen may go dark. Leave the PS2 on."},
+    [STATUS_OPL_DONE] = {KIND_DONE, "OPL's partition is bigger now", "You can use the PS2 again.", OPL_CONNECT},
+    [STATUS_OPL_SWITCHED] = {KIND_DONE, "OPL uses the other partition now", "You can use the PS2 again.", OPL_CONNECT},
+    [STATUS_OPL_UNCHANGED] = {KIND_WARN, "OPL's partition wasn't changed", "OPL works as before.", OPL_READY},
+    [STATUS_OPL_STOPPED] = {KIND_DONE, "OPL's partition wasn't changed", "OPL works as before.", OPL_READY},
+    [STATUS_OPL_UNKNOWN] = {KIND_WARN, "OPL's settings can't be read", "Connect with Loadout before you use OPL.", OPL_READY},
+    [STATUS_OPL_REFUSED] = {KIND_WARN, "The hard disk has a problem", "Connect with Loadout before you use OPL.", OPL_READY},
+    [STATUS_FAILED_DRIVERS] = {KIND_ERROR, "Drivers didn't load", "Exit and start Loadout Bay again."},
+    [STATUS_FAILED_NETWORK] = {KIND_ERROR, "Network didn't start", "Is the network adapter fitted?"},
+    [STATUS_FAILED_SETTINGS] = {KIND_ERROR, "Settings not applied", "Check them under Network."},
+    [STATUS_FAILED_PORTS] = {KIND_ERROR, "Ports didn't open", "Exit and start Loadout Bay again."},
+};

@@ -68,6 +68,23 @@ public class ArtworkPreviewTests
         Assert.Equal(requests + OplArtCatalog.Kinds.Count - 1, provider.Requested.Count);
     }
 
+    [Fact]
+    public async Task ArtworkThePcCanNotKeepIsLeftOutInsteadOfStoppingAnInstall()
+    {
+        var root = NewDirectory();
+        var cache = new ArtworkCache(Path.Combine(root, "artwork-cache"));
+        var provider = new MapProvider();
+        provider.Files[(Disc("SLES_538.86").Canonical, OplArtKind.Cover)] = TinyImages.Png((8, 8, 8), (9, 9, 9));
+
+        // A file where the game's folder would go: storing there fails as on a full disk.
+        Directory.CreateDirectory(cache.Root);
+        File.WriteAllText(Path.Combine(cache.Root, "SLES_538.86"), string.Empty);
+
+        Assert.Empty(await new ArtworkDownloader(provider, cache).DownloadAsync([Disc("SLES_538.86")]));
+        Assert.NotEmpty(provider.Requested);
+        Directory.Delete(root, recursive: true);
+    }
+
     private static DiscId Disc(string text)
     {
         Assert.True(DiscId.TryParse(text, out var discId));

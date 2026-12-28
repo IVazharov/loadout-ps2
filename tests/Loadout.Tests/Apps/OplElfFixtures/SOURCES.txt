@@ -1,0 +1,22 @@
+Where the OPL ELF fixtures come from.
+
+Every *.elf here is made, a few hundred bytes, by make-fixtures.py in this folder (python -I make-fixtures.py); its
+docstring lists each file and what it stands for. None is a real OPL file, and none may be: a packed OPL carries
+ps2-packer's stub (https://github.com/ps2dev/ps2-packer, GPL-2.0), OPL itself is AFL-3.0
+(https://github.com/ps2homebrew/Open-PS2-Loader), and Loadout is MIT.
+
+The layout follows ps2-packer's sources at master d43ac51: ps2-packer.c (packing, prepare_out), lzma-packer.c (5
+property bytes, then the stream with its end mark), stub/crt0.s (the signature and PackedELF words, 5 nops, then the
+entry), stub/main.c (the packed header and the section headers, each section at the next 4-byte boundary) and
+stub/packer-stub.h. The older stub's shape, whose entry is the stub's first byte, is that of grimdoomer's OPL fork
+build v1.2.0.6-1996-Beta (2023). The stated size 1 to 5 bytes too big is what ps2-packer wrote before its commit
+dca7c50 (2026-10-03, merged 2026-10-08).
+
+The bytes that stand for OPL's .rodata are made: the version text as OPL's Makefile builds OPL_VERSION
+(v$(VERSION).$(SUBVERSION).$(PATCHLEVEL)-$(EXTRAVERSION)-$(REVISION)-$(GIT_HASH), or the tag), once alone (src/gui.c:
+"Open PS2 Loader %s") and once as "OPL/" OPL_VERSION (include/compatupd.h, OPL_USER_AGENT), with neighbours like
+those OPL has, and the strings "BdmIndex" (the theme element of the new Default Menu numbering, commit 2d88f02) and
+"enable_bdm_hdd" (HDD (GPT/MBR), commit 626e5e4).
+
+Real OPL files were checked by OplElfTests.RealOplFilesGiveTheirVersions, a test that runs only on a PC that has
+them, and never committed.

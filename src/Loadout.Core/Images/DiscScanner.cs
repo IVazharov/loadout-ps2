@@ -1,4 +1,6 @@
+using System.IO.Enumeration;
 using Loadout.Core;
+using Loadout.Files;
 using Loadout.Metadata;
 
 namespace Loadout.Images;
@@ -21,7 +23,8 @@ public static class DiscScanner
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentNullException.ThrowIfNull(options);
         var items = new List<QueuePreviewItem>();
-        var work = Collect(inputs, items);
+        var empty = new List<string>();
+        var work = Collect(inputs, items, empty, cancellationToken);
         var alreadyQueued = new List<string>();
         if (options.Queued is { } queued)
         {
@@ -29,7 +32,8 @@ public static class DiscScanner
             work.RemoveAll(item => queued.Contains(item.SourceFile));
         }
 
-        var cancelled = false;
+        // Also where the look through the folders was stopped, which leaves files unseen.
+        var cancelled = cancellationToken.IsCancellationRequested;
         for (var index = 0; index < work.Count; index++)
         {
             if (cancellationToken.IsCancellationRequested)
@@ -48,6 +52,7 @@ public static class DiscScanner
         return new DiscScanResult(ApplyDuplicates(items, installed), cancelled)
         {
             AlreadyQueued = alreadyQueued,
+            EmptyFolders = cancelled ? [] : empty,
         };
     }
 
@@ -88,10 +93,12 @@ public static class DiscScanner
     }
 
     /// <param name="incomplete">The discs with only an incomplete install on the PS2, which installing replaces.</param>
+    /// <param name="target">Where <paramref name="installed"/> is, as a row says it: "on the PS2", "on E:".</param>
     public static IReadOnlyList<QueuePreviewItem> ApplyDuplicates(
         IReadOnlyList<QueuePreviewItem> items,
         InstalledGameIndex? installed,
-        InstalledGameIndex? incomplete = null)
+        InstalledGameIndex? incomplete = null,
+        string target = InstallTexts.OnThePs2)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var resolved = new List<QueuePreviewItem>(items.Count);
@@ -111,7 +118,7 @@ public static class DiscScanner
                 }
             }
 
-            resolved.Add(item.Resolve(inLibrary, inQueue, incompleteOnPs2));
+            resolved.Add(item.Resolve(inLibrary, inQueue, incompleteOnPs2, target));
         }
 
         return resolved;
@@ -124,7 +131,15 @@ public static class DiscScanner
             return Failed(work, work.GroupError, MediaKind.Unknown, null);
         }
 
-        return work.ChdPath != null ? ScanChd(work) : ScanData(work);
+        try
+        {
+            return work.ChdPath != null ? ScanChd(work) : ScanData(work);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Whatever is wrong with one file, the others added with it are looked at.
+            return Failed(work, ex.Message, MediaKind.Unknown, null);
+        }
     }
 
     private static QueuePreviewItem ScanData(WorkItem work)
@@ -144,12 +159,12 @@ public static class DiscScanner
             trackCount = work.Cue.TrackCount;
             if (work.DataFile == null || !File.Exists(work.DataFile))
             {
-                return Failed(work, "CUE references a missing image.", MediaKind.CdMultiTrack, null);
+                return Failed(work, Refusal.CueNamesMissing, MediaKind.CdMultiTrack, null);
             }
         }
         else if (work.DataFile == null || !File.Exists(work.DataFile))
         {
-            return Failed(work, "Image file was not found.", MediaKind.Unknown, null);
+            return Failed(work, Refusal.ImageGone, MediaKind.Unknown, null);
         }
 
         var facts = Iso9660Image.Read(work.DataFile, layout, declaredCd);
@@ -173,8 +188,8 @@ public static class DiscScanner
                 return Failed(
                     work,
                     kind == ChdImageKind.Unknown
-                        ? "The chd's metadata does not say it is a CD or a DVD. The file name was not used."
-                        : "The chd's metadata says it is not a PS2 CD or DVD. The file name was not used.",
+                        ? Refusal.ChdUnknown
+                        : Refusal.ChdOther,
                     MediaKind.Unknown,
                     null);
             }
@@ -284,12 +299,12 @@ public static class DiscScanner
         else if (facts.AmbiguousId)
         {
             status = QueueItemStatus.NeedsMetadataReview;
-            detail = "Ambiguous disc ID in SYSTEM.CNF.";
+            detail = Refusal.SeveralDiscIds;
         }
         else if (facts.DiscId == null)
         {
             status = QueueItemStatus.NeedsMetadataReview;
-            detail = "Unidentified: SYSTEM.CNF did not contain a disc ID.";
+            detail = Refusal.NoDiscId;
         }
         else
         {
@@ -345,7 +360,7 @@ public static class DiscScanner
         return Make(work, QueueItemStatus.Failed, detail, null, true, title, media, convertedSize, 0);
     }
 
-    private static List<WorkItem> Collect(IReadOnlyList<ScanInput> inputs, List<QueuePreviewItem> errors)
+    private static List<WorkItem> Collect(IReadOnlyList<ScanInput> inputs, List<QueuePreviewItem> errors, List<string> empty, CancellationToken cancellationToken)
     {
         var files = new HashSet<string>(StringComparer.Ordinal);
         foreach (var input in inputs)
@@ -355,8 +370,13 @@ public static class DiscScanner
                 continue;
             }
 
+            if (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+
             var full = Path.GetFullPath(input.Path);
-            if (input.Depth == ScanDepth.File)
+            if (input.Depth == ScanDepth.File || (input.Depth == ScanDepth.Dropped && !Directory.Exists(full)))
             {
                 if (!File.Exists(full))
                 {
@@ -366,7 +386,7 @@ public static class DiscScanner
 
                 if (!IsSupported(full))
                 {
-                    errors.Add(Missing(full, "Unsupported file type."));
+                    errors.Add(Missing(full, Refusal.FileType));
                     continue;
                 }
 
@@ -380,22 +400,55 @@ public static class DiscScanner
                 continue;
             }
 
-            var enumeration = new EnumerationOptions
+            var any = false;
+            try
             {
-                RecurseSubdirectories = input.Depth == ScanDepth.DirectoryRecursive,
-                IgnoreInaccessible = true,
-                AttributesToSkip = FileAttributes.ReparsePoint,
-            };
-            foreach (var file in Directory.EnumerateFiles(full, "*", enumeration))
-            {
-                if (IsSupported(file))
+                foreach (var file in FilesIn(full, inside: input.Depth != ScanDepth.Directory, cancellationToken))
                 {
+                    any = true;
                     files.Add(Path.GetFullPath(file));
                 }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The drive or the network went meanwhile: what was found stays, and the folder's row says why it isn't all.
+                errors.Add(Missing(full, ex.Message));
+                continue;
+            }
+
+            if (!any)
+            {
+                empty.Add(full);
             }
         }
 
         return Group(files);
+    }
+
+    // The files Loadout installs in a folder. A folder Windows doesn't open is left out, and so is one that only leads to another place, which may be a folder
+    // it is in; a cloud's file or folder looks like one and is none. Of a whole drive, its Recycle Bin is left out: a game in it was deleted.
+    private static FileSystemEnumerable<string> FilesIn(string folder, bool inside, CancellationToken cancellationToken) => new(
+        folder,
+        (ref FileSystemEntry entry) => entry.ToFullPath(),
+        new EnumerationOptions { RecurseSubdirectories = inside, IgnoreInaccessible = true, AttributesToSkip = 0 })
+    {
+        // A cancel ends it at once, however many folders are left.
+        ShouldIncludePredicate = (ref FileSystemEntry entry) => !cancellationToken.IsCancellationRequested && !entry.IsDirectory && IsSupported(entry.FileName.ToString()),
+        ShouldRecursePredicate = (ref FileSystemEntry entry) =>
+            !cancellationToken.IsCancellationRequested && !(entry.Attributes.HasFlag(FileAttributes.ReparsePoint) && LeadsElsewhere(entry.ToFullPath()))
+            && !Drives.DriveFileCount.IsWindowsOwn(entry.ToFullPath()),
+    };
+
+    private static bool LeadsElsewhere(string folder)
+    {
+        try
+        {
+            return PcFile.IsLink(folder);
+        }
+        catch (IOException)
+        {
+            return true;
+        }
     }
 
     private static List<WorkItem> Group(IReadOnlyCollection<string> selected)
@@ -454,7 +507,7 @@ public static class DiscScanner
                 work.Add(new WorkItem
                 {
                     SourceFile = cuePath,
-                    GroupError = "CUE sheet has no FILE entry.",
+                    GroupError = Refusal.CueNamesNone,
                     RelatedFiles = [cuePath],
                 });
                 continue;
@@ -543,7 +596,7 @@ public static class DiscScanner
         return any ? sum : facts.ImageBytes;
     }
 
-    private static QueuePreviewItem Missing(string path, string detail = "Path was not found.")
+    private static QueuePreviewItem Missing(string path, string detail = Refusal.Gone)
         => Make(
             new WorkItem { SourceFile = path, RelatedFiles = [path] },
             QueueItemStatus.Failed,
@@ -563,6 +616,9 @@ public static class DiscScanner
         MediaKind.Dvd9 => HdlDiscTypes.Ps2Dvd,
         _ => 0,
     };
+
+    /// <summary>A file that goes by the name of a game's image, whatever is in it.</summary>
+    public static bool IsGameImage(string path) => IsSupported(path);
 
     private static bool IsSupported(string path)
         => IsExtension(path, ".iso") || IsExtension(path, ".bin") || IsExtension(path, ".cue") || IsExtension(path, ".chd");

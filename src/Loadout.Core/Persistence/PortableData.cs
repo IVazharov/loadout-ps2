@@ -3,7 +3,8 @@ namespace Loadout.Persistence;
 public sealed record PortableLayout(
     string SettingsFile,
     string DatabaseFile,
-    string ArtworkCache);
+    string ArtworkCache,
+    string OwnArtwork);
 
 /// <summary>
 /// The settings file sits next to the executable. The database and caches sit in a data folder there.
@@ -34,6 +35,8 @@ public static class PortableData
         return new PortableLayout(
             settings,
             Path.Combine(data, DatabaseFileName),
-            Path.Combine(data, "artwork-cache"));
+            Path.Combine(data, "artwork-cache"),
+            // Apart from the downloaded ones: these can't be had again.
+            Path.Combine(data, "artwork-own"));
     }
 }

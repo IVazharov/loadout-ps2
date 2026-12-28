@@ -13,6 +13,14 @@ public partial class App : Application
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
         AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
+        // Prepare for PS2, started by Windows with admin rights: no window, only the work, then the exit code.
+        if (Loadout.Drives.PrepareRequest.Parse(e.Args) is { } prepare)
+        {
+            var at = Array.IndexOf(e.Args, ElevatedPrepare.ProgressSwitch);
+            Shutdown(ElevatedPrepare.Elevated(prepare, at >= 0 && at + 1 < e.Args.Length ? e.Args[at + 1] : null));
+            return;
+        }
+
         // After an update: wait for the old Loadout to close before opening the database it had open.
         StartOptions.Load(e.Args);
         if (!SqliteLoads())

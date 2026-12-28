@@ -6,7 +6,11 @@
 #include "bench.h"
 #include "disk.h"
 #include "games.h"
+#include "jail.h"
 #include "layout.h"
+#include "loadout-hdd.h"
+#include "setup.h"
+#include "upgrade.h"
 #include "wire.h"
 
 #include <ctype.h>
@@ -24,6 +28,9 @@
 #define BYTES_PER_GB 1073741824ull
 #define RATE_AFTER_MICROSECONDS 2000000u
 #define DATA_IDLE_SECONDS 30
+// How long one turn at a block that is still coming takes, but for its last wait, before Loadout's requests get theirs.
+#define BLOCK_PAUSE_MS 500
+#define BLOCK_TURN_MICROSECONDS 2000000u
 
 // The HDLoader header: 1024 bytes, 1 MB + 4 KB into the main partition, where
 // Open PS2 Loader and other HDLoader tools look for it.
@@ -62,6 +69,13 @@ static int client = -1;
 static char partition_name[NAME_MAX_LENGTH + 1];
 static u64 total_bytes, received_bytes;
 static int receive_error;
+// The last end of an install waited DATA_IDLE_SECONDS for bytes that never came (install_data_quiet).
+static int data_quiet;
+static int last_whole;
+// The block being received, NULL between two, and the bytes of it that are here: a PC that pauses in the middle of one,
+// as for a file that comes from the cloud, goes on with it at its next bytes.
+static u8 *block;
+static u32 block_filled, block_wanted;
 // Set once the data connection is accepted: an install takes no second one.
 static int data_accepted;
 static u32 reported_mb;
@@ -72,7 +86,7 @@ static u8 header[HEADER_BYTES] __attribute__((aligned(64)));
 static struct disk_part plan[DISK_MAX_PARTS];
 static u32 plan_count;
 
-// The check: the PC sends one CRC-32C per MiB of the game after its last byte.
+// The PC sends one CRC-32C per MiB of the game after its last byte.
 static int checking;
 static u32 checksum_count;
 static u32 checksum_bytes_received;
@@ -155,10 +169,30 @@ static int is_driver_error(int result)
     return result < 0 && result > -4096;
 }
 
+// The driver refuses a part with -EINVAL when the partition list ends off a
+// 128 MB boundary (a tool that makes 8 MB partitions can leave it so): there is
+// no room at the end of the list, though a smaller part may still fit in a gap.
+static int no_room_as_enospc(int result)
+{
+    return result == -EINVAL ? -ENOSPC : result;
+}
+
+// Writes HEADER_BYTES at the header's place in an open main partition.
+static int write_header_area(int fd, const u8 *data)
+{
+    int result = fileXioLseek(fd, HEADER_OFFSET, SEEK_SET);
+    if (result >= 0)
+    {
+        result = fileXioWrite(fd, (void *)data, HEADER_BYTES);
+    }
+
+    return result < 0 ? result : result == HEADER_BYTES ? 0 : -EIO;
+}
+
 // Creates the main partition and its sub-partitions: each part takes
 // layout_choose's size, or one size smaller each time the disk has no room for
 // it. Returns the open partition or a negative errno.
-static int create_partitions(const char *name, u32 sectors)
+static int create_partitions(const char *name, u32 sectors, unsigned long long apa_end)
 {
     int max_part_sectors = fileXioDevctl("hdd0:", HDIOC_MAXSECTOR, NULL, 0, NULL, 0);
     if (is_driver_error(max_part_sectors) || max_part_sectors == 0)
@@ -172,7 +206,8 @@ static int create_partitions(const char *name, u32 sectors)
     {
         char path[64];
         snprintf(path, sizeof(path), "hdd0:%s,,,%s,HDL", name, layout_size_name(size));
-        fd = fileXioOpen(path, FIO_O_RDWR | FIO_O_CREAT);
+        // FIO_O_EXCL: a partition of the name the check before this didn't find is -EEXIST, never written over.
+        fd = no_room_as_enospc(fileXioOpen(path, FIO_O_RDWR | FIO_O_CREAT | FIO_O_EXCL));
         if (fd != -ENOSPC || size == 0)
         {
             break;
@@ -181,20 +216,35 @@ static int create_partitions(const char *name, u32 sectors)
         size--;
     }
 
+    if (fd == LOADOUT_HDD_CHANGE_HELD)
+    {
+        // The disk may take it the next time: then it is gone again at once, and nothing waits.
+        char path[48];
+        snprintf(path, sizeof(path), "hdd0:%s", name);
+        fd = loadout_hdd_undone(fd, fileXioRemove(path));
+    }
+
     if (fd < 0)
     {
         return fd;
     }
 
+    // A game removed from this place can have left its header behind. It is cleared before the sub-partitions are made:
+    // a power cut then leaves the old header under the new game's name only between the driver's making of the main
+    // partition and this write, milliseconds instead of the time all the pieces take. First the partition is seen to be
+    // within the limit, as nothing past it may be written.
+    static u8 zeros[HEADER_BYTES] __attribute__((aligned(64)));
+    int placed = jail_check_partition(fd, apa_end);
+    int status = placed < 0 ? placed : write_header_area(fd, zeros);
     u32 left = sectors - (layout_capacity(size, 0) < sectors ? layout_capacity(size, 0) : sectors);
-    int status = 0;
     for (int part = 1; left > 0 && status >= 0; part++)
     {
         size = layout_choose(left, (unsigned int)max_part_sectors, part);
         for (;;)
         {
             const char *size_name = layout_size_name(size);
-            status = fileXioIoctl2(fd, HIOCADDSUB, (void *)size_name, strlen(size_name) + 1, NULL, 0);
+            status = no_room_as_enospc(
+                fileXioIoctl2(fd, HIOCADDSUB, (void *)size_name, strlen(size_name) + 1, NULL, 0));
             if (status != -ENOSPC || size == 0)
             {
                 break;
@@ -211,11 +261,56 @@ static int create_partitions(const char *name, u32 sectors)
         fileXioClose(fd);
         char path[48];
         snprintf(path, sizeof(path), "hdd0:%s", name);
-        fileXioRemove(path);
-        return status;
+        status = loadout_hdd_undone(status, fileXioRemove(path));
+        // The driver's -EFBIG: more than 64 sub-partitions, as on a disk whose
+        // free space is in too many small pieces for this game.
+        return placed == 0 && status == -EFBIG ? -ENOSPC : status;
     }
 
     return fd;
+}
+
+// The driver can place a part past where new partitions must end (setup_apa_limit:
+// past an APA-Jail disk's APA area, over the partitions after it, or past the
+// 128 GiB Sony's software reads; apa_end 0: anywhere). The driver writes a part's
+// header, and the empty partitions that align it, before Loadout Bay can see
+// where the part went, so the game is checked before its partitions are made:
+// -EFBIG when its parts, the sizes create_partitions picks each added at the end
+// of the list, would end past apa_end. A part that goes into an empty partition
+// instead only ends the list sooner.
+static int check_room_in_apa_area(u32 sectors, unsigned long long apa_end)
+{
+    if (apa_end == 0)
+    {
+        return 0;
+    }
+
+    int max_part_sectors = fileXioDevctl("hdd0:", HDIOC_MAXSECTOR, NULL, 0, NULL, 0);
+    if (is_driver_error(max_part_sectors) || max_part_sectors == 0)
+    {
+        return -EIO;
+    }
+
+    // The list runs from sector 0, empty partitions, sub-partitions and the holes a repair
+    // (PART_REPAIR) or another tool left included.
+    struct jail_room room;
+    int status = jail_walk(0, &room);
+    if (status < 0)
+    {
+        return status;
+    }
+
+    unsigned long long end = room.end;
+    u32 left = sectors;
+    for (int part = 0; part == 0 || left > 0; part++)
+    {
+        int size = layout_choose(left, (unsigned int)max_part_sectors, part);
+        u32 capacity = layout_capacity(size, part);
+        end = jail_append(end, (unsigned long long)capacity * 4 + layout_reserved_sectors(part));
+        left -= capacity < left ? capacity : left;
+    }
+
+    return end > apa_end ? -EFBIG : 0;
 }
 
 // Fills the header and the write plan from the partitions as the driver made
@@ -227,7 +322,7 @@ static int plan_parts(int fd, const struct install_game *game, struct disk_part 
     int subs = fileXioIoctl2(fd, HIOCNSUB, NULL, 0, NULL, 0);
     if (subs < 0 || subs + 1 > DISK_MAX_PARTS)
     {
-        return subs < 0 ? subs : -EFBIG;
+        return subs < 0 ? subs : -ENOSPC;
     }
 
     memset(header, 0, sizeof(header));
@@ -272,18 +367,6 @@ static int plan_parts(int fd, const struct install_game *game, struct disk_part 
     return placed == sectors ? 0 : -ENOSPC;
 }
 
-// Writes HEADER_BYTES at the header's place in an open main partition.
-static int write_header_area(int fd, const u8 *data)
-{
-    int result = fileXioLseek(fd, HEADER_OFFSET, SEEK_SET);
-    if (result >= 0)
-    {
-        result = fileXioWrite(fd, (void *)data, HEADER_BYTES);
-    }
-
-    return result < 0 ? result : result == HEADER_BYTES ? 0 : -EIO;
-}
-
 // A connection left waiting from before this install would otherwise be taken for its data.
 static void refuse_waiting_connections(void)
 {
@@ -321,7 +404,7 @@ static int remove_partition(const char *name)
 // games_check_new then refuses the install.
 static int remove_unfinished_copies(const char *disc_id)
 {
-    char names[4][GAMES_PARTITION_NAME_MAX + 1];
+    char names[4][PARTS_NAME_BYTES];
     int count = games_find(disc_id, names, 4);
     for (int i = 0; i < count; i++)
     {
@@ -335,14 +418,26 @@ static int remove_unfinished_copies(const char *disc_id)
     return count < 0 ? count : 0;
 }
 
-static void close_install(void)
+// Ends the data connection. A block cut short is not written, as without its last bytes the game is incomplete anyway: its
+// buffer goes back empty, or the writer would be waited for without end (disk_drain).
+static void close_client(void)
 {
+    if (block != NULL)
+    {
+        disk_submit(block, 0);
+        block = NULL;
+    }
+
     if (client >= 0)
     {
         lwip_close(client);
         client = -1;
     }
+}
 
+static void close_install(void)
+{
+    close_client();
     if (partition >= 0)
     {
         disk_stop();
@@ -374,9 +469,10 @@ int install_begin(const struct install_game *game, char *name, u32 *parts)
 
     u64 bytes = sectors * CD_SECTOR_BYTES;
     u32 blocks = (u32)((bytes + INSTALL_CHECK_BLOCK_BYTES - 1) / INSTALL_CHECK_BLOCK_BYTES);
+    // No PS2 disc is near the 16 GiB the check covers, so such a request cannot be a game.
     if ((game->flags & INSTALL_FLAG_CHECK) != 0 && blocks > INSTALL_MAX_CHECKSUMS)
     {
-        return -EFBIG;
+        return -EINVAL;
     }
 
     make_name(game, partition_name);
@@ -391,7 +487,22 @@ int install_begin(const struct install_game *game, char *name, u32 *parts)
         return status;
     }
 
-    partition = create_partitions(partition_name, (u32)sectors);
+    // Where new partitions must end, read only: an APA-Jail disk's APA area, and
+    // 128 GiB on a disk Sony's 28-bit software reads. With an APA-Jail mark but no
+    // APA area to read, no place is known to be safe (-EFBIG).
+    unsigned long long apa_end;
+    status = setup_apa_limit(&apa_end, NULL);
+    if (status >= 0)
+    {
+        status = check_room_in_apa_area((u32)sectors, apa_end);
+    }
+
+    if (status < 0)
+    {
+        return status;
+    }
+
+    partition = create_partitions(partition_name, (u32)sectors, apa_end);
     if (partition < 0)
     {
         status = partition;
@@ -399,14 +510,12 @@ int install_begin(const struct install_game *game, char *name, u32 *parts)
         return status;
     }
 
-    status = plan_parts(partition, game, plan, parts);
-    plan_count = *parts;
-    // A game removed from this place can have left its header behind. It is
-    // cleared now, so the partition never shows a header until this one is written.
-    static u8 zeros[HEADER_BYTES] __attribute__((aligned(64)));
+    // Past that end, the game is removed below like any install that fails here.
+    status = jail_check_partition(partition, apa_end);
     if (status == 0)
     {
-        status = write_header_area(partition, zeros);
+        status = plan_parts(partition, game, plan, parts);
+        plan_count = *parts;
     }
 
     if (status == 0)
@@ -488,18 +597,17 @@ static void report_progress(status_report report)
     report(STATUS_INSTALLING, format_progress(detail, sizeof(detail), mb, rate), permille(mb));
 }
 
-static void close_client(void)
-{
-    lwip_close(client);
-    client = -1;
-}
-
 // After the game's last byte come its checksums, when the install is checked.
 static int receive_checksums(void)
 {
     u32 want = checksum_count * 4 - checksum_bytes_received;
-    int count = lwip_recv(client, (u8 *)checksums + checksum_bytes_received, (int)want, 0);
-    if (count <= 0)
+    int count = wire_receive_some(client, (u8 *)checksums + checksum_bytes_received, (int)want, 0);
+    if (count == 0)
+    {
+        return 0;
+    }
+
+    if (count < 0)
     {
         close_client();
         return -1;
@@ -518,8 +626,10 @@ static int receive_checksums(void)
 // Receives one block and queues it for the disk. A block is taken whole, as
 // in the speed test: one select per block keeps the receive rate up, and the
 // PC never holds the data back while it waits for a control reply, so a
-// control request waits at most one block. Returns -1 once the data
-// connection is closed.
+// control request waits at most one block. A PC that stops in the middle of one
+// keeps it: after BLOCK_TURN_MICROSECONDS the turn ends, so Loadout's requests are still
+// answered, and a PC that says nothing on either connection is found gone by
+// the wait for both (control.c). Returns -1 once the data connection is closed.
 static int receive_some(void)
 {
     if (received_bytes >= total_bytes)
@@ -529,24 +639,34 @@ static int receive_some(void)
 
     u64 left = total_bytes - received_bytes;
     u32 want = left < DISK_CHUNK_BYTES ? (u32)left : DISK_CHUNK_BYTES;
-    u8 *block = disk_next_buffer();
-    u32 filled = 0;
-    while (filled < want)
+    if (block == NULL)
     {
-        int count = lwip_recv(client, block + filled, (int)(want - filled), 0);
-        if (count <= 0)
+        block = disk_next_buffer();
+        block_filled = 0;
+        block_wanted = want;
+    }
+
+    u64 turn = bench_now_microseconds();
+    while (block_filled < block_wanted)
+    {
+        int count = wire_receive_some(client, block + block_filled, (int)(block_wanted - block_filled), BLOCK_PAUSE_MS);
+        if (count < 0)
         {
-            // A block cut short is not written: without its last bytes the game is incomplete anyway.
-            disk_submit(block, 0);
             close_client();
             return -1;
         }
 
-        filled += (u32)count;
+        block_filled += (u32)count;
         received_bytes += (u64)count;
+        if (block_filled < block_wanted && bench_now_microseconds() - turn >= BLOCK_TURN_MICROSECONDS)
+        {
+            return 0;
+        }
     }
 
-    receive_error = disk_submit(block, filled);
+    u8 *whole = block;
+    block = NULL;
+    receive_error = disk_submit(whole, block_filled);
 
     // Every byte is here and no checksums follow, or the disk failed: nothing more is read.
     if ((received_bytes >= total_bytes && !checking) || receive_error != 0)
@@ -728,13 +848,15 @@ static int check_chunk(status_report report, u32 *bad_block)
     return 0;
 }
 
-// The whole check at once, for INSTALL_END.
+// The whole check at once, for INSTALL_END: minutes for a big game, each chunk progress for Loadout Bay's watchdog
+// (upgrade.h).
 static int check_copy(status_report report, u32 *bad_block)
 {
     check_start();
     int status;
     while ((status = check_chunk(report, bad_block)) == 0)
     {
+        upgrade_progress();
     }
 
     check.running = 0;
@@ -746,14 +868,13 @@ static int check_copy(status_report report, u32 *bad_block)
 static int finish_data(status_report report)
 {
     // The PC sends INSTALL_END (or INSTALL_FINISH) after its last byte, which may still be on its way.
+    data_quiet = 0;
     while (client >= 0)
     {
-        fd_set readable;
-        FD_ZERO(&readable);
-        FD_SET(client, &readable);
-        struct timeval wait = {DATA_IDLE_SECONDS, 0};
-        if (lwip_select(client + 1, &readable, NULL, NULL, &wait) <= 0)
+        int waited = wire_wait(client, DATA_IDLE_SECONDS * 1000);
+        if (waited <= 0)
         {
+            data_quiet = waited == 0;
             break;
         }
 
@@ -761,12 +882,7 @@ static int finish_data(status_report report)
         report_progress(report);
     }
 
-    if (client >= 0)
-    {
-        lwip_close(client);
-        client = -1;
-    }
-
+    close_client();
     report(STATUS_FINISHING, NULL, STATUS_NO_PROGRESS);
     int status = disk_stop();
     if (status == 0 && receive_error != 0)
@@ -800,6 +916,7 @@ static int complete_install(int status, int skipped, status_report report, int *
     fileXioClose(partition);
     partition = -1;
     active = 0;
+    last_whole = status == 0;
     // A game without its header is no use to anyone, so the disk never keeps one.
     if (status != 0)
     {
@@ -812,6 +929,11 @@ static int complete_install(int status, int skipped, status_report report, int *
     report(status == 0 ? STATUS_INSTALLED : status == -EILSEQ ? STATUS_CHECK_FAILED : STATUS_INSTALL_FAILED, detail,
            STATUS_NO_PROGRESS);
     return status;
+}
+
+int install_last_whole(void)
+{
+    return last_whole;
 }
 
 int install_end(status_report report, u32 *bad_block, int *removed)
@@ -860,6 +982,13 @@ int install_finish(status_report report, int *check_started, int *removed)
     }
 
     return complete_install(status, 0, report, removed);
+}
+
+int install_data_quiet(void)
+{
+    int quiet = data_quiet;
+    data_quiet = 0;
+    return quiet;
 }
 
 int install_checking(void)
@@ -972,10 +1101,9 @@ int install_read_sectors(const char *name, u32 sub, u32 sector, u32 sectors, u8 
         return -EINVAL;
     }
 
-    // Only a game partition, found by name the way READ_ENTRY finds one.
-    static u8 entry[GAMES_ENTRY_BYTES];
-    int status = games_read(name, entry);
-    if (status < 0 && status != -EIO)
+    // Only a game partition, found by name the way READ_ENTRY finds one, whether its header can be read or not.
+    int status = games_there(name);
+    if (status < 0)
     {
         return status;
     }
@@ -1010,9 +1138,8 @@ int install_checksum_sectors(const char *name, u32 sub, u32 sector, u32 sectors,
         return -EINVAL;
     }
 
-    static u8 entry[GAMES_ENTRY_BYTES];
-    int status = games_read(name, entry);
-    if (status < 0 && status != -EIO)
+    int status = games_there(name);
+    if (status < 0)
     {
         return status;
     }
@@ -1034,6 +1161,9 @@ int install_checksum_sectors(const char *name, u32 sub, u32 sector, u32 sectors,
         if (status >= 0)
         {
             sum = crc_update(sum, read_back, step * DISK_SECTOR_BYTES);
+            // Each chunk read moves the count on: progress for Loadout Bay's watchdog (upgrade.h), as a part's sum can
+            // take minutes.
+            upgrade_progress();
         }
 
         done += step;

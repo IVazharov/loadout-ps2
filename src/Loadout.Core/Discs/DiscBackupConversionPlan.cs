@@ -11,6 +11,9 @@ public enum ConversionSkip
 
     /// <summary>It is being backed up, converted, or waits to be converted.</summary>
     Busy,
+
+    /// <summary>Its image is one file larger than its drive's file system holds.</summary>
+    TooLarge,
 }
 
 /// <summary>A picked copy a conversion leaves out, and why.</summary>
@@ -24,9 +27,10 @@ public sealed record DiscBackupConversionPlan(IReadOnlyList<DiscBackup> Convert,
 {
     /// <summary>
     /// Plans Convert to CHD (<paramref name="toChd"/>) or Convert to ISO/BIN for the picked copies. <paramref name="busy"/>
-    /// says whether a copy is being backed up or converted, or waits to be.
+    /// says whether a copy is being backed up or converted, or waits to be; <paramref name="tooLarge"/> whether a new file of so many bytes is
+    /// more than the drive can hold in one, left out where that isn't asked.
     /// </summary>
-    public static DiscBackupConversionPlan For(IEnumerable<DiscBackup> picked, bool toChd, Func<DiscBackup, bool> busy)
+    public static DiscBackupConversionPlan For(IEnumerable<DiscBackup> picked, bool toChd, Func<DiscBackup, bool> busy, Func<long, bool>? tooLarge = null)
     {
         ArgumentNullException.ThrowIfNull(picked);
         ArgumentNullException.ThrowIfNull(busy);
@@ -38,6 +42,7 @@ public sealed record DiscBackupConversionPlan(IReadOnlyList<DiscBackup> Convert,
             var why = backup.Result == DiscBackupResult.Incomplete ? ConversionSkip.Incomplete
                 : !CanTake(backup, toChd) ? ConversionSkip.AlreadyThere
                 : busy(backup) ? ConversionSkip.Busy
+                : !toChd && tooLarge?.Invoke(BytesFor(backup, toChd)) == true ? ConversionSkip.TooLarge
                 : (ConversionSkip?)null;
             if (why is { } skip)
             {

@@ -1,4 +1,5 @@
 using Loadout.Images;
+using Loadout.Persistence;
 
 namespace Loadout.Discs;
 
@@ -59,10 +60,10 @@ public static class DiscBackupCompressor
         if (!back.SameAs(expected))
         {
             TryDelete(files.ChdPart);
-            throw new InvalidDataException($"The chd of {files.Name} did not read back the same as the copy, so the copy is kept as it is.");
+            throw new InvalidDataException($"The CHD of {files.Name} did not read back the same as the copy, so the copy is kept as it is.");
         }
 
-        File.Move(files.ChdPart, files.Chd, overwrite: true);
+        PutInPlace.Move(files.ChdPart, files.Chd);
         progress?.Report(1);
         return new DiscBackupCompression(image.Length, length);
     }

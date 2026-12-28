@@ -3,6 +3,7 @@ using Loadout.Artwork;
 using Loadout.Core;
 using Loadout.Images;
 using Loadout.Library;
+using Loadout.Persistence;
 
 namespace Loadout.Bay;
 
@@ -17,12 +18,33 @@ public enum BayInstallOutcome
     Failed,
     Cancelled,
     NotRun,
+
+    /// <summary>Installing to a drive: the game is larger than its file system allows in one file (FAT32: 4 GB).</summary>
+    TooLargeForFileSystem,
 }
 
 public sealed record BayQueueResult(QueuePreviewItem Item, BayInstallOutcome Outcome, string Message)
 {
     /// <summary>True for a game installed with artwork asked for, when the PS2 ended up with none of it.</summary>
     public bool ArtworkMissing { get; init; }
+
+    /// <summary>For a game installed with artwork asked for: the bytes of its pictures that found no room in OPL's partition; 0 for none.</summary>
+    public long ArtworkNoRoom { get; init; }
+
+    /// <summary>
+    /// Why it has none, for the Detail column, where that is more than that none was found: the website wasn't reached, or the PS2 or the drive took
+    /// none; null else.
+    /// </summary>
+    public string? ArtworkWhy { get; init; }
+
+    /// <summary>True where that waits until it is known which partition OPL uses (<see cref="LoadoutBayException.WaitsForOpl"/>): a step before anything else.</summary>
+    public bool ArtworkWaitsForOpl { get; init; }
+
+    /// <summary>
+    /// For a game installed with a memory card asked for, when it got no new one: why, its sentence as its message has it; null
+    /// otherwise. The page says it in the game's row, and in its result's headline and under it.
+    /// </summary>
+    public InstallCardLeft? CardLeftOut { get; init; }
 
     /// <summary>The partition the game was installed as, for a game installed.</summary>
     public string? PartitionName { get; init; }
@@ -92,7 +114,9 @@ public sealed record BayQueueRun(IReadOnlyList<BayQueueResult> Results, BayLibra
 /// removed from the PS2 by Loadout Bay. Cancelling leaves the rest of the queue unrun. With <c>checkCopies</c>, Loadout Bay
 /// reads each game back and compares it before the game counts as installed. With <c>memoryCards</c>,
 /// each game installed gets the memory card its plan names (<see cref="BayMemoryCards"/>); a card that
-/// cannot be made is reported in the game's result and does not undo the install. With <c>artwork</c>,
+/// cannot be made is reported in the game's result and does not undo the install. With <c>backUpReplaced</c>, a card the
+/// user chose to replace is backed up on this PC first (<see cref="BayMemoryCards.BackUpReplaced"/>); one whose backup fails
+/// is left as it was, which the game's result says, and the queue goes on, as does one where the new card has no room in its place. With <c>artwork</c>,
 /// each game installed gets its files from that cache, unless OPL's ART folder already has them; missing
 /// or refused artwork is reported in the same way. It is downloaded before this runs, as a connection
 /// left idle while it downloads would be closed. With <c>open</c>, a game's sectors come from it instead of its
@@ -131,13 +155,33 @@ public static class BayQueueInstaller
         IProgress<BayQueueResult>? finished = null,
         Func<QueuePreviewItem, Stream>? open = null,
         BayCheckSkip? checkSkip = null,
+        Func<string, byte[], CancellationToken, Task<WholeCardRecord?>>? backUpReplaced = null,
+        ListedPs2? ps2 = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(items);
         using var bay = await LoadoutBayClient.ConnectAsync(host, port, cancellationToken).ConfigureAwait(false);
+        if (ps2 is not null)
+        {
+            await ps2.CheckAsync(bay, host, cancellationToken).ConfigureAwait(false);
+        }
+
         if (!bay.Hello.HasHardDisk)
         {
-            throw new LoadoutBayException(BayWire.DescribeStatus(BayWire.StatusNoDevice), BayWire.StatusNoDevice);
+            throw new LoadoutBayException(BayWire.NoHardDiskForGames, BayWire.StatusNoDevice);
+        }
+
+        if (memoryCards?.Ps2 is { } asked)
+        {
+            // The yes to empty cards, or to keep those there, was given for one PS2's cards.
+            try
+            {
+                await asked.CheckAsync(bay, host, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OtherPs2Exception ex)
+            {
+                throw new LoadoutBayException(ex.Headline + ". The memory cards Loadout asked about " + (ex.Told ? "are" : "may be") + " another PS2's, so nothing was installed. Choose Install again.", inner: ex);
+            }
         }
 
         // Read fresh, so a game installed since the last Connect is not sent twice.
@@ -154,9 +198,52 @@ public static class BayQueueInstaller
         var space = await bay.GetFreeSpaceAsync(cancellationToken).ConfigureAwait(false);
         var results = new List<BayQueueResult>();
         var cardsMade = new HashSet<string>(StringComparer.Ordinal);
-        HashSet<string>? artOnPs2 = null;
+        Dictionary<string, long>? artOnPs2 = null;
         var connected = true;
         var lostAGame = false;
+        // Where new partitions must end, asked once a run, at the first game it may keep out: the free space counts only
+        // the room within it, so a game the free space can't hold, or one Loadout Bay refuses past it, is told by cause.
+        var limitAsked = false;
+        BayDiskLimit? limit = null;
+        async Task<BayDiskLimit?> LimitAsync()
+        {
+            if (!limitAsked)
+            {
+                limitAsked = true;
+                try
+                {
+                    limit = BayDiskLimit.OnDisk((await BayLibrary.ConsoleInfoAsync(bay, CancellationToken.None).ConfigureAwait(false))?.Limit, space);
+                }
+                catch (LoadoutBayException)
+                {
+                    // The connection went while asking: the next request finds that out, and the words stay plain.
+                }
+            }
+
+            return limit;
+        }
+
+        // How OPL's cards are used, asked once a run too, at the first game that finds no room for its card: every game's settings are read for that.
+        var useAsked = false;
+        OplCardsInUse? cardsInUse = null;
+        async Task<OplCardsInUse?> UseAsync(IReadOnlyList<MemoryCardPlan> plans)
+        {
+            if (!useAsked)
+            {
+                useAsked = true;
+                try
+                {
+                    cardsInUse = await BayMemoryCards.ReadUseAsync(bay, plans, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (LoadoutBayException)
+                {
+                    // The connection went while asking, as above.
+                }
+            }
+
+            return cardsInUse;
+        }
+
         void Add(BayQueueResult result)
         {
             results.Add(result);
@@ -193,7 +280,9 @@ public static class BayQueueInstaller
             var needed = (ulong)request.TotalBytes / FreeSpace.ApaSectorSizeBytes;
             if (!replacing && needed > space.FreeSectors)
             {
-                Add(new BayQueueResult(item, BayInstallOutcome.DoesNotFit, Name(item) + " was skipped: it needs " + Gb(needed * FreeSpace.ApaSectorSizeBytes) + " GB and the PS2 has " + Gb(space.FreeBytes) + " GB free."));
+                var why = (await LimitAsync().ConfigureAwait(false))?.TooLarge
+                    ?? "it needs " + Gb(needed * FreeSpace.ApaSectorSizeBytes) + " GB and the PS2 has " + Gb(space.FreeBytes) + " GB free.";
+                Add(new BayQueueResult(item, BayInstallOutcome.DoesNotFit, Name(item) + " was skipped: " + why));
                 continue;
             }
 
@@ -206,36 +295,89 @@ public static class BayQueueInstaller
                 onPs2[request.DiscId] = new InstalledGameRow(start.PartitionName, request.Title, request.DiscId, 0, 0, 0, 0, 0);
                 var message = Name(item) + " was installed as " + start.PartitionName + "."
                     + (start.CheckSkipped ? " It was not checked: its check was skipped." : string.Empty);
+                InstallCardLeft? cardLeftOut = null;
                 if (memoryCards?.Plans.FirstOrDefault(plan => plan.DiscId == request.DiscId) is { } plan)
                 {
+                    (WholeCardRecord Backup, bool Sure)? oldGone = null;
                     try
                     {
                         message += " " + await BayMemoryCards.GiveCardAsync(
-                            bay, plan, memoryCards.SizeMegabytes, memoryCards.ReplaceExisting, cardsMade, DateTimeOffset.Now, CancellationToken.None).ConfigureAwait(false);
+                            bay, plan, memoryCards.SizeMegabytes, memoryCards.ReplaceExisting, cardsMade, DateTimeOffset.Now, backUpReplaced, (backup, sure) => oldGone = (backup, sure), memoryCards.KeptForRoom.Contains(plan.Card), CancellationToken.None).ConfigureAwait(false);
                     }
                     catch (LoadoutBayException ex)
                     {
-                        message += " Its memory card could not be made: " + ex.Message;
+                        var full = ex is { Status: BayWire.StatusNoSpace } and not MemoryCardInPiecesException;
+                        var fits = full ? await SmallestCardFitsAsync(bay, memoryCards.SizeMegabytes).ConfigureAwait(false) : null;
+                        var use = full && fits != true ? await UseAsync(memoryCards.Plans).ConfigureAwait(false) : null;
+
+                        // The tab is named, and opened, for a card no game uses: only where there is one.
+                        var opens = use is { Unused: > 0 };
+
+                        // Its old card was deleted to make room for the new one, or may have been, and only the result can say where it is now.
+                        var backup = oldGone is { } old ? Cards.CardTexts.InstallOldCardKept(old.Backup, tabSaid: opens, old.Sure) : null;
+                        var tail = backup is null ? string.Empty : " " + backup;
+                        if (full)
+                        {
+                            var room = Cards.CardTexts.InstallNoRoomForCard(memoryCards.SizeMegabytes, use, fits);
+                            var row = Cards.CardTexts.InstallGotNoCard(memoryCards.SizeMegabytes, fits)
+                                + (oldGone is { } kept ? " " + Cards.CardTexts.InstallOldCardKept(kept.Backup, tabSaid: false, kept.Sure) : string.Empty);
+                            cardLeftOut = new InstallCardLeft(fits == true ? InstallCardWhy.SmallerFits : InstallCardWhy.NoRoom, InstallCardHas.None, row)
+                            {
+                                SizeMb = memoryCards.SizeMegabytes,
+                                Room = room,
+                                Grows = fits == true ? null : Cards.CardTexts.InstallNoRoomForCard(memoryCards.SizeMegabytes, use, fits, bigger: true),
+                                OpensCards = opens,
+                                OldGone = backup,
+                            };
+                        }
+                        else
+                        {
+                            // Its old card is gone for sure only once its delete was answered, or where it had none.
+                            var none = plan.State != MemoryCardState.CardThere || oldGone is { Sure: true } || ex is MemoryCardInPiecesException;
+                            cardLeftOut = new InstallCardLeft(InstallCardWhy.Other, none ? InstallCardHas.None : InstallCardHas.NotKnown, "Its memory card could not be made: " + ex.Message + tail) { OldGone = backup };
+                        }
+
                         connected = ex.Status != 0;
                     }
+                    catch (MemoryCardKeptException ex)
+                    {
+                        // No room for the new card, so the old one, with its saves, is the game's.
+                        cardLeftOut = new InstallCardLeft(InstallCardWhy.OldStays, InstallCardHas.Old, ex.Message) { SizeMb = memoryCards.SizeMegabytes, Room = ex.Message };
+                    }
+                    catch (MemoryCardBackupException ex)
+                    {
+                        // The card stays as it was, with its saves; the queue goes on. Settings' "Saves" row is where
+                        // the folder is chosen.
+                        cardLeftOut = new InstallCardLeft(InstallCardWhy.Other, InstallCardHas.Old, "It keeps its old memory card, as Loadout couldn't back that card up to this PC first ("
+                            + ex.Message.TrimEnd('.') + "). Check the saves backups folder in Settings.");
+                    }
+
+                    message += cardLeftOut is null ? string.Empty : " " + cardLeftOut.Row;
                 }
 
                 var artworkMissing = false;
+                var artworkNoRoom = 0L;
+                string? artworkWhy = null;
+                var artworkWaits = false;
                 if (artwork is not null && connected)
                 {
                     string note;
-                    (note, artworkMissing, artOnPs2, connected) = await SendArtworkAsync(bay, item, artwork, artOnPs2).ConfigureAwait(false);
+                    (note, artworkMissing, artworkNoRoom, artworkWhy, artworkWaits, artOnPs2, connected) = await SendArtworkAsync(bay, item, artwork.For(ps2?.ConsoleKey), artOnPs2).ConfigureAwait(false);
                     message += " " + note;
                 }
 
                 Add(new BayQueueResult(item, BayInstallOutcome.Installed, message)
                 {
                     ArtworkMissing = artworkMissing,
+                    ArtworkNoRoom = artworkNoRoom,
+                    ArtworkWhy = artworkWhy,
+                    ArtworkWaitsForOpl = artworkWaits,
+                    CardLeftOut = cardLeftOut,
                     PartitionName = start.PartitionName,
                     CheckSkipped = start.CheckSkipped,
                 });
             }
-            catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested || ex is BayInstallCancelledException)
             {
                 // Cancelled before Loadout Bay began, nothing was copied. Otherwise it removed the copy, or says it could not.
                 var left = ex is BayInstallCancelledException { PartialCopyRemoved: false };
@@ -254,9 +396,11 @@ public static class BayQueueInstaller
                     BayWire.StatusCopyDiffers => BayInstallOutcome.CheckFailed,
                     _ => BayInstallOutcome.Failed,
                 };
-                // A game that was sent and failed its check was not skipped.
+                // A game that was sent and failed its check was not skipped. A game past where new partitions must end
+                // is told by the cause: an APA-Jail disk's area, or the 128 GB Sony's software reads.
                 var verb = outcome is BayInstallOutcome.Failed or BayInstallOutcome.CheckFailed ? " failed: " : " was skipped: ";
-                Add(new BayQueueResult(item, outcome, Name(item) + verb + ex.Message)
+                var why = ex.Status == BayWire.StatusTooLarge ? (await LimitAsync().ConfigureAwait(false))?.TooLarge ?? ex.Message : ex.Message;
+                Add(new BayQueueResult(item, outcome, Name(item) + verb + why)
                 {
                     PartialCopyLeft = ex.PartialCopyLeft,
                 });
@@ -265,7 +409,7 @@ public static class BayQueueInstaller
                 connected = ex.Status != 0;
                 lostAGame |= !connected;
             }
-            catch (IOException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 Add(new BayQueueResult(item, BayInstallOutcome.Failed, Name(item) + " failed: its image could not be read. " + ex.Message));
             }
@@ -295,7 +439,7 @@ public static class BayQueueInstaller
             // With the memory cards, as Connect reads them: without, the column went blank until the next Connect.
             var games = await bay.ListGamesAsync(CancellationToken.None).ConfigureAwait(false);
             var library = await BayLibrary.WithMemoryCardsAsync(bay, space, games, CancellationToken.None).ConfigureAwait(false);
-            return new BayQueueRun(results, library) { LostConnection = lost };
+            return new BayQueueRun(results, await library.WithPs2Async(bay, host, CancellationToken.None).ConfigureAwait(false)) { LostConnection = lost };
         }
         catch (LoadoutBayException)
         {
@@ -303,46 +447,66 @@ public static class BayQueueInstaller
         }
     }
 
-    // Not cancellable, like the memory card: the game is on the PS2 by now, and this is small.
-    private static async Task<(string Note, bool Missing, HashSet<string>? OnPs2, bool Connected)> SendArtworkAsync(
-        LoadoutBayClient bay,
-        QueuePreviewItem item,
-        ArtworkCache artwork,
-        HashSet<string>? onPs2)
+    // Whether a card of the smallest size fits in OPL's partition where one of this size didn't; null when that can't be told.
+    private static async Task<bool?> SmallestCardFitsAsync(LoadoutBayClient bay, int sizeMegabytes)
     {
-        if (!DiscId.TryParse(item.DiscId, out var discId))
+        if (sizeMegabytes <= MemoryCardBatch.SmallestMb)
         {
-            return ("It has no disc ID to find artwork by.", true, onPs2, true);
+            return false;
         }
 
         try
         {
-            onPs2 ??= (await bay.ListFilesAsync(BayFolder.Art, CancellationToken.None).ConfigureAwait(false)).Select(file => file.Name).ToHashSet(StringComparer.Ordinal);
+            return MemoryCardBatch.OneFits(await bay.GetOplFreeBytesAsync(CancellationToken.None).ConfigureAwait(false));
+        }
+        catch (LoadoutBayException)
+        {
+            return null;
+        }
+    }
+
+    // Not cancellable, like the memory card: the game is on the PS2 by now, and this is small.
+    private static async Task<(string Note, bool Missing, long NoRoom, string? Why, bool Waits, Dictionary<string, long>? OnPs2, bool Connected)> SendArtworkAsync(
+        LoadoutBayClient bay,
+        QueuePreviewItem item,
+        ArtworkCache artwork,
+        Dictionary<string, long>? onPs2)
+    {
+        if (!DiscId.TryParse(item.DiscId, out var discId))
+        {
+            return ("It has no disc ID to find artwork by.", true, 0, null, false, onPs2, true);
+        }
+
+        try
+        {
+            await bay.ThrowIfOplWaitsAsync().ConfigureAwait(false);
+            onPs2 ??= await BayArtwork.ListAsync(bay, CancellationToken.None).ConfigureAwait(false);
             var result = await BayArtwork.SendGameAsync(bay, new ArtworkGame(discId, item.DetectedTitle), artwork, onPs2, CancellationToken.None).ConfigureAwait(false);
             if (result.Plan.WithoutArt.Count > 0)
             {
-                return ("No artwork could be downloaded for it.", true, onPs2, true);
+                return ("No artwork could be downloaded for it.", true, 0, null, false, onPs2, true);
             }
 
-            var note = string.Create(CultureInfo.CurrentCulture, $"Its artwork was sent: {result.Sent.Count} of {result.Plan.ToSend.Count} files");
-            note += result.Plan.AlreadyOnPs2 > 0 ? string.Create(CultureInfo.CurrentCulture, $", {result.Plan.AlreadyOnPs2} already on the PS2.") : ".";
+            var note = string.Create(CultureInfo.InvariantCulture, $"Its artwork was sent: {result.Sent.Count} of {result.Plan.ToSend.Count} files");
+            note += result.Plan.AlreadyOnPs2 > 0 ? string.Create(CultureInfo.InvariantCulture, $", {result.Plan.AlreadyOnPs2} already on the PS2.") : ".";
             if (result.Failed.Count > 0)
             {
                 note += " Refused: " + string.Join("; ", result.Failed.Select(failure => failure.File.RemoteName + ": " + failure.Reason));
             }
 
-            return (note, result.Sent.Count == 0 && result.Plan.AlreadyOnPs2 == 0, onPs2, true);
+            var none = result.Sent.Count == 0 && result.Plan.AlreadyOnPs2 == 0;
+            return (note, none, result.NoRoomBytes, none && result.Failed.Count > 0 ? Artwork.ArtworkTexts.NotThere("sent", result.Failed[0].StaysFirst ?? result.Failed[0].Reason) : null, false, onPs2, true);
         }
         catch (LoadoutBayException ex)
         {
-            return ("Its artwork could not be sent: " + ex.Message, true, onPs2, ex.Status != 0);
+            return ("Its artwork could not be sent: " + ex.Message, true, 0, Artwork.ArtworkTexts.NotThere("sent", ex.Message), ex.WaitsForOpl, onPs2, ex.Status != 0);
         }
     }
 
     private static string Name(QueuePreviewItem item) =>
         string.IsNullOrWhiteSpace(item.DetectedTitle) ? Path.GetFileName(item.SourceFile) : item.DetectedTitle;
 
-    private static string Gb(ulong bytes) => (bytes / (double)(1L << 30)).ToString("0.0", CultureInfo.CurrentCulture);
+    private static string Gb(ulong bytes) => (bytes / (double)(1L << 30)).ToString("0.0", CultureInfo.InvariantCulture);
 
     // Reports straight away, on whichever thread the install reports from.
     private sealed class Relay(Action<BayInstallStatus> report) : IProgress<BayInstallStatus>

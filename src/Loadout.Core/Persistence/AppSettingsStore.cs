@@ -41,6 +41,46 @@ public sealed record AppSettings(
     /// </summary>
     public bool ResumeConversions { get; init; } = true;
 
+    /// <summary>
+    /// Whether Loadout connects to the PS2 at <see cref="Ps2Host"/> as it starts. Off from the start; it never looks on the network for a PS2
+    /// that doesn't answer there.
+    /// </summary>
+    public bool ConnectAtStart { get; init; }
+
+    /// <summary>
+    /// The console key of the PS2 picked, which was at <see cref="Ps2Host"/> last; null for whichever PS2 answers there, as once an address
+    /// was typed or taken from a search, until the next Connect. It counts only with the address it was kept with: one that an older Loadout
+    /// wrote since is of any PS2.
+    /// </summary>
+    public string? Ps2Key { get; init; }
+
+    /// <summary>Where Backups on this PC keeps saves and whole cards: null for the default, <see cref="DefaultSavesFolder"/>.</summary>
+    public string? SavesFolder { get; init; }
+
+    /// <summary>
+    /// <c>Documents\PS2 Saves</c>, in the user's Documents wherever Windows keeps it (moved to another drive or a server),
+    /// even while it can't be reached, so a backup that can't be written there fails rather than going elsewhere.
+    /// </summary>
+    public static string DefaultSavesFolder =>
+        Path.Combine(UserFolders.Documents, "PS2 Saves");
+
+    /// <summary>The saves folder chosen in Settings, else <see cref="DefaultSavesFolder"/>.</summary>
+    public string SavesFolderOrDefault() => SavesFolder ?? DefaultSavesFolder;
+
+    /// <summary>
+    /// Where Loadout keeps its copies of what it deletes and replaces on the PS2 (<see cref="Files.PcCopies"/>) and of the
+    /// PS2's settings files (<see cref="Setup.SetupCopies"/>): null for the default, <see cref="DefaultFilesFolder"/>. Copies
+    /// made before a change of folder stay where they are, and are still found.
+    /// </summary>
+    public string? FilesFolder { get; init; }
+
+    /// <summary><c>Documents\PS2 Files</c>, in the user's Documents as <see cref="DefaultSavesFolder"/> is.</summary>
+    public static string DefaultFilesFolder =>
+        Path.Combine(UserFolders.Documents, "PS2 Files");
+
+    /// <summary>The files backups folder chosen in Settings, else <see cref="DefaultFilesFolder"/>.</summary>
+    public string FilesFolderOrDefault() => FilesFolder ?? DefaultFilesFolder;
+
     /// <summary>The address is an IPv4 address or empty (none set yet); host names are not kept.</summary>
     public void EnsureValid()
     {
@@ -51,11 +91,25 @@ public sealed record AppSettings(
     }
 }
 
+/// <summary>What an install to a FAT32 drive does with a game over its 4 GB, for OPL (NHDDL reads neither way).</summary>
+public enum LargeGames
+{
+    /// <summary>Not installed.</summary>
+    LeaveOut,
+
+    /// <summary>Split into 1 GB parts (USBExtreme), which every OPL plays.</summary>
+    Split,
+
+    /// <summary>Compressed as ZSO, which OPL 1.2 plays, when that brings it under 4 GB.</summary>
+    Zso,
+}
+
 /// <summary>
 /// What a page's installs bring along: each game's artwork, a memory card of a size for each game, and the check,
-/// in which Loadout Bay reads the game back and compares it before it counts as installed.
+/// in which Loadout Bay reads the game back and compares it before it counts as installed. For one install to a FAT32
+/// drive, <c>Large</c> says what becomes of games over 4 GB for OPL; it is never saved.
 /// </summary>
-public sealed record InstallOptions(bool SendArtwork = true, bool MemoryCards = false, int MemoryCardSize = VmcImage.DefaultSize, bool Check = true)
+public sealed record InstallOptions(bool SendArtwork = true, bool MemoryCards = false, int MemoryCardSize = VmcImage.DefaultSize, bool Check = true, LargeGames Large = LargeGames.LeaveOut)
 {
     public static InstallOptions Defaults { get; } = new();
 
@@ -123,6 +177,19 @@ public sealed class AppSettingsStore
         SqliteFile.AddColumnIfMissing(connection, "app_settings", "backup_dvd_chd", "INTEGER NOT NULL DEFAULT 1");
         SqliteFile.AddColumnIfMissing(connection, "app_settings", "backup_cd_chd", "INTEGER NOT NULL DEFAULT 0");
         SqliteFile.AddColumnIfMissing(connection, "app_settings", "backup_resume", "INTEGER NOT NULL DEFAULT 1");
+
+        // Added with Backups on this PC: null keeps the default folder.
+        SqliteFile.AddColumnIfMissing(connection, "app_settings", "saves_folder", "TEXT NULL");
+
+        // Added with PS2 Setup's Files tab: null keeps the default folder.
+        SqliteFile.AddColumnIfMissing(connection, "app_settings", "files_folder", "TEXT NULL");
+
+        // Connect when Loadout starts came with 0.12.0; an older row gets it off.
+        SqliteFile.AddColumnIfMissing(connection, "app_settings", "connect_at_start", "INTEGER NOT NULL DEFAULT 0");
+
+        // Several PS2s: the key of the one picked, and the address it was kept with; an older row has none.
+        SqliteFile.AddColumnIfMissing(connection, "app_settings", "ps2_key", "TEXT NULL");
+        SqliteFile.AddColumnIfMissing(connection, "app_settings", "ps2_key_host", "TEXT NULL");
     }
 
     public AppSettings Load()
@@ -133,7 +200,8 @@ public sealed class AppSettingsStore
             """
             SELECT ps2_host, dark_mode, check_installs, theme, check_updates, backup_folder,
                    install_artwork, install_cards, install_card_size, backup_artwork, backup_cards, backup_card_size, backup_check,
-                   backup_dvd_chd, backup_cd_chd, backup_resume
+                   backup_dvd_chd, backup_cd_chd, backup_resume, saves_folder, files_folder, connect_at_start,
+                   CASE WHEN ps2_key_host = ps2_host THEN ps2_key END
             FROM app_settings
             WHERE id = 1;
             """;
@@ -153,6 +221,10 @@ public sealed class AppSettingsStore
             BackupPage = new InstallOptions(reader.GetInt32(9) != 0, reader.GetInt32(10) != 0, reader.GetInt32(11), reader.GetInt32(12) != 0).Valid(),
             BackupFormats = new BackupFormats(reader.GetInt32(13) != 0, reader.GetInt32(14) != 0),
             ResumeConversions = reader.GetInt32(15) != 0,
+            ConnectAtStart = reader.GetInt32(18) != 0,
+            SavesFolder = reader.IsDBNull(16) ? null : reader.GetString(16),
+            FilesFolder = reader.IsDBNull(17) ? null : reader.GetString(17),
+            Ps2Key = reader.IsDBNull(19) ? null : reader.GetString(19),
         };
     }
 
@@ -187,17 +259,24 @@ public sealed class AppSettingsStore
                 backup_check = $backupCheck,
                 backup_dvd_chd = $dvdChd,
                 backup_cd_chd = $cdChd,
-                backup_resume = $resume
+                backup_resume = $resume,
+                saves_folder = $saves,
+                files_folder = $files,
+                connect_at_start = $connect,
+                ps2_key = $ps2,
+                ps2_key_host = $ps2Host
             WHERE id = 1;
             """,
             """
             INSERT INTO app_settings (
                 id, ps2_host, chdman_path, cache_directory, dark_mode, check_installs, theme, check_updates, backup_folder,
                 install_artwork, install_cards, install_card_size, backup_artwork, backup_cards, backup_card_size, backup_check,
-                backup_dvd_chd, backup_cd_chd, backup_resume)
+                backup_dvd_chd, backup_cd_chd, backup_resume, saves_folder, files_folder, connect_at_start,
+                ps2_key, ps2_key_host)
             VALUES (1, $host, '', '', $dark, $check, $theme, $updates, $backups,
                 $installArtwork, $installCards, $installCardSize, $backupArtwork, $backupCards, $backupCardSize, $backupCheck,
-                $dvdChd, $cdChd, $resume);
+                $dvdChd, $cdChd, $resume, $saves, $files, $connect,
+                $ps2, $ps2Host);
             """,
             parameters =>
             {
@@ -221,6 +300,12 @@ public sealed class AppSettingsStore
                 parameters.AddWithValue("$dvdChd", settings.BackupFormats.DvdAsChd ? 1 : 0);
                 parameters.AddWithValue("$cdChd", settings.BackupFormats.CdAsChd ? 1 : 0);
                 parameters.AddWithValue("$resume", settings.ResumeConversions ? 1 : 0);
+                parameters.AddWithValue("$connect", settings.ConnectAtStart ? 1 : 0);
+                var ps2 = string.IsNullOrWhiteSpace(settings.Ps2Key) || settings.Ps2Host.Trim().Length == 0 ? null : settings.Ps2Key;
+                parameters.AddWithValue("$ps2", (object?)ps2 ?? DBNull.Value);
+                parameters.AddWithValue("$ps2Host", ps2 is null ? DBNull.Value : settings.Ps2Host.Trim());
+                parameters.AddWithValue("$saves", string.IsNullOrWhiteSpace(settings.SavesFolder) ? DBNull.Value : (object)settings.SavesFolder.Trim());
+                parameters.AddWithValue("$files", string.IsNullOrWhiteSpace(settings.FilesFolder) ? DBNull.Value : (object)settings.FilesFolder.Trim());
             });
     }
 

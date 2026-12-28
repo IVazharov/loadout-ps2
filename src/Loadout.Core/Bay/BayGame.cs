@@ -72,6 +72,9 @@ public sealed record BayGame(string PartitionName, HdlGameHeader? Header, bool I
             Header.TransferType,
             Header.TransferMode,
             (byte)Header.DiscType,
-            Header.Sectors);
+            Header.Sectors)
+        {
+            Startup = Header.StartupFileName,
+        };
     }
 }

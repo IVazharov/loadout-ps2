@@ -1,4 +1,5 @@
 using System.Globalization;
+using Loadout.Persistence;
 
 namespace Loadout.Discs;
 
@@ -53,8 +54,24 @@ public sealed record DiscBackup(
     /// <summary>How the copy is kept: an .iso, a CD's .bin and .cue, or a .chd.</summary>
     public DiscBackupFormat Format { get; init; } = Files.IsCd ? DiscBackupFormat.BinCue : DiscBackupFormat.Iso;
 
+    /// <summary>
+    /// True when a copy that had begun has neither its chd nor a whole image any more, only its map: nothing of the disc is
+    /// copied, whatever the map says, and backing it up starts from the beginning.
+    /// </summary>
+    public bool ImageGone { get; init; }
+
     /// <summary>What the copy takes on its drive: the chd, or the image (and a CD's cue).</summary>
     public long BytesOnDisk { get; init; }
+}
+
+/// <summary>
+/// A copy that waited for Redump's list matches it and has its name there now, but the result couldn't be written, as on a full disk: it goes on
+/// waiting, under that name.
+/// </summary>
+public sealed class CopyRenamedException(DiscBackup copy, Exception why) : IOException(why?.Message, why)
+{
+    /// <summary>The copy as it is now.</summary>
+    public DiscBackup Copy { get; } = copy;
 }
 
 /// <summary>
@@ -92,7 +109,7 @@ public static class DiscBackupLibrary
     {
         // A CD copy is a .bin with a .cue, or a chd that says it is a CD; the name alone doesn't say which.
         if (!files.IsCd && !File.Exists(files.Image)
-            && (File.Exists((files with { IsCd = true }).Image) || IsCdChd(files.Chd)))
+            && (File.Exists((files with { IsCd = true }).Image) || File.Exists(files.Cue) || IsCdChd(files.Chd)))
         {
             files = files with { IsCd = true };
         }
@@ -115,15 +132,17 @@ public static class DiscBackupLibrary
         var chd = new FileInfo(files.Chd);
         var cue = new FileInfo(files.Cue);
         var chdIsTheCopy = files.ChdIsTheCopy();
+        var gone = !chd.Exists && !files.HasWholeImage(map.Sectors);
         return new DiscBackup(
             files,
             identity,
             map.Sectors,
-            map.ReadSectors,
+            gone ? 0 : map.ReadSectors,
             map.Cleanings,
-            map.IsComplete && (image.Exists || chd.Exists) ? ResultFrom(files.Hashes) : DiscBackupResult.Incomplete,
+            map.IsComplete && !gone ? ResultFrom(files.Hashes) : DiscBackupResult.Incomplete,
             chdIsTheCopy ? chd.LastWriteTimeUtc : image.Exists ? image.LastWriteTimeUtc : File.GetLastWriteTimeUtc(files.Map))
         {
+            ImageGone = gone && map.ReadSectors > 0,
             Format = chdIsTheCopy ? DiscBackupFormat.Chd : files.IsCd ? DiscBackupFormat.BinCue : DiscBackupFormat.Iso,
             BytesOnDisk = chdIsTheCopy ? chd.Length : image.Exists ? image.Length + (files.IsCd && cue.Exists ? cue.Length : 0) : 0,
         };
@@ -196,12 +215,13 @@ public static class DiscBackupLibrary
 
     /// <summary>
     /// The backup of the same disc, if the folder has one: its newest copy, so a second copy that was stopped is the one
-    /// to resume; a complete one first when they are as new.
+    /// to resume; a complete one first when they are as new, and one whose image is gone only when there is no other.
     /// </summary>
     public static DiscBackup? FindSameDisc(IEnumerable<DiscBackup> backups, DiscIdentity identity) =>
         backups
             .Where(b => b.Identity is { } known && known.IsSameDisc(identity))
-            .OrderByDescending(b => b.ModifiedUtc)
+            .OrderBy(b => b.ImageGone)
+            .ThenByDescending(b => b.ModifiedUtc)
             .ThenBy(b => b.Result == DiscBackupResult.Incomplete)
             .FirstOrDefault();
 
@@ -225,15 +245,105 @@ public static class DiscBackupLibrary
         return Record(files, hashes, redump);
     }
 
-    /// <summary>Checks a complete copy that waited for Redump's list, from the hashes it has already.</summary>
-    public static DiscBackup? CheckLater(DiscBackup backup, RedumpDat redump)
+    /// <summary>
+    /// Whether a copy only waits for Redump's list: complete, not checked, and with the hashes of its file. One whose check was stopped as it was
+    /// hashed has none, and one whose file was changed since, as by a translation patched into it, has another file's: nothing is known of those.
+    /// </summary>
+    public static bool Waits(DiscBackup backup)
     {
-        if (backup.Result != DiscBackupResult.NotCheckedYet || ReadHashes(backup.Files.Hashes) is not { } hashes)
+        ArgumentNullException.ThrowIfNull(backup);
+        return HashesToCheck(backup) is not null;
+    }
+
+    private static DiscImageHashes? HashesToCheck(DiscBackup backup) =>
+        backup.Result == DiscBackupResult.NotCheckedYet && ReadHashes(backup.Files.Hashes) is { } hashes && IsAsHashed(backup.Files, hashes) ? hashes : null;
+
+    // Whether the copy's file is still the one its hashes are of, as far as can be told without reading all of it: it is as long, and an iso or bin was
+    // not written after them. A chd always is, as it is made from the copy later, and was compared with them then; one that was cut short, as by a copy
+    // to another drive that stopped, lacks its map, which stands at its end.
+    private static bool IsAsHashed(DiscBackupFiles files, DiscImageHashes hashes)
+    {
+        try
+        {
+            if (!files.ChdIsTheCopy())
+            {
+                return new FileInfo(files.Image) is var image && image.Length == hashes.Size && image.LastWriteTimeUtc <= File.GetLastWriteTimeUtc(files.Hashes);
+            }
+
+            using var chd = Images.ChdFile.Open(files.Chd);
+            chd.ReadMap();
+            using var read = Images.ChdImageStream.Open(chd);
+            return read.Length == hashes.Size;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// An iso or bin was made again from the copy's chd, with the hashes the copy has: they are of this file from now on, though it was written after them.
+    /// </summary>
+    internal static void HashesAreOf(DiscBackupFiles files)
+    {
+        try
+        {
+            File.SetLastWriteTimeUtc(files.Hashes, File.GetLastWriteTimeUtc(files.Image));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Another program has them open: a copy that waits for Redump's list goes on waiting.
+        }
+    }
+
+    /// <summary>
+    /// Checks a complete copy that waited for Redump's list, from the hashes it has already. Null where it doesn't wait, and where it matches but can't
+    /// take Redump's name now, as something goes by the one it has (<paramref name="mayRename"/>) or another program has one of its files open: then
+    /// nothing is changed, and it waits for the next time. Throws <see cref="CopyRenamedException"/> where it has that name but the result couldn't be
+    /// written, and an <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/> where that is all that went wrong.
+    /// </summary>
+    public static DiscBackup? CheckLater(DiscBackup backup, RedumpDat redump, bool mayRename = true)
+    {
+        ArgumentNullException.ThrowIfNull(backup);
+        ArgumentNullException.ThrowIfNull(redump);
+        if (HashesToCheck(backup) is not { } hashes)
         {
             return null;
         }
 
-        return Record(backup.Files, hashes, redump);
+        var files = backup.Files;
+        var check = redump.Check(hashes.Size, hashes.Sha1);
+        if (check is { Verdict: RedumpVerdict.Matches, Game: { } game } && DiscBackupFiles.NameFor(game) is var name
+            && !string.Equals(name, files.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!mayRename)
+            {
+                return null;
+            }
+
+            try
+            {
+                files = files.RenameTo(name);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+
+        try
+        {
+            return Write(files, hashes, check, redump.Version);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && files != backup.Files)
+        {
+            if (Read(files) is not { } renamed)
+            {
+                throw;
+            }
+
+            throw new CopyRenamedException(renamed, ex);
+        }
     }
 
     private static DiscBackup Record(DiscBackupFiles files, DiscImageHashes hashes, RedumpDat? redump)
@@ -241,12 +351,24 @@ public static class DiscBackupLibrary
         var check = redump?.Check(hashes.Size, hashes.Sha1);
         if (check is { Verdict: RedumpVerdict.Matches, Game: { } game })
         {
-            files = files.RenameTo(DiscBackupFiles.NameFor(game));
+            try
+            {
+                files = files.RenameTo(DiscBackupFiles.NameFor(game));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Another program has one of its files open: the copy matches all the same, and keeps the name it has.
+            }
         }
 
+        return Write(files, hashes, check, redump?.Version);
+    }
+
+    private static DiscBackup Write(DiscBackupFiles files, DiscImageHashes hashes, RedumpCheck? check, string? version)
+    {
         var temporary = files.Hashes + ".new";
-        File.WriteAllText(temporary, hashes.Format(Path.GetFileName(files.Image), check, redump?.Version));
-        File.Move(temporary, files.Hashes, overwrite: true);
+        DiskFlush.WriteAllText(temporary, hashes.Format(Path.GetFileName(files.Image), check, version));
+        PutInPlace.Move(temporary, files.Hashes);
         return Read(files) ?? throw new IOException($"The map of {files.Name} could not be read back.");
     }
 

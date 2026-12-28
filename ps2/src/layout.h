@@ -25,4 +25,8 @@ unsigned int layout_capacity(int size, int part);
 // the main partition, and one 2048-byte sector in a sub-partition.
 unsigned int layout_reserved_sectors(int part);
 
+// The bytes the next write to the disk may take: what is left of the block, no more than a write's unit, and no more than
+// the room up to the end of a part with so many 512-byte sectors left, which can be 4 GiB and more.
+unsigned int layout_write_piece(unsigned int bytes_left, unsigned int unit_bytes, unsigned int sectors_left);
+
 #endif

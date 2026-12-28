@@ -1,0 +1,29 @@
+Where the fixtures without a comment of their own come from. Each is the file exactly as its source has it, line ends
+included, unless it says otherwise.
+
+FUNTUNA.CNF
+  FunTuna's default settings, as its installer puts them on the memory card (BOOT/FUNTUNA.CNF):
+  https://github.com/israpps/Funtuna-Fork/blob/d1b20eae1f8150a4556ae64427cdde80ca2b307f/installer/INSTALLER_CONTENTS/BOOT/FUNTUNA.CNF
+  Its LK_Down_E1 names mc?:/BOOT/POWEROFF,ELF, with a comma, as upstream has it.
+
+UMCS-FREEMCB.CNF, UMCS-PS2BBL.INI, UMCS-CONFIG.INI
+  The UMCS installer's memory card settings (SYS-CONF/FREEMCB.CNF, SYS-CONF/PS2BBL.INI and BOOT/CONFIG.INI):
+  https://github.com/NathanNeurotic/FreeMcBoot-Installer-UMCS/tree/01ba4786726db3db7722781a54b56498dc1a98dc/installer_res/1966/INSTALL
+
+PS2BBL-1.2.0.INI
+  PS2BBL 1.2.0's default settings, which it reads from mc?:/PS2BBL/CONFIG.INI:
+  https://github.com/israpps/PlayStation2-Basic-BootLoader/blob/a063bb37147c08c3d6249022c2f8e2cf7d2a396c/release/PS2BBL/CONFIG.INI
+  (tag v1.2.0)
+
+PSBBN-OSDMENU.CNF, PSBBN-OSDMBR.CNF
+  Built by hand from PSBBN Definitive's scripts (CosmicScale/PSBBN-Definitive-Project, Game-Installer.sh with
+  version_check 4.0.0, saved 2026-11-26), as they leave __sysconf/osdmenu after a game sync: PSBBN-Installer.sh's
+  default files (its lines 1496-1590, the OSDMBR.CNF for a disk with PS2 Linux, osd_language eng), then
+  Game-Installer.sh's lines 4127-4230 with OPL as the launcher, PSBBN as the system, wLaunchELF installed,
+  R3CONFIGURATOR not, and two apps in the list in the form its line 3421 writes (ata:/APPS/<folder>/<elf>, the
+  title ID made from the folder's name). LF line ends, as the scripts write them.
+
+GUARD-VALUES.txt
+  Not a launcher's file: values a launcher's settings may hold, each with what Loadout Bay's guard_from_launcher
+  answers for it, made for these tests from ps2/src/guard.c. launchers_test.c and the .NET suite's LauncherValueTests both
+  read it, so LauncherValue.Reads, Loadout's twin of the guard, answers as the guard does. LF line ends.

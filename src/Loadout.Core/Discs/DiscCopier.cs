@@ -1,4 +1,5 @@
 using System.Globalization;
+using Loadout.Persistence;
 
 namespace Loadout.Discs;
 
@@ -33,6 +34,7 @@ public sealed class DiscCopier
     private readonly int _sectorSize;
     private readonly byte[] _probe = new byte[DiscSectors.Size];
     private TimeSpan _lastSave;
+    private bool _mapHeld;
     private TimeSpan _lastStatus;
     private TimeSpan _firstRest;
     private TimeSpan _restFloor;
@@ -99,7 +101,7 @@ public sealed class DiscCopier
             await WaitForDriveAsync(cancellationToken).ConfigureAwait(false);
             await FirstPassAsync(cancellationToken).ConfigureAwait(false);
             await SweepsAsync(cancellationToken).ConfigureAwait(false);
-            Save(force: true);
+            Save(force: true, last: true);
             Tell(DiscCopyNoteKind.Complete, "Every sector is in the copy.");
             Report(DiscCopyPhase.Complete, force: true);
             return DiscCopyOutcome.Complete;
@@ -107,7 +109,7 @@ public sealed class DiscCopier
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             Feed?.Break();
-            Save(force: true);
+            Save(force: true, last: true);
             Tell(DiscCopyNoteKind.Stopped, $"Stopped with {Mb(_map.ReadSectors)} of {Mb(_map.Sectors)} in the copy.");
             Report(DiscCopyPhase.Stopped, force: true);
             return DiscCopyOutcome.Stopped;
@@ -381,6 +383,7 @@ public sealed class DiscCopier
             if (_clock.Elapsed - started >= _settings.RestLimit)
             {
                 Tell(DiscCopyNoteKind.DriveStillRefusing, "The drive still refuses to read; going on anyway.");
+                ThrowIfAnotherDisc();
                 break;
             }
 
@@ -409,6 +412,29 @@ public sealed class DiscCopier
         return _drive.TryRead(known >= 0 ? known : DiscSectors.VolumeDescriptor, _probe, out _);
     }
 
+    // Before a copy goes on in a drive that gave no sign of being back: a disc put in meanwhile isn't read into the copy. The
+    // way the copy reads may work where the probe's doesn't, so a sector the copy has is read that way, twice, as a weak read may
+    // differ once: two reads that agree, and not with the copy, are another disc's. One that doesn't read tells nothing.
+    private void ThrowIfAnotherDisc()
+    {
+        var known = _map.StateAt(DiscSectors.VolumeDescriptor).IsRead() ? DiscSectors.VolumeDescriptor : _map.FirstReadSector();
+        if (known < 0)
+        {
+            return;
+        }
+
+        var copy = new byte[_sectorSize];
+        var first = new byte[_sectorSize];
+        var second = _buffer.AsSpan(0, _sectorSize);
+        _image.Position = known * _sectorSize;
+        _image.ReadExactly(copy);
+        if (_drive.TryReadForCopy(known, first, out _) && !first.AsSpan().SequenceEqual(copy)
+            && _drive.TryReadForCopy(known, second, out _) && second.SequenceEqual(first))
+        {
+            throw new IOException($"Another disc is in {_drive.Name} now. Put the one being copied back in.");
+        }
+    }
+
     private void CheckStall()
     {
         var read = _map.ReadSectors;
@@ -429,18 +455,37 @@ public sealed class DiscCopier
         }
     }
 
-    private void Save(bool force)
+    // last: the copy ends with it, so it must succeed.
+    private void Save(bool force, bool last = false)
     {
         var now = _clock.Elapsed;
-        if (!force && now - _lastSave < _settings.SaveEvery)
+        if (!last && (!force || _mapHeld) && now - _lastSave < _settings.SaveEvery)
         {
             return;
         }
 
-        // The image first, so the map never claims sectors the image doesn't hold yet.
-        _image.Flush();
-        _saveMap(_map);
-        _lastSave = now;
+        // The image first, on the disk itself and not only in Windows' cache, so the map never claims sectors the image doesn't
+        // hold, also when the PC goes off. What it waits for is at most SaveEvery's worth of a disc's reads.
+        if (_image is FileStream file)
+        {
+            DiskFlush.ToDisk(file);
+        }
+        else
+        {
+            _image.Flush();
+        }
+
+        try
+        {
+            _saveMap(_map);
+            (_lastSave, _mapHeld) = (now, false);
+        }
+        catch (Exception ex) when (!last && PutInPlace.IsHeld(ex))
+        {
+            // Another program has the map open for longer than was waited for. The one on the disk claims less than the image has, so a Resume would only
+            // read some of it again: the copy of hours goes on, and a later save takes that one's place.
+            (_lastSave, _mapHeld) = (_clock.Elapsed, true);
+        }
     }
 
     private void Tell(DiscCopyNoteKind kind, string message, long sector = -1, long count = 0, TimeSpan took = default) =>

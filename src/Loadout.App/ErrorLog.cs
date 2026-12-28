@@ -15,10 +15,29 @@ public static class ErrorLog
 
     private const long MaxBytes = 1024 * 1024;
 
+    // The newest ones kept for the Logs page's file; an error that comes back again and again writes thousands.
+    private const int Kept = 20;
+
     private static readonly object Lock = new();
 
-    public static string PathOnDisk { get; } =
+    private static readonly Queue<string> Newest = [];
+
+    private static int _count;
+
+    public static string PathOnDisk { get; internal set; } =
         Path.Combine(AppContext.BaseDirectory, PortableData.DataFolderName, "errors.log");
+
+    /// <summary>What was written since Loadout started: how many, and the newest <see cref="Kept"/>, oldest first.</summary>
+    public static (int Count, IReadOnlyList<string> Newest) SinceStart
+    {
+        get
+        {
+            lock (Lock)
+            {
+                return (_count, [.. Newest]);
+            }
+        }
+    }
 
     public static void Write(string source, Exception exception)
     {
@@ -29,6 +48,13 @@ public static class ErrorLog
         {
             lock (Lock)
             {
+                _count++;
+                Newest.Enqueue(entry);
+                if (Newest.Count > Kept)
+                {
+                    Newest.Dequeue();
+                }
+
                 Directory.CreateDirectory(Path.GetDirectoryName(PathOnDisk)!);
                 var file = new FileInfo(PathOnDisk);
                 if (file.Exists && file.Length > MaxBytes)

@@ -45,6 +45,21 @@ public sealed class DiscBackupConversionPlanTests : IDisposable
         Assert.Equal((Sectors * DiscSectors.Size) + (Sectors * 2352), plan.BytesNeeded);
     }
 
+    // An ISO is one file: on a FAT32 drive one over 4 GB can't be made, and the others are. A chd is smaller than its ISO, which is there already.
+    [Fact]
+    public void ACopyWhoseIsoItsDriveCantHoldIsLeftOut()
+    {
+        var small = Copy("Small", DiscBackupFormat.Chd);
+        var large = Copy("Large", DiscBackupFormat.Chd) with { Sectors = 2 * Sectors, ReadSectors = 2 * Sectors };
+        var there = Copy("Iso game", DiscBackupFormat.Iso) with { Sectors = 2 * Sectors, ReadSectors = 2 * Sectors };
+        var plan = DiscBackupConversionPlan.For([large, small, there], toChd: false, _ => false, bytes => bytes > small.Bytes);
+
+        Assert.Equal([small], plan.Convert);
+        Assert.Equal([(large, ConversionSkip.TooLarge), (there, ConversionSkip.AlreadyThere)], plan.Skipped.Select(s => (s.Backup, s.Why)));
+        Assert.Equal(small.Bytes, plan.BytesNeeded);
+        Assert.Equal([there], DiscBackupConversionPlan.For([there], toChd: true, _ => false, _ => true).Convert);
+    }
+
     [Fact]
     public void AnImageWhoseChdStillWaitsToGoIsFinishedWithoutRoom()
     {

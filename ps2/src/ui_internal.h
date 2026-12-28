@@ -22,6 +22,12 @@ struct model
     char detail[WIDGET_TEXT_LENGTH];
     int permille;
     int connected;
+    // Loadout's work on files (look.h), and how a change of OPL's partition ended, until it is read (as_shown).
+    struct look_files files;
+    int end_told;
+    enum status end;
+    char end_detail[WIDGET_TEXT_LENGTH];
+    unsigned end_at;
     enum ui_link link;
     int use_dhcp;
     enum ui_source source;
@@ -30,6 +36,8 @@ struct model
     unsigned disk_gb;
     int disk_known;
     unsigned disk_free_gb;
+    unsigned disk_within_gb;
+    enum ui_disk_part disk_part;
     int disk_free_known;
     enum ui_opl opl;
     unsigned long long opl_free_bytes, opl_total_bytes;

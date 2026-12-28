@@ -26,6 +26,9 @@ public sealed class AsyncRelayCommand : ICommand, IDisposable
 {
     private readonly Func<CancellationToken, Task> _execute;
     private readonly Action<Exception>? _onError;
+
+    /// <summary>Hears of an error of a command whose page gave no handler of its own, so that none is lost; the window sets it.</summary>
+    public static Action<Exception>? Unexpected { get; set; }
     private readonly object _gate = new();
     private CancellationTokenSource? _run;
     private Task _tail = Task.CompletedTask;
@@ -80,7 +83,7 @@ public sealed class AsyncRelayCommand : ICommand, IDisposable
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            _onError?.Invoke(ex);
+            (_onError ?? Unexpected)?.Invoke(ex);
         }
     }
 
@@ -108,7 +111,7 @@ public sealed class AsyncRelayCommand : ICommand, IDisposable
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            _onError?.Invoke(ex);
+            (_onError ?? Unexpected)?.Invoke(ex);
         }
     }
 

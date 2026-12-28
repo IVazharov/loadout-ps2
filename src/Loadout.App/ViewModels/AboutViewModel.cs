@@ -20,12 +20,19 @@ public sealed class AboutViewModel : ObservableObject, IDisposable
 {
     public const string RepositoryUrl = "https://github.com/IVazharov/loadout-ps2";
     public const string IssuesUrl = RepositoryUrl + "/issues";
+
+    /// <summary>The README's Get started: "How to get started" on Installed Games until a PS2 was connected once.</summary>
+    public const string GetStartedUrl = RepositoryUrl + "#get-started";
     public const string ChangelogUrl = RepositoryUrl + "/blob/main/CHANGELOG.md";
     public const string TitleDatabaseUrl = "https://github.com/Thecat1080/PS2-OPL-CFG-Database";
     public const string ArtworkDatabaseUrl = "https://github.com/Luden02/psx-ps2-opl-art-database";
 
     /// <summary>Redump, whose list of verified PS2 discs Back up discs checks each copy against. It has no https.</summary>
     public const string RedumpUrl = "http://redump.org/discs/system/ps2/";
+    public const string NhddlUrl = "https://github.com/pcm720/nhddl";
+    public const string NeutrinoUrl = "https://github.com/rickgaiser/neutrino";
+    public const string WLaunchElfUrl = "https://github.com/ps2homebrew/wLaunchELF";
+    public const string OplUrl = "https://github.com/ps2homebrew/Open-PS2-Loader";
 
     private readonly GitHubReleaseFeed _releases;
     private readonly OperationLog _log;
@@ -132,7 +139,7 @@ public sealed class AboutViewModel : ObservableObject, IDisposable
         {
             var releases = await _releases.ListAsync(cancellationToken);
             Offer = UpdateCheck.Choose(releases, AppVersion.Parse(ProductInfo.Version));
-            var at = DateTime.Now.ToString("t", CultureInfo.CurrentCulture);
+            var at = DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
             CheckResult = Offer is null
                 ? "This is the newest version. Checked at " + at + "."
                 : "Loadout " + Offer.Version + " is out. Checked at " + at + ".";

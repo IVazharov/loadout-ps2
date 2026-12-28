@@ -93,6 +93,7 @@ public sealed class FakeSpeedTestBay : IDisposable
         BinaryPrimitives.WriteUInt64LittleEndian(reply.AsSpan(8), 1_000_000);
         BinaryPrimitives.WriteInt32LittleEndian(reply.AsSpan(16), TcpStatus);
         await stream.WriteAsync(reply, _stop.Token);
+        await TestConnections.WhenLeftAsync(client);
     }
 
     private async Task ServeUdpAsync()

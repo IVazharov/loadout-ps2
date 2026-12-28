@@ -1,6 +1,12 @@
 namespace Loadout.Discs;
 
 /// <summary>
+/// The copy an install follows can't give its sectors in order any more, or finished before the install opened it: the install ends
+/// as a cancelled one, which it is about to be told by its own token.
+/// </summary>
+public sealed class DiscCopyFeedBrokenException(string message) : OperationCanceledException(message);
+
+/// <summary>
 /// How far a copy under way holds the disc's sectors in order from the first, for an install on the PS2 that follows it.
 /// The copier says what it wrote once it is in the file, and the install waits for the sectors it needs. When the copier
 /// fails a read, or stops, the sectors after it won't come in order for a long time: the feed breaks, and its
@@ -142,14 +148,14 @@ public sealed class DiscCopyFeed : IDisposable
     /// Waits until <paramref name="sector"/> is in the file, and returns how many sectors from the first are. Once the feed
     /// is broken every wait fails, even for sectors the later passes have filled in since: the install is being cancelled.
     /// </summary>
-    /// <exception cref="OperationCanceledException">The feed broke, or the wait was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The feed broke (<see cref="DiscCopyFeedBrokenException"/>), or the wait was cancelled.</exception>
     public async Task<long> WaitForAsync(long sector, CancellationToken cancellationToken)
     {
         while (true)
         {
             if (_broken.IsCancellationRequested)
             {
-                throw new OperationCanceledException("The copy can't be followed in order any more.");
+                throw new DiscCopyFeedBrokenException("The copy can't be followed in order any more.");
             }
 
             Task moved;
@@ -245,7 +251,7 @@ public sealed class DiscCopyFeedStream : Stream
         var count = (int)Math.Min(buffer.Length, available);
         if (_file is null && !_feed.TryOpen())
         {
-            throw new OperationCanceledException("The copy finished before the install opened it.");
+            throw new DiscCopyFeedBrokenException("The copy finished before the install opened it.");
         }
 
         // Unbuffered: a buffer would read ahead past what the copy has written, and keep that. Shared for deleting too,

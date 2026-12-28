@@ -3,6 +3,10 @@
 #define NEWLIB_PORT_AWARE
 
 #include "disk.h"
+#include "jail.h"
+#include "layout.h"
+#include "parts.h"
+#include "setup.h"
 #include "ui.h"
 
 #include <errno.h>
@@ -184,7 +188,7 @@ unsigned int disk_size_gb(void)
     return ready ? size_gb : 0;
 }
 
-int disk_space(u64 *total_sectors, u64 *free_sectors)
+int disk_total(u64 *total_sectors)
 {
     if (!ready)
     {
@@ -192,30 +196,85 @@ int disk_space(u64 *total_sectors, u64 *free_sectors)
     }
 
     int total = fileXioDevctl("hdd0:", HDIOC_TOTALSECTOR, NULL, 0, NULL, 0);
-    // The free count comes back in the output buffer, not as the result.
-    u32 free = 0;
-    int status = fileXioDevctl("hdd0:", HDIOC_FREESECTOR, NULL, 0, &free, sizeof(free));
-    if (total == 0 || is_driver_error(total) || status < 0)
+    if (total == 0 || is_driver_error(total))
     {
         return -EIO;
     }
 
     *total_sectors = (u32)total;
-    *free_sectors = free;
+    return 0;
+}
+
+int disk_max_piece(u32 *sectors)
+{
+    if (!ready)
+    {
+        return -ENODEV;
+    }
+
+    int largest = fileXioDevctl("hdd0:", HDIOC_MAXSECTOR, NULL, 0, NULL, 0);
+    if (largest == 0 || is_driver_error(largest))
+    {
+        return -EIO;
+    }
+
+    *sectors = (u32)largest;
+    return 0;
+}
+
+int disk_room(u64 *total_sectors, u64 *free_sectors, int *cause)
+{
+    *cause = JAIL_CAUSE_NONE;
+    int status = disk_total(total_sectors);
+    if (status < 0)
+    {
+        return status;
+    }
+
+    // With no place known to be safe, no room at all.
+    unsigned long long limit;
+    int jail;
+    if (setup_apa_limit(&limit, &jail) < 0)
+    {
+        *free_sectors = 0;
+        return 0;
+    }
+
+    struct parts_list list;
+    struct parts_map map;
+    status = parts_open(&list);
+    if (status == 0)
+    {
+        status = parts_map_list(&list, limit, &map);
+        parts_close(&list);
+    }
+
+    if (status < 0)
+    {
+        return status;
+    }
+
+    *cause = jail_fence_cause(limit, jail);
+    *free_sectors = parts_room(&map, *total_sectors, limit);
+    *total_sectors = limit != 0 && limit < *total_sectors ? limit : *total_sectors;
     return 0;
 }
 
 void disk_show_free(void)
 {
     u64 total, free;
-    if (disk_space(&total, &free) == 0)
+    int cause;
+    if (disk_room(&total, &free, &cause) == 0)
     {
-        ui_set_disk_free((unsigned int)(free * DISK_SECTOR_BYTES / (1024u * 1024u * 1024u)));
+        const u64 gb = 1024u * 1024u * 1024u;
+        ui_set_disk_free((unsigned int)(free * DISK_SECTOR_BYTES / gb), (unsigned int)(total * DISK_SECTOR_BYTES / gb),
+                         cause == JAIL_CAUSE_SONY ? UI_DISK_FIRST_128_GB : cause == JAIL_CAUSE_AREA ? UI_DISK_PS2_PART
+                                                                                              : UI_DISK_WHOLE);
     }
 }
 
-// The smallest size APA accepts that holds the header area and the data.
-static const char *partition_size(u64 total_bytes)
+// The smallest size APA accepts that holds the header area and the data, and its megabytes.
+static const char *partition_size(u64 total_bytes, u32 *megabytes)
 {
     static const struct
     {
@@ -230,6 +289,7 @@ static const char *partition_size(u64 total_bytes)
     {
         if (total_bytes + HEADER_BYTES <= (u64)sizes[i].megabytes * 1024u * 1024u)
         {
+            *megabytes = sizes[i].megabytes;
             return sizes[i].name;
         }
     }
@@ -260,25 +320,50 @@ int disk_begin(u64 total_bytes, u32 write_unit_bytes)
         return -EINVAL;
     }
 
-    const char *size = partition_size(total_bytes);
+    u32 megabytes = 0;
+    const char *size = partition_size(total_bytes, &megabytes);
     if (size == NULL)
     {
-        return -EFBIG;
+        return -EINVAL;
     }
 
     // A test run that stopped part-way can leave the partition behind.
     fileXioRemove(PARTITION_PATH);
 
+    // The test partition ends where a game's would: within an APA-Jail disk's APA area, and within 128 GiB on a
+    // disk Sony's 28-bit software reads (setup_apa_limit). Checked before it is made and after, as a game's is.
+    unsigned long long limit;
+    int status = setup_apa_limit(&limit, NULL);
+    if (status == 0)
+    {
+        status = jail_check_room((unsigned long long)megabytes * 2048u, limit);
+    }
+
+    if (status < 0)
+    {
+        return status;
+    }
+
     char path[64];
     snprintf(path, sizeof(path), PARTITION_PATH ",,,%s,PFS", size);
-    test_partition = fileXioOpen(path, O_RDWR | O_CREAT);
+    // O_EXCL: a leftover the remove above couldn't take is -EEXIST, as its size may be another.
+    test_partition = fileXioOpen(path, O_RDWR | O_CREAT | O_EXCL);
     if (test_partition < 0)
     {
         return test_partition;
     }
 
+    status = jail_check_partition(test_partition, limit);
+    if (status < 0)
+    {
+        fileXioClose(test_partition);
+        test_partition = -1;
+        fileXioRemove(PARTITION_PATH);
+        return status;
+    }
+
     struct disk_part part = {DATA_START_SECTOR, (u32)(total_bytes / DISK_SECTOR_BYTES)};
-    int status = disk_start(test_partition, &part, 1);
+    status = disk_start(test_partition, &part, 1);
     if (status < 0)
     {
         fileXioClose(test_partition);
@@ -421,13 +506,7 @@ static int write_block(const void *data, u32 bytes)
         }
 
         const struct disk_part *part = &parts[part_index];
-        u32 piece = bytes - done < unit_bytes ? bytes - done : unit_bytes;
-        u32 room = (part->sectors - part_sector) * DISK_SECTOR_BYTES;
-        if (piece > room)
-        {
-            piece = room;
-        }
-
+        u32 piece = layout_write_piece(bytes - done, unit_bytes, part->sectors - part_sector);
         hddIoctl2Transfer_t request = {(u32)part_index, part->first_sector + part_sector, piece / DISK_SECTOR_BYTES,
                                        APA_IO_MODE_WRITE, (u8 *)iop_buffer + done};
         int result = fileXioIoctl2(target, HIOCTRANSFER, &request, sizeof(request), NULL, 0);

@@ -8,12 +8,13 @@ public static class DiscBackupInstall
 {
     /// <summary>
     /// The Install page's row for a disc whose copy is under way, Ready to install from the copy as it is read. Null for a
-    /// two-layer DVD: its layers are only known for sure from the copy's file once it is complete.
+    /// two-layer DVD: its layers are only known for sure from the copy's file once it is complete. So too for a DVD of more than
+    /// one layer's sectors whose drive doesn't tell its layers (0): sent as one layer, it would stop where the second starts.
     /// </summary>
     public static QueuePreviewItem? FollowingCopy(DiscBackupFiles files, string title, DiscId discId, DiscMedia media, long sectors, int layers)
     {
         ArgumentNullException.ThrowIfNull(files);
-        if (layers > 1 || sectors <= 0 || sectors > uint.MaxValue)
+        if (layers > 1 || (media != DiscMedia.Cd && layers != 1 && sectors > DiscGeometry.FullDvdLayerSectors) || sectors <= 0 || sectors > uint.MaxValue)
         {
             return null;
         }

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Loadout.Persistence;
 
 namespace Loadout.Discs;
 
@@ -65,7 +66,13 @@ public sealed class DiscCopyMap
         return new DiscCopyMap(sectors, identity, [new DiscMapRange(0, sectors, DiscSectorState.Untried)]);
     }
 
-    public static DiscCopyMap Load(string path) => Parse(File.ReadAllText(path));
+    public static DiscCopyMap Load(string path)
+    {
+        // Shared with everything, so that a map is read also just as a copy under way puts the next one in its place; Save's own tries wait until it is closed.
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var text = new StreamReader(file);
+        return Parse(text.ReadToEnd());
+    }
 
     /// <summary>Reads a map file's text. Throws <see cref="InvalidDataException"/> when it is not a whole, valid map.</summary>
     public static DiscCopyMap Parse(string text)
@@ -160,12 +167,16 @@ public sealed class DiscCopyMap
         return text.ToString();
     }
 
-    /// <summary>Writes the map to a new file, then puts it in place, so a stop at any moment never leaves half a map.</summary>
+    /// <summary>
+    /// Writes the map to a new file, on the disk itself, then puts it in place, so neither a stop nor a PC that goes off at any
+    /// moment leaves half a map. While something reads the old one, it is tried again for 2 seconds (<see cref="PutInPlace"/>), and a
+    /// copy of hours goes on.
+    /// </summary>
     public void Save(string path)
     {
         var temporary = path + ".new";
-        File.WriteAllText(temporary, Format());
-        File.Move(temporary, path, overwrite: true);
+        DiskFlush.WriteAllText(temporary, Format());
+        PutInPlace.Move(temporary, path);
     }
 
     public long Count(DiscSectorState state) => _ranges.Where(r => r.State == state).Sum(r => r.Count);

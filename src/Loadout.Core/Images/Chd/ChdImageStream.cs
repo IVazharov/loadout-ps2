@@ -32,7 +32,7 @@ internal sealed class ChdImageStream : Stream
 
         if (chd.HunkBytes % ChdCdCodec.FrameBytes != 0)
         {
-            throw new ChdException("This chd is damaged: its hunks do not hold whole CD frames.");
+            throw new ChdException("This CHD is damaged: its hunks do not hold whole CD frames.");
         }
 
         // Each track's frames, in the bin one after another, and in the chd with padding after each track.
@@ -49,7 +49,7 @@ internal sealed class ChdImageStream : Stream
 
         if (frame > chd.LogicalBytes / ChdCdCodec.FrameBytes)
         {
-            throw new ChdException("This chd is damaged: it holds less data than its track list says.");
+            throw new ChdException("This CHD is damaged: it holds less data than its track list says.");
         }
 
         Length = binStart;
@@ -99,8 +99,8 @@ internal sealed class ChdImageStream : Stream
     {
         ChdImageKind.Dvd => new ChdImageStream(chd, []),
         ChdImageKind.Cd => new ChdImageStream(chd, ChdTracks.Read(chd)),
-        ChdImageKind.Unsupported => throw new ChdException("The chd's metadata says it is not a PS2 CD or DVD."),
-        _ => throw new ChdException("The chd's metadata does not say it is a CD or a DVD."),
+        ChdImageKind.Unsupported => throw new ChdException("The CHD's metadata says it is not a PS2 CD or DVD."),
+        _ => throw new ChdException("The CHD's metadata does not say it is a CD or a DVD."),
     };
 
     public override int Read(byte[] buffer, int offset, int count)

@@ -117,6 +117,7 @@ typedef struct
 } apa_header_t;
 
 #define APA_CACHE_FLAG_DIRTY 0x01
+#define APA_CACHE_FLAG_NEW   0x02 // Loadout: made from nothing, not read from the disk, and not written yet
 typedef struct sapa_cache
 {
     struct sapa_cache *next;
@@ -163,6 +164,7 @@ extern int apaReadHeader(s32 device, apa_header_t *header, u32 lba);
 extern int apaWriteHeader(s32 device, apa_header_t *header, u32 lba);
 extern int apaGetFormat(s32 device, int *format);
 extern u32 apaGetPartitionMax(u32 totalLBA);
+extern int apaHeaderBad(const apa_cache_t *clink); // Loadout
 extern apa_cache_t *apaGetNextHeader(apa_cache_t *clink, int *err);
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -172,8 +174,15 @@ extern int apaCacheDeinit(void);
 extern void apaCacheLink(apa_cache_t *clink, apa_cache_t *cnew);
 extern apa_cache_t *apaCacheUnLink(apa_cache_t *clink);
 extern int apaCacheTransfer(apa_cache_t *clink, int type);
-extern void apaCacheFlushDirty(apa_cache_t *clink);
+extern int apaCacheFlushDirty(apa_cache_t *clink); // Loadout: 0 or the error
 extern int apaCacheFlushAllDirty(s32 device);
+extern void apaCacheMendDirty(s32 device); // Loadout
+extern int apaCacheRefused(void); // Loadout
+extern int apaCacheError(void); // Loadout
+extern int apaCacheEnd(void); // Loadout
+extern void apaCacheForget(void); // Loadout
+extern int apaCacheClosed(void); // Loadout
+extern int apaCacheSettle(s32 device, int changing); // Loadout
 extern apa_cache_t *apaCacheGetHeader(s32 device, u32 sector, u32 mode, int *err);
 extern void apaCacheFree(apa_cache_t *clink);
 extern apa_cache_t *apaCacheAlloc(void);
@@ -189,10 +198,31 @@ typedef struct
 } apa_journal_t;
 
 #define journalCheckSum(header) apaCheckSum((apa_header_t *)header, 1)
+extern void apaJournalInit(void);
 extern int apaJournalReset(s32 device);
 extern int apaJournalFlush(s32 device);
 extern int apaJournalWrite(apa_cache_t *clink);
 extern int apaJournalRestore(s32 device);
+extern int apaJournalCommit(s32 device); // Loadout
+extern int apaJournalEnd(s32 device);    // Loadout
+extern int apaJournalPending(void);      // Loadout
+extern int apaJournalSettle(s32 device); // Loadout
+extern void apaJournalHold(void);        // Loadout
+extern int apaJournalHeld(void);         // Loadout
+extern int apaJournalGiveMbr(s32 device); // Loadout
+extern u32 apaHeaderPrint(const apa_header_t *header); // Loadout
+extern void apaJournalNote(s32 device, u32 sector); // Loadout
+extern int apaJournalDrop(s32 device, u32 sector, int made); // Loadout
+extern int apaJournalTakes(s32 device, const apa_header_t *header); // Loadout
+
+///////////////////////////////////////////////////////////////////////////////
+
+// Loadout: loadout_list.c.
+struct loadout_hdd_list;
+extern int loadoutListCheck(s32 device, struct loadout_hdd_list *found);
+extern int loadoutListRepair(s32 device, struct loadout_hdd_list *found);
+extern int loadoutListWhole(s32 device);
+extern int loadoutListClean(s32 device, const u32 *changed, const u32 *under, int count);
 
 ///////////////////////////////////////////////////////////////////////////////
 

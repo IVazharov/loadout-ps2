@@ -75,6 +75,14 @@ int install_status(u64 *total, u64 *received, u64 *written);
 // when that worked.
 int install_end(status_report report, u32 *bad_block, int *removed);
 
+// Whether the last install_end or install_finish waited for bytes that never came: the PC is gone, or it would have closed
+// the data connection, so its control connection isn't waited for as well. Told once.
+int install_data_quiet(void);
+
+// Whether the last install that ended put its whole game on the disk; 0 before the first. One that has begun and not ended changes nothing
+// yet: whoever asks once a connection is over has had it ended by then (control.c).
+int install_last_whole(void);
+
 // As install_end, but a check doesn't run here: with INSTALL_FLAG_CHECK and the
 // whole game on the disk, it starts (check_started is then 1) and runs in
 // install_check_step between requests, the install staying open until it ends.

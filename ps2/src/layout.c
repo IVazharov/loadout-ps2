@@ -63,3 +63,10 @@ unsigned int layout_reserved_sectors(int part)
 {
     return part == 0 ? 0x2000 : 4;
 }
+
+unsigned int layout_write_piece(unsigned int bytes_left, unsigned int unit_bytes, unsigned int sectors_left)
+{
+    unsigned int piece = bytes_left < unit_bytes ? bytes_left : unit_bytes;
+    unsigned long long room = (unsigned long long)sectors_left * 512;
+    return piece > room ? (unsigned int)room : piece;
+}

@@ -1,10 +1,18 @@
 #include "control.h"
+#include "bench.h"
+#include "browse.h"
 #include "disk.h"
 #include "files.h"
 #include "games.h"
 #include "install.h"
+#include "opljob.h"
+#include "parts.h"
+#include "paths.h"
+#include "setup.h"
+#include "ui.h"
 #include "upgrade.h"
 #include "wire.h"
+#include "work.h"
 
 #include <errno.h>
 #include <kernel.h>
@@ -14,13 +22,22 @@
 
 #define CONTROL_MAGIC 0x3143424Cu  // "LBC1"
 #define HEADER_BYTES 12
-// A FILE_WRITE carries a 64 KiB chunk after its 76-byte fields.
-#define MAX_REQUEST_BYTES (FILES_CHUNK_MAX + 128)
+// A FILE_WRITE carries a 64 KiB chunk after its 76-byte fields, a PATH_WRITE after its 264.
+#define MAX_REQUEST_BYTES (FILES_CHUNK_MAX + 512)
+_Static_assert(MAX_REQUEST_BYTES >= PATHS_FIELDS_BYTES + 4 + PATHS_CHUNK_MAX, "A PATH_WRITE must fit.");
 #define LIST_PAGE_GAMES 64
 #define MAX_REPLY_BYTES (8 + LIST_PAGE_GAMES * GAMES_ENTRY_BYTES)
 _Static_assert(MAX_REPLY_BYTES >= FILES_CHUNK_MAX && MAX_REPLY_BYTES >= 8 + FILES_LIST_PAGE * FILES_ENTRY_BYTES,
                "A file reply must fit in the reply buffer.");
+_Static_assert(MAX_REPLY_BYTES >= PATHS_CHUNK_MAX && MAX_REPLY_BYTES >= 8 + PATHS_LIST_PAGE * PATHS_ENTRY_BYTES
+                   && MAX_REPLY_BYTES >= SETUP_INFO_MAX && MAX_REPLY_BYTES >= PATHS_TREE_REPLY_BYTES
+                   && MAX_REPLY_BYTES >= PATHS_DELETE_REPLY_BYTES
+                   && MAX_REPLY_BYTES >= PATHS_CARD_INFO_BYTES && MAX_REPLY_BYTES >= BROWSE_REPLY_MAX
+                   && MAX_REPLY_BYTES >= BROWSE_PLACE_REPLY_BYTES && MAX_REPLY_BYTES >= PARTS_REPLY_MAX,
+               "A path reply must fit in the reply buffer.");
 #define IDLE_SECONDS 30
+// The wait for the next request is made of short ones, so that leaving the PS2 ends it soon.
+#define IDLE_STEP_MS 250
 
 #define COMMAND_HELLO 1
 #define COMMAND_FREE_SPACE 2
@@ -51,9 +68,46 @@ _Static_assert(MAX_REPLY_BYTES >= FILES_CHUNK_MAX && MAX_REPLY_BYTES >= 8 + FILE
 #define COMMAND_CHECK_STATUS 25
 #define COMMAND_CHECK_STOP 26
 #define CHECK_STATUS_REPLY_BYTES 40
+// New in 0.12.0, still protocol 8: an older Loadout Bay answers them -ENOSYS, which tells Loadout it needs
+// a newer one. Every PATH request starts with the flags word and the path field (paths.h).
+#define COMMAND_CONSOLE_INFO 27
+#define COMMAND_PATH_LIST 28
+#define COMMAND_PATH_CLASS 29
+#define COMMAND_PATH_READ 30
+#define COMMAND_PATH_WRITE 31
+#define COMMAND_PATH_COMMIT 32
+#define COMMAND_PATH_MKDIR 33
+#define COMMAND_PATH_DELETE 34
+#define COMMAND_PATH_RENAME 35
+// New in 0.12.0-dev.132: what is under a path, counted over several requests.
+#define COMMAND_PATH_TREE 36
+// New in 0.12.0-dev.134: what is in each memory card slot, and a card's format.
+#define COMMAND_CARD_INFO 37
+#define COMMAND_CARD_FORMAT 38
+// New in 0.12.0-dev.136: a memory card entry's times and permission bits.
+#define COMMAND_PATH_SETINFO 39
+// New in 0.12.0-dev.257: a folder as the Files tab shows it, with each entry's class, and the classes of a copy's items.
+#define COMMAND_PATH_BROWSE 40
+#define COMMAND_PATH_CLASSES 41
+// New in 0.12.0-dev.265: a place's free room, the USB stick's counted by its driver.
+#define COMMAND_PLACE_SPACE 42
+// New in 0.12.0-dev.274: the hard disk's partitions, its free room and the sizes that fit.
+#define COMMAND_PART_LIST 43
+// New in 0.12.0-dev.276: a partition prepared for files made, and one removed.
+#define COMMAND_PART_MAKE 44
+#define COMMAND_PART_REMOVE 45
+// New in 0.12.0-dev.280: the partition list looked at, and one that lost its end, or since dev.283 an entry, repaired.
+#define COMMAND_PART_REPAIR 46
+// New in 0.12.0-dev.339: OPL's partition made bigger, or OPL switched to another one, how it goes, and its end.
+#define COMMAND_OPL_MOVE 47
+#define COMMAND_OPL_SWITCH 48
+#define COMMAND_OPL_STATUS 49
+#define COMMAND_OPL_CANCEL 50
 
 #define HELLO_REPLY_BYTES (24 + UPGRADE_TAG_BYTES)
 #define HELLO_FLAG_DISK 0x1u
+// A job of opljob.h runs: only HELLO, OPL_STATUS and OPL_CANCEL are answered.
+#define HELLO_FLAG_OPL_JOB 0x2u
 #define VERSION_BYTES 16
 #define FREE_SPACE_REPLY_BYTES 16
 #define INSTALL_BEGIN_REQUEST_BYTES 252
@@ -64,7 +118,13 @@ _Static_assert(MAX_REPLY_BYTES >= FILES_CHUNK_MAX && MAX_REPLY_BYTES >= 8 + FILE
 #define FILE_FIELDS_BYTES (4 + FILES_NAME_BYTES)
 
 static int listener = -1;
-static u8 request[MAX_REQUEST_BYTES];
+
+// How a connection ends as a rule: Loadout closed it, or can't be reached any more.
+static const char LEFT[] = STATUS_LEFT_LINE;
+// At a 64-byte boundary, so a chunk for a memory card goes to the card's driver in the same pieces in every build
+// (PATHS_CARD_FIRST_PIECE).
+static u8 request[MAX_REQUEST_BYTES] __attribute__((aligned(64)));
+_Static_assert(64 - (PATHS_FIELDS_BYTES + 4) % 64 == PATHS_CARD_FIRST_PIECE, "A PATH_WRITE's first piece on a memory card.");
 // The reply header and payload go out in one send, so a small reply does not
 // wait for the PC to acknowledge the header first.
 static u8 reply[HEADER_BYTES + MAX_REPLY_BYTES];
@@ -91,7 +151,7 @@ static int hello(u32 length, u8 *out, u32 *out_length)
     // The reply goes out even when the versions differ, so the PC can name this version.
     memset(out, 0, HELLO_REPLY_BYTES);
     wire_write_u32(out, CONTROL_PROTOCOL_VERSION);
-    wire_write_u32(out + 4, disk_ready() ? HELLO_FLAG_DISK : 0);
+    wire_write_u32(out + 4, (disk_ready() ? HELLO_FLAG_DISK : 0) | (opljob_running() ? HELLO_FLAG_OPL_JOB : 0));
     snprintf((char *)out + 8, VERSION_BYTES, "%s", LOADOUT_VERSION);
     memcpy(out + 24, upgrade_tag(), UPGRADE_TAG_BYTES);
     *out_length = HELLO_REPLY_BYTES;
@@ -105,8 +165,10 @@ static int free_space(u32 length, u8 *out, u32 *out_length)
         return -EINVAL;
     }
 
+    // Only the room where new partitions may end counts, as on the screen.
     u64 total, free;
-    int status = disk_space(&total, &free);
+    int cause;
+    int status = disk_room(&total, &free, &cause);
     if (status < 0)
     {
         return status;
@@ -406,6 +468,258 @@ static int file_delete(u32 length)
     return status < 0 ? status : files_delete(wire_read_u32(request), (const char *)request + 4);
 }
 
+// The guard's refusals, -EACCES for Never and -ECANCELED for Confirm without a yes from the user, carry its
+// reason, NUL-padded, so Loadout can show it.
+static int guard_reply(int status, const char *reason, u8 *out, u32 *out_length)
+{
+    if (status == -EACCES || status == -ECANCELED)
+    {
+        memset(out, 0, PATHS_REASON_BYTES);
+        memcpy(out, reason, strnlen(reason, PATHS_REASON_BYTES - 1));
+        *out_length = PATHS_REASON_BYTES;
+    }
+
+    return status;
+}
+
+// PART_MAKE and PART_REMOVE. Request: the flags, for a new partition its size in MiB, and the name.
+static int part_change(u32 command, u32 length, u8 *out, u32 *out_length)
+{
+    char reason[PATHS_REASON_BYTES] = "";
+    int status = command == COMMAND_PART_MAKE ? parts_make_request(request, length, reason)
+                                              : parts_remove_request(request, length, reason);
+    return guard_reply(status, reason, out, out_length);
+}
+
+// OPL_MOVE and OPL_SWITCH. No reply payload, apart from a refusal's reason: the job then runs by itself.
+static int opl_job(u32 command, u32 length, u8 *out, u32 *out_length)
+{
+    char reason[PATHS_REASON_BYTES] = "";
+    int status = command == COMMAND_OPL_MOVE ? opljob_move(request, length, reason) : opljob_switch(request, length, reason);
+    // A folder without safe room, and a size the disk has no place for, carry their reasons as the guard's refusals do.
+    guard_reply(status == -EOVERFLOW || status == -EFBIG ? -EACCES : status, reason, out, out_length);
+    return status;
+}
+
+// Request: the flags (with "all names", PATH_LIST's own) and the path, then the first entry wanted. Reply: the total,
+// the count, the entries.
+static int path_list(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags, total, count;
+    const char *path;
+    int status = paths_request(request, length, 4, 1, PATHS_LIST_FLAGS, &flags, &path);
+    if (status == 0)
+    {
+        status = paths_list(path, flags, wire_read_u32(request + PATHS_FIELDS_BYTES), out + 8, &total, &count);
+    }
+
+    if (status < 0)
+    {
+        return status;
+    }
+
+    wire_write_u32(out, total);
+    wire_write_u32(out + 4, count);
+    *out_length = 8 + count * PATHS_ENTRY_BYTES;
+    return 0;
+}
+
+// Request: the flags and the path. Reply: the class of writing it, and the reason.
+static int path_class(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags;
+    const char *path;
+    int status = paths_request(request, length, 0, 1, PATHS_CHANGE_FLAGS, &flags, &path);
+    return status < 0 ? status : paths_class(path, out, out_length);
+}
+
+// Request: the flags and the path, the offset, and the bytes wanted. Reply: the bytes read.
+static int path_read(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags;
+    const char *path;
+    int status = paths_request(request, length, 8, 1, PATHS_CHANGE_FLAGS, &flags, &path);
+    if (status == 0)
+    {
+        status = paths_read(path, wire_read_u32(request + PATHS_FIELDS_BYTES),
+                            wire_read_u32(request + PATHS_FIELDS_BYTES + 4), out);
+    }
+    else
+    {
+        paths_end_transfer(); // any error closes the file a transfer on the stick keeps open
+    }
+
+    if (status < 0)
+    {
+        return status;
+    }
+
+    *out_length = (u32)status;
+    return 0;
+}
+
+// Request: the flags (with the new card file flag, PATH_WRITE's and PATH_COMMIT's own) and the path, the offset, then the
+// chunk.
+static int path_write(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags;
+    const char *path;
+    char reason[PATHS_REASON_BYTES] = "";
+    int status = paths_request(request, length, 5, 0, PATHS_WRITE_FLAGS, &flags, &path);
+    if (status == 0)
+    {
+        status = paths_write(path, flags, wire_read_u32(request + PATHS_FIELDS_BYTES), request + PATHS_FIELDS_BYTES + 4,
+                             length - PATHS_FIELDS_BYTES - 4, reason);
+    }
+    else
+    {
+        paths_end_transfer();
+    }
+
+    return guard_reply(status, reason, out, out_length);
+}
+
+// Request: the flags (as PATH_WRITE's) and the path, then the file's size.
+static int path_commit(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags;
+    const char *path;
+    char reason[PATHS_REASON_BYTES] = "";
+    int status = paths_request(request, length, 4, 1, PATHS_COMMIT_FLAGS, &flags, &path);
+    if (status == 0)
+    {
+        status = paths_commit(path, flags, wire_read_u32(request + PATHS_FIELDS_BYTES), reason);
+    }
+    else
+    {
+        paths_end_transfer();
+    }
+
+    return guard_reply(status, reason, out, out_length);
+}
+
+// PATH_MKDIR and PATH_DELETE: the flags and the path. PATH_DELETE in steps replies how far it is (paths_delete_reply).
+static int path_change(u32 command, u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags;
+    const char *path;
+    char reason[PATHS_REASON_BYTES] = "";
+    int delete = command == COMMAND_PATH_DELETE;
+    int status = paths_request(request, length, 0, 1, delete ? PATHS_DELETE_FLAGS : PATHS_CHANGE_FLAGS, &flags, &path);
+    if (status == 0)
+    {
+        status = delete ? paths_delete(path, flags, reason, out, out_length) : paths_mkdir(path, flags, reason);
+    }
+    else if (delete)
+    {
+        paths_tree_stop();
+        paths_delete_stop();
+    }
+
+    return guard_reply(status, reason, out, out_length);
+}
+
+// Request: the flags and the path, then the new path in a second path field.
+static int path_rename(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags;
+    const char *from;
+    const char *to = NULL;
+    char reason[PATHS_REASON_BYTES] = "";
+    int status = paths_request(request, length, PATHS_PATH_BYTES, 1, PATHS_CHANGE_FLAGS, &flags, &from);
+    if (status == 0 && (to = paths_field(request + PATHS_FIELDS_BYTES)) == NULL)
+    {
+        status = -EINVAL;
+    }
+
+    if (status == 0)
+    {
+        status = paths_rename(from, to, flags, reason);
+    }
+
+    return guard_reply(status, reason, out, out_length);
+}
+
+// Request: the flags and the path, then created, modified and mode (paths_setinfo). No reply payload, apart from a
+// refusal's reason.
+static int path_setinfo(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags;
+    const char *path;
+    char reason[PATHS_REASON_BYTES] = "";
+    int status = paths_request(request, length, PATHS_SETINFO_FIELDS, 1, PATHS_CHANGE_FLAGS, &flags, &path);
+    if (status == 0)
+    {
+        status = paths_setinfo(path, flags, wire_read_u32(request + PATHS_FIELDS_BYTES),
+                               wire_read_u32(request + PATHS_FIELDS_BYTES + 4), wire_read_u32(request + PATHS_FIELDS_BYTES + 8),
+                               reason);
+    }
+
+    return guard_reply(status, reason, out, out_length);
+}
+
+// Request: the flags and the path, then "go on" (0 starts the count, 1 goes on with the count of the same path). Reply:
+// the count so far (paths_tree_reply).
+static int path_tree(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags;
+    const char *path;
+    int status = paths_request(request, length, 4, 1, PATHS_CHANGE_FLAGS, &flags, &path);
+    if (status < 0)
+    {
+        paths_tree_stop();
+        return status;
+    }
+
+    return paths_tree(path, wire_read_u32(request + PATHS_FIELDS_BYTES), out, out_length);
+}
+
+// No request payload. Reply: each slot's card (paths_card_info). The card commands wait while an install is open, as the
+// PATH commands do.
+static int card_info(u32 length, u8 *out, u32 *out_length)
+{
+    if (length != 0)
+    {
+        return -EINVAL;
+    }
+
+    return install_busy() ? -EBUSY : paths_card_info(out, out_length);
+}
+
+// Request: the flags and the slot (paths_card_request). No reply payload, apart from a refusal's reason.
+static int card_format(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags, slot;
+    char reason[PATHS_REASON_BYTES] = "";
+    int status = paths_card_request(request, length, &flags, &slot);
+    if (status == 0)
+    {
+        status = install_busy() ? -EBUSY : paths_card_format(flags, slot, reason);
+    }
+
+    return guard_reply(status, reason, out, out_length);
+}
+
+// Request: the flags (none) and the folder, then the first entry wanted. Reply: the page (browse_list).
+static int path_browse(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags;
+    const char *path;
+    int status = paths_request(request, length, BROWSE_FIELDS, 1, 0, &flags, &path);
+    return status < 0 ? status : browse_list(path, wire_read_u32(request + PATHS_FIELDS_BYTES), out, out_length);
+}
+
+// Request: the flags (none) and the folder, then the paths under it, each ending in a NUL. Reply: their classes
+// (browse_classes).
+static int path_classes(u32 length, u8 *out, u32 *out_length)
+{
+    u32 flags;
+    const char *path;
+    int status = paths_request(request, length, 0, 0, 0, &flags, &path);
+    return status < 0 ? status
+                      : browse_classes_of(path, request + PATHS_FIELDS_BYTES, length - PATHS_FIELDS_BYTES, out, out_length);
+}
+
 // Request: the offset, then the chunk.
 static int elf_data(u32 length)
 {
@@ -547,31 +861,112 @@ static int check_stop_request(u32 length, u8 *out, u32 *out_length, status_repor
     return status != 0 ? status : write_check_status(out, out_length);
 }
 
+// Whether Loadout has closed the connection whose socket is at context (paths_gone_call), as when it stopped waiting, or
+// the PS2 is being left: either way nobody waits for the answer.
+static int client_gone(void *context)
+{
+    return work_leaving() || wire_peer_gone(*(const int *)context);
+}
+
+int control_allowed(u32 command, int job)
+{
+    return !job || command == COMMAND_HELLO || command == COMMAND_OPL_STATUS || command == COMMAND_OPL_CANCEL;
+}
+
+enum look_work control_work(u32 command, const u8 *payload, u32 length)
+{
+    u32 first = length >= 4 ? wire_read_u32(payload) : 0;
+    const u32 chosen = OPLJOB_FLAG_CHOSEN | OPLJOB_FLAG_CONFIRMED;
+    switch (command)
+    {
+    case COMMAND_FILE_READ:
+    case COMMAND_PATH_READ:
+        return LOOK_READS;
+    case COMMAND_REMOVE_INCOMPLETE:
+    case COMMAND_DELETE_GAME:
+    case COMMAND_UPDATE_GAME:
+    case COMMAND_FILE_WRITE:
+    case COMMAND_FILE_COMMIT:
+    case COMMAND_FILE_DELETE:
+    case COMMAND_ELF_SAVE:
+    case COMMAND_PATH_WRITE:
+    case COMMAND_PATH_COMMIT:
+    case COMMAND_PATH_MKDIR:
+    case COMMAND_PATH_DELETE:
+    case COMMAND_PATH_RENAME:
+    case COMMAND_CARD_FORMAT:
+    case COMMAND_PATH_SETINFO:
+    case COMMAND_PART_MAKE:
+    case COMMAND_PART_REMOVE:
+        return LOOK_CHANGES;
+    case COMMAND_PART_REPAIR:
+        // Without a yes from the user it only looks at the list.
+        return (first & PARTS_FLAG_CONFIRMED) != 0 ? LOOK_CHANGES : LOOK_LISTS;
+    case COMMAND_OPL_SWITCH:
+        // Written with the answer: every other switch is a job.
+        return (first & chosen) == chosen ? LOOK_CHANGES : LOOK_LISTS;
+    case COMMAND_OPL_CANCEL:
+        return first == OPLJOB_SETTLE ? LOOK_CHANGES : LOOK_LISTS;
+    default:
+        return LOOK_LISTS;
+    }
+}
+
+int control_idle(u64 now, u64 last)
+{
+    return now - last >= IDLE_SECONDS * 1000000ull;
+}
+
+// The whole of a request's header or payload: while a job runs, it has 10 seconds in all.
+static int receive(int fd, u8 *data, int length)
+{
+    return opljob_running() ? wire_receive_within(fd, data, length, OPLJOB_REQUEST_SECONDS)
+                            : wire_receive_exactly(fd, data, length);
+}
+
 // Serves requests until the PC disconnects, sends something that is not this
 // protocol, or stays idle. Returns the status line to show afterwards. While a
 // game is installed, its data connection is served in the same wait, and while
-// it is checked, the check goes on between requests.
-static const char *serve_requests(int fd, status_report report)
+// it is checked, the check goes on between requests; so does the job that changes OPL's partition (opljob.h). *hello_seen is set once a
+// HELLO was taken: before that, every request but HELLO is refused.
+static const char *serve_requests(int fd, status_report report, int *hello_seen)
 {
     int greeted = 0;
-    int hello_seen = 0;
+    // When the PC was last heard: a job that runs keeps no silent connection open, as it would keep every other PC out.
+    u64 heard = bench_now_microseconds();
     for (;;)
     {
+        // Between two requests, never in one: Exit on the controller waits for the one that runs.
+        if (work_leaving())
+        {
+            return STATUS_LEAVING_LINE;
+        }
+
+        opljob_tick(report);
+        if (opljob_restart_due())
+        {
+            return STATUS_RESTARTING_LINE;
+        }
+
+        int working = opljob_running();
         fd_set readable;
         FD_ZERO(&readable);
         FD_SET(fd, &readable);
         int data = install_add_fds(&readable);
         int checking = install_checking();
-        struct timeval wait = {checking ? 0 : IDLE_SECONDS, 0};
+        struct timeval wait = {0, checking ? 0 : opljob_wait_ms(IDLE_STEP_MS) * 1000};
         int ready = lwip_select((data > fd ? data : fd) + 1, &readable, NULL, NULL, &wait);
-        if (ready < 0 || (ready == 0 && !checking))
+        // Quiet on both connections: a PC that is gone, or one that has forgotten this one.
+        u64 now = bench_now_microseconds();
+        heard = ready > 0 || checking ? now : heard;
+        if (ready < 0 || control_idle(now, heard))
         {
-            return "Loadout was idle, so the connection was closed.";
+            return STATUS_IDLE_LINE;
         }
 
         if (ready == 0)
         {
-            if (install_check_step(report))
+            if (checking && install_check_step(report))
             {
                 disk_show_free();
             }
@@ -586,41 +981,92 @@ static const char *serve_requests(int fd, status_report report)
         }
 
         u8 header[HEADER_BYTES];
-        if (wire_receive_exactly(fd, header, sizeof(header)) < 0)
+        if (receive(fd, header, sizeof(header)) < 0)
         {
-            return "Loadout disconnected.";
+            return LEFT;
         }
 
         u32 command = wire_read_u32(header + 4);
         u32 length = wire_read_u32(header + 8);
         if (wire_read_u32(header) != CONTROL_MAGIC || length > MAX_REQUEST_BYTES)
         {
-            return "A connection that is not Loadout was closed.";
+            return STATUS_STRANGER_LINE;
         }
 
-        if (length > 0 && wire_receive_exactly(fd, request, (int)length) < 0)
+        if (length > 0 && receive(fd, request, (int)length) < 0)
         {
-            return "Loadout disconnected.";
+            return LEFT;
         }
 
+        // A HELLO, whatever its version, is a PC's greeting: it turns the way back to its watchdog, or off (upgrade.h).
+        // One that comes while the way back starts the saved Loadout Bay gets no answer, so no session begins that its
+        // reset would cut.
+        if (command == COMMAND_HELLO && upgrade_way_back_greet() < 0)
+        {
+            return STATUS_SAVED_COPY_LINE;
+        }
+
+        // The watchdog times the request's work, until its reply is ready: one with no progress for 10 minutes, as in a
+        // driver call that never returns, starts the saved Loadout Bay of a copy ELF_SAVE hasn't saved. A handler whose
+        // work may legitimately take longer stamps its progress at each step (upgrade_progress).
+        upgrade_request_begin();
         u8 *out = reply + HEADER_BYTES;
         u32 out_length = 0;
         int status;
         // ELF_BEGIN, ELF_DATA, and ELF_RUN keep their form in every protocol version from 5 on, so
         // they follow any HELLO: a newer Loadout can always send a newer Loadout Bay.
         int upgrade = command == COMMAND_ELF_BEGIN || command == COMMAND_ELF_DATA || command == COMMAND_ELF_RUN;
-        if (command != COMMAND_HELLO && !greeted && !(upgrade && hello_seen))
+        if (command != COMMAND_HELLO && !greeted && !(upgrade && *hello_seen))
         {
             status = -EPROTO;
         }
+        else if (!control_allowed(command, working))
+        {
+            // Nothing of the commands' is open or mounted meanwhile, and nothing may be: the partitions are the job's.
+            status = -EBUSY;
+        }
         else
         {
+            // PATH_TREE's count keeps its place in the folder walks between its requests: any other command ends it. A transfer
+            // on the USB stick keeps its file open between its chunks: any other command closes it first, as it may change or
+            // unmount what the file is on; PATH_READ and PATH_WRITE close it when they don't go on with it, and PATH_COMMIT
+            // closes it itself, to answer a failed close of its own .part.
+            // A folder's PATH_DELETE that paused keeps its place there too, and its folder open while it judges, so PATH_DELETE
+            // ends the count itself when it doesn't go on.
+            if (command != COMMAND_PATH_DELETE)
+            {
+                paths_delete_stop();
+            }
+
+            if (command != COMMAND_PATH_TREE && command != COMMAND_PATH_DELETE)
+            {
+                paths_tree_stop();
+            }
+
+            if (command != COMMAND_PATH_READ && command != COMMAND_PATH_WRITE && command != COMMAND_PATH_COMMIT)
+            {
+                paths_end_transfer();
+            }
+
+            // Told before it runs, as one may take minutes, such as a folder's delete.
+            enum look_work work = control_work(command, request, length);
+            if (work != LOOK_LISTS)
+            {
+                ui_files_begin(work);
+            }
+
             switch (command)
             {
             case COMMAND_HELLO:
                 status = hello(length, out, &out_length);
                 greeted = status == 0;
-                hello_seen = 1;
+                if (!*hello_seen)
+                {
+                    // Not at a later one, which only keeps the connection: a change of OPL's partition may have ended since.
+                    opljob_end_seen();
+                }
+
+                *hello_seen = 1;
                 break;
             case COMMAND_FREE_SPACE:
                 status = free_space(length, out, &out_length);
@@ -697,44 +1143,146 @@ static const char *serve_requests(int fd, status_report report)
             case COMMAND_FILE_SPACE:
                 status = file_space(length, out, &out_length);
                 break;
+            case COMMAND_CONSOLE_INFO:
+                status = length == 0 ? paths_console_info(out, &out_length) : -EINVAL;
+                break;
+            case COMMAND_PATH_LIST:
+                status = path_list(length, out, &out_length);
+                break;
+            case COMMAND_PATH_CLASS:
+                status = path_class(length, out, &out_length);
+                break;
+            case COMMAND_PATH_READ:
+                status = path_read(length, out, &out_length);
+                break;
+            case COMMAND_PATH_WRITE:
+                status = path_write(length, out, &out_length);
+                break;
+            case COMMAND_PATH_COMMIT:
+                status = path_commit(length, out, &out_length);
+                break;
+            case COMMAND_PATH_MKDIR:
+            case COMMAND_PATH_DELETE:
+                status = path_change(command, length, out, &out_length);
+                break;
+            case COMMAND_PATH_RENAME:
+                status = path_rename(length, out, &out_length);
+                break;
+            case COMMAND_PATH_TREE:
+                status = path_tree(length, out, &out_length);
+                break;
+            case COMMAND_CARD_INFO:
+                status = card_info(length, out, &out_length);
+                break;
+            case COMMAND_CARD_FORMAT:
+                status = card_format(length, out, &out_length);
+                break;
+            case COMMAND_PATH_SETINFO:
+                status = path_setinfo(length, out, &out_length);
+                break;
+            case COMMAND_PATH_BROWSE:
+                status = path_browse(length, out, &out_length);
+                break;
+            case COMMAND_PATH_CLASSES:
+                status = path_classes(length, out, &out_length);
+                break;
+            case COMMAND_PLACE_SPACE:
+                // The stick's count stamps its progress for the watchdog at each step, and stops at the next once Loadout
+                // has closed the connection, as after its 2 minutes (paths_stick_count).
+                status = browse_place_space(request, length, out, &out_length, client_gone, &fd);
+                break;
+            case COMMAND_PART_LIST:
+                status = length == 0 ? parts_reply(out, &out_length) : -EINVAL;
+                break;
+            case COMMAND_PART_MAKE:
+            case COMMAND_PART_REMOVE:
+                status = part_change(command, length, out, &out_length);
+                break;
+            case COMMAND_PART_REPAIR:
+                status = parts_repair_request(request, length, out, &out_length);
+                break;
+            case COMMAND_OPL_MOVE:
+            case COMMAND_OPL_SWITCH:
+                status = opl_job(command, length, out, &out_length);
+                break;
+            case COMMAND_OPL_STATUS:
+                status = opljob_status(length, out, &out_length);
+                break;
+            case COMMAND_OPL_CANCEL:
+                status = opljob_cancel(request, length);
+                break;
             default:
                 status = -ENOSYS;
                 break;
             }
 
+            if (work != LOOK_LISTS)
+            {
+                ui_files_end();
+            }
+
+            // An error of the hard disk's stays in the partition's mount, and would be the next command's too (files.h). An
+            // open install, whose bytes go to the disk meanwhile, is left alone.
+            if (!install_busy() && !opljob_running())
+            {
+                paths_after_error(status);
+            }
+
             // Before the reply: once it has an install's answer, Loadout starts sending and the disk is busy.
             if (command == COMMAND_INSTALL_BEGIN || command == COMMAND_INSTALL_END || command == COMMAND_REMOVE_INCOMPLETE
-                || command == COMMAND_DELETE_GAME || command == COMMAND_CHECK_STOP
+                || command == COMMAND_DELETE_GAME || command == COMMAND_CHECK_STOP || command == COMMAND_PART_MAKE
+                || command == COMMAND_PART_REMOVE || command == COMMAND_PART_REPAIR
                 || (command == COMMAND_INSTALL_FINISH && !install_checking()))
             {
                 disk_show_free();
             }
         }
 
+        upgrade_request_end();
         wire_write_u32(reply, CONTROL_MAGIC);
         wire_write_u32(reply + 4, (u32)status);
         wire_write_u32(reply + 8, out_length);
+        // Asked before the reply, which such a PC may never take: told once, it is of this install alone.
+        int quiet = (command == COMMAND_INSTALL_END || command == COMMAND_INSTALL_FINISH) && install_data_quiet();
         if (wire_send_all(fd, reply, (int)(HEADER_BYTES + out_length)) < 0)
         {
-            return "Loadout disconnected.";
+            return LEFT;
+        }
+
+        // The game's bytes stopped 30 seconds ago without an end: the PC is gone, and 30 more would only keep the next one out.
+        if (quiet)
+        {
+            return LEFT;
         }
 
         if (upgrade_run_pending())
         {
-            return "Starting the new Loadout Bay...";
+            return STATUS_NEW_BAY_LINE;
         }
+
+        heard = bench_now_microseconds();
     }
 }
 
 // An install that Loadout leaves open is removed, and OPL's
 // partition is unmounted, so its files are all on the disk; the
 // screen then shows the room left in it, which the session's cards,
-// artwork or Loadout Bay update may have taken. A game left during
+// artwork, apps or Loadout Bay update may have taken. A game left during
 // its check is whole, so its check runs to the end, as it did when
-// the check answered INSTALL_END.
-static const char *serve_session(int fd, status_report report)
+// the check answered INSTALL_END. The console's setup is forgotten,
+// so a memory card or USB stick changed meanwhile is seen next time.
+// A connection that never sent a HELLO did nothing, so none of the
+// above is needed: one the way back turned away as it starts the saved
+// Loadout Bay (upgrade.h) touches no file while the IOP is reset. The job that changes
+// OPL's partition (opljob.h) goes on without the PC, and what is mounted then is its own.
+static const char *serve_session(int fd, status_report report, int *hello_seen)
 {
-    const char *result = serve_requests(fd, report);
+    const char *result = serve_requests(fd, report, hello_seen);
+    if (!*hello_seen || opljob_running())
+    {
+        return result;
+    }
+
     if (install_checking())
     {
         install_check_finish(report);
@@ -747,8 +1295,17 @@ static const char *serve_session(int fd, status_report report)
         disk_show_free();
     }
 
-    files_show_space();
-    return result;
+    // Timed as a request: paths_close deletes a .part the connection left, which may be on the stick.
+    upgrade_request_begin();
+    paths_close();
+    if (!work_leaving())
+    {
+        files_show_space();
+    }
+
+    upgrade_request_end();
+    // Loadout is done, and a game is there to play: how, rather than that Loadout left. Not after an install that didn't end well.
+    return result == LEFT && install_last_whole() ? STATUS_PLAY_LINE : result;
 }
 
 void control_serve_ready(fd_set *readable, status_report report)
@@ -766,22 +1323,46 @@ void control_serve_ready(fd_set *readable, status_report report)
         return;
     }
 
+    // Each reply goes out whole at once. With Nagle's algorithm, lwIP held back a reply's last, short frame until the PC
+    // had acknowledged everything before it, and Windows delays acknowledging an odd last frame: about 47 ms (up to
+    // 200 ms) on every such reply, such as each 16 KiB one. The PC sends one request at a time, so there is nothing to
+    // gather. It needs the SMAP driver's refill (third_party/ps2sdk-smap): with ps2sdk's own, a third full frame sent at
+    // once waited for lwIP's retransmission in PCSX2.
+    int no_delay = 1;
+    lwip_setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay));
+
     // s_addr is in network byte order, so its bytes are already in display order.
     const unsigned char *address = (const unsigned char *)&peer.sin_addr.s_addr;
     char from[32];
     snprintf(from, sizeof(from), "From %u.%u.%u.%u", address[0], address[1], address[2], address[3]);
-    report(STATUS_CONNECTED, from, STATUS_NO_PROGRESS);
-    const char *end = serve_session(client, report);
+    if (!opljob_running())
+    {
+        report(STATUS_CONNECTED, from, STATUS_NO_PROGRESS);
+    }
+
+    int hello_seen = 0;
+    const char *end = serve_session(client, report, &hello_seen);
     lwip_close(client);
-    if (upgrade_run_pending())
+    if (upgrade_run_pending() && !work_leaving())
     {
         report(STATUS_UPDATING, NULL, STATUS_NO_PROGRESS);
         // Gives lwIP time to deliver the last reply before the IOP reset ends the network.
         sleep(1);
-        upgrade_run();
-        report(STATUS_UPDATE_FAILED, NULL, STATUS_NO_PROGRESS);
-        SleepThread();
+        // Leave, chosen meanwhile, goes to the menu, as the TV said, not to the new Loadout Bay.
+        if (!work_leaving())
+        {
+            upgrade_run();
+            report(STATUS_UPDATE_FAILED, NULL, STATUS_NO_PROGRESS);
+            work_end();
+            SleepThread();
+        }
     }
 
-    report(STATUS_READY, end, STATUS_NO_PROGRESS);
+    // The PC that watched the change of OPL's partition has been told, and looks for the copy started now.
+    opljob_restart(report);
+    // Not while a job runs, nor over how one ended until the next PC.
+    if (!opljob_show(report))
+    {
+        report(STATUS_READY, end, STATUS_NO_PROGRESS);
+    }
 }

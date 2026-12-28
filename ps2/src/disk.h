@@ -26,13 +26,21 @@ int disk_ready(void);
 // Disk size in whole GB, or 0 when there is no usable disk.
 unsigned int disk_size_gb(void);
 
-// Total 512-byte sectors, and the free sectors the driver can still hand out
-// as new partitions (APA partition sizes are powers of two, so this can be less
-// than the unused space).
-// Returns 0, -ENODEV without a usable disk, or -EIO.
-int disk_space(u64 *total_sectors, u64 *free_sectors);
+// The disk's 512-byte sectors. Returns 0, -ENODEV without a usable disk, or -EIO.
+int disk_total(u64 *total_sectors);
 
-// Puts the free space on the screen. Without an answer from the disk, the screen keeps what it had.
+// The largest partition the driver makes in one piece (HDIOC_MAXSECTOR), in sectors. Returns as disk_total.
+int disk_max_piece(u32 *sectors);
+
+// The disk's sectors and the free ones, where a new partition can go (parts_room), counted over the disk's partition list:
+// the driver's own estimate (HDIOC_FREESECTOR, as Sony's) counts two empty partitions of one size as less than they are,
+// so it was wrong once games had been removed. When new partitions must end before the disk's end (setup_apa_limit), the
+// total is at most that end and the free sectors are those between the partition list's end and it, as only they take a new
+// partition (jail_check_room); none when no place is known to be safe. *cause is the end's JAIL_CAUSE_. Returns 0, -ENODEV
+// without a usable disk, -EIO, or the error of a list that can't be read whole.
+int disk_room(u64 *total_sectors, u64 *free_sectors, int *cause);
+
+// Puts disk_room's free space on the screen. Without an answer from the disk, the screen keeps what it had.
 void disk_show_free(void);
 
 // Creates the test partition for total_bytes of data. Each block is written to

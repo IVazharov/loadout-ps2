@@ -22,8 +22,8 @@ public sealed class BayArtworkTests : IDisposable
         cache.Store(rtcw.DiscId, OplArtKind.Cover, TinyImages.Png((1, 2, 3), (4, 5, 6)));
         cache.Store(rtcw.DiscId, OplArtKind.Screenshot1, TinyImages.Png((4, 5, 6), (7, 8, 9)));
 
-        var plan = BayArtwork.Plan([rtcw, gow], cache, new HashSet<string> { "SLUS_202.97_COV.png" }, replaceExisting: false);
-        var replace = BayArtwork.Plan([rtcw, gow], cache, new HashSet<string> { "SLUS_202.97_COV.png" }, replaceExisting: true);
+        var plan = BayArtwork.Plan([rtcw, gow], cache, new Dictionary<string, long> { ["SLUS_202.97_COV.png"] = 5 }, replaceExisting: false);
+        var replace = BayArtwork.Plan([rtcw, gow], cache, new Dictionary<string, long> { ["SLUS_202.97_COV.png"] = 5 }, replaceExisting: true);
 
         Assert.Equal(["SLUS_202.97_SCR.png", "SLUS_202.97_SCR1.png"], plan.ToSend.Select(file => file.RemoteName));
         Assert.Equal(1, plan.AlreadyOnPs2);
@@ -97,6 +97,7 @@ public sealed class BayArtworkTests : IDisposable
         var result = Assert.Single(run.Results);
         Assert.Equal(BayInstallOutcome.Installed, result.Outcome);
         Assert.True(result.ArtworkMissing);
+        Assert.Null(result.ArtworkWhy);
         Assert.Contains("No artwork could be downloaded", result.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(BayWire.CommandFileWrite, bay.Commands);
     }
@@ -112,6 +113,7 @@ public sealed class BayArtworkTests : IDisposable
 
         Assert.Equal([BayInstallOutcome.Installed, BayInstallOutcome.Installed], run.Results.Select(result => result.Outcome));
         Assert.All(run.Results, result => Assert.True(result.ArtworkMissing));
+        Assert.StartsWith("Its artwork wasn't sent: ", run.Results[0].ArtworkWhy, StringComparison.Ordinal);
         Assert.Contains("artwork could not be sent", run.Results[0].Message, StringComparison.Ordinal);
         Assert.NotNull(run.Library);
     }
@@ -221,6 +223,34 @@ public sealed class BayArtworkTests : IDisposable
         Assert.Equal(
             [new CoverReadProgress(1, 3, "SLUS-20297"), new CoverReadProgress(2, 3, null), new CoverReadProgress(3, 3, "SLUS-20035")],
             reports);
+    }
+
+    // The list of games is one PS2's: another at that address gets none of its artwork.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ArtworkGoesOnlyToThePs2TheListIsOf(bool sends)
+    {
+        var cache = new ArtworkCache(_root);
+        var rtcw = Game("SLUS-20297", "Return to Castle Ravensworth");
+        cache.Store(rtcw.DiscId, OplArtKind.Cover, TinyImages.Png((1, 2, 3), (4, 5, 6)));
+        using var bay = new FakeLoadoutBay(disk: Disk);
+        bay.ConsoleInfo += "console_id=0123456789ABCDEF\n";
+        string key;
+        using (var asked = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port))
+        {
+            key = sends ? (await asked.GetConsoleInfoAsync()).ConsoleKey! : "another PS2's";
+        }
+
+        var send = BayArtwork.SendAsync("127.0.0.1", [rtcw], cache, replaceExisting: true, port: bay.Port, ps2: ListedPs2.WithoutOpl("127.0.0.1", key));
+        if (sends)
+        {
+            Assert.Single((await send).Sent);
+            return;
+        }
+
+        await Assert.ThrowsAsync<OtherPs2Exception>(() => send);
+        Assert.DoesNotContain(BayWire.CommandFileWrite, bay.Commands);
     }
 
     [Fact]

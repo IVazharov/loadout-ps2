@@ -7,6 +7,7 @@ public sealed record ArtworkDownload(string SourceName, byte[] Content);
 
 public interface IArtworkProvider
 {
+    /// <summary>The file, or null where the website says that it has none; throws where it gives no answer.</summary>
     Task<ArtworkDownload?> DownloadAsync(DiscId discId, OplArtKind kind, CancellationToken cancellationToken);
 }
 
@@ -39,11 +40,8 @@ public sealed class Luden02ArtworkProvider : IArtworkProvider
             return null;
         }
 
-        if (!response.IsSuccessStatusCode)
-        {
-            return null;
-        }
-
+        // Any other refusal says nothing about the file: a failure (HttpRequestException), as no answer is.
+        response.EnsureSuccessStatusCode();
         var length = response.Content.Headers.ContentLength;
         if (length is > ArtworkImages.MaxBytes)
         {

@@ -1,4 +1,3 @@
-using System.Globalization;
 using Loadout.Library;
 
 namespace Loadout.Core;
@@ -14,29 +13,38 @@ public class InstalledGameRowLabelTests
     public void ModesAreTheSetBitsAsOplModeNumbers(int flags, string expected) =>
         Assert.Equal(expected, InstalledGameRow.Modes((byte)flags));
 
-    [Theory]
-    [InlineData(0x40, 4, "UDMA 4")]
-    [InlineData(0x40, 0, "UDMA 0")]
-    [InlineData(0x20, 2, "MDMA 2")]
-    [InlineData(0x00, 4, "0x00 / 4")]
-    [InlineData(0x41, 3, "0x41 / 3")]
-    public void TransferNamesMdmaAndUdmaAndKeepsOtherTypesRaw(int type, int mode, string expected) =>
-        Assert.Equal(expected, InstalledGameRow.Transfer((byte)type, (byte)mode));
-
     [Fact]
     public void SizeIsSectorsInGigabytesWithTwoDecimals() =>
-        Assert.Equal(4.08.ToString("0.00", CultureInfo.CurrentCulture) + " GB", InstalledGameRow.Size(2140832));
+        Assert.Equal("4.08 GB", InstalledGameRow.Size(2140832));
 
     [Fact]
     public void AnIncompleteInstallHasADashForItsSize() => Assert.Equal("–", InstalledGameRow.Size(0));
 
+    // An unfinished install has no header yet, where the type stands: its type isn't "0x00".
+    [Theory]
+    [InlineData(0x14, false, "DVD")]
+    [InlineData(0x12, false, "CD")]
+    [InlineData(0x77, false, "0x77")]
+    [InlineData(0x00, true, "–")]
+    [InlineData(0x00, false, "–")]
+    public void ATypeThatIsntKnownIsADash(int type, bool incomplete, string expected) =>
+        Assert.Equal(expected, new InstalledGameRow("PP.SLUS-20745.HDL.Gnome_2", "Gnome 2", "SLUS-20745", 0, 0, 0, (byte)type, 0, Incomplete: incomplete).DiscTypeLabel);
+
+    // The header's modes and transfer are another tool's: the columns show OPL's own, and nothing while those aren't known.
     [Fact]
-    public void TheRowShowsItsOwnFieldsThroughTheLabels()
+    public void TheRowShowsWhatOplGoesByAndNeverTheHeaders()
     {
         var row = new InstalledGameRow("PP.SLUS-20745.HDL.Gnome_2", "Gnome 2", "SLUS_207.45", 0x05, 0x40, 4, 0x14, 2140832);
 
-        Assert.Equal("1, 3", row.ModesLabel);
-        Assert.Equal("UDMA 4", row.TransferLabel);
+        Assert.Equal((string.Empty, string.Empty), (row.ModesLabel, row.TransferLabel));
         Assert.Equal(InstalledGameRow.Size(2140832), row.SizeLabel);
+        Assert.Equal(("–", "UDMA 4"), Labels(new OplModes(0, 7)));
+        Assert.Equal(("2, 8", "MDMA 0"), Labels(new OplModes(0x82, 0)));
+
+        (string, string) Labels(OplModes opl)
+        {
+            var known = row with { Opl = opl };
+            return (known.ModesLabel, known.TransferLabel);
+        }
     }
 }

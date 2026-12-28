@@ -1,0 +1,90 @@
+[
+  {
+    "tag_name": "opentuna",
+    "name": "Latest PS2BBL + OpenTuna",
+    "draft": false,
+    "prerelease": true,
+    "published_at": "2026-02-11T15:59:25Z",
+    "html_url": "https://github.com/israpps/PlayStation2-Basic-BootLoader/releases/tag/opentuna",
+    "assets": [
+      {
+        "id": 354268095,
+        "name": "PS2BBL_OpenTuna_Installer.7z",
+        "size": 1882378,
+        "updated_at": "2026-02-11T15:59:26Z",
+        "digest": "sha256:a8de75d88fd1305b7427563691ae5f37c9c151327f560de2a68e6c3e28016f1c",
+        "browser_download_url": "https://github.com/israpps/PlayStation2-Basic-BootLoader/releases/download/opentuna/PS2BBL_OpenTuna_Installer.7z"
+      }
+    ]
+  },
+  {
+    "tag_name": "latest",
+    "name": "Latest development build",
+    "draft": false,
+    "prerelease": true,
+    "published_at": "2026-02-11T15:58:48Z",
+    "html_url": "https://github.com/israpps/PlayStation2-Basic-BootLoader/releases/tag/latest",
+    "assets": [
+      {
+        "id": 354267852,
+        "name": "PS2BBL.7z",
+        "size": 908556,
+        "updated_at": "2026-02-11T15:58:49Z",
+        "digest": "sha256:2b0a8b6de922ab213c64a228cc766039c14fe1504c76c5d908e1695c2257df60",
+        "browser_download_url": "https://github.com/israpps/PlayStation2-Basic-BootLoader/releases/download/latest/PS2BBL.7z"
+      }
+    ]
+  },
+  {
+    "tag_name": "v1.2.0",
+    "name": "v1.2.0 release ",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2023-10-05T16:29:09Z",
+    "html_url": "https://github.com/israpps/PlayStation2-Basic-BootLoader/releases/tag/v1.2.0",
+    "assets": [
+      {
+        "id": 129204055,
+        "name": "PS2BBL-v1.2.0.7z",
+        "size": 593238,
+        "updated_at": "2023-10-05T16:33:29Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/PlayStation2-Basic-BootLoader/releases/download/v1.2.0/PS2BBL-v1.2.0.7z"
+      },
+      {
+        "id": 129203983,
+        "name": "PS2BBL_KELF-v1.2.0.7z",
+        "size": 521462,
+        "updated_at": "2023-10-05T16:33:29Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/PlayStation2-Basic-BootLoader/releases/download/v1.2.0/PS2BBL_KELF-v1.2.0.7z"
+      },
+      {
+        "id": 129204057,
+        "name": "PS2BBL_OpenTuna_Installer-v1.2.0.7z",
+        "size": 1860197,
+        "updated_at": "2023-10-05T16:33:29Z",
+        "digest": null,
+        "browser_download_url": "https://github.com/israpps/PlayStation2-Basic-BootLoader/releases/download/v1.2.0/PS2BBL_OpenTuna_Installer-v1.2.0.7z"
+      }
+    ]
+  },
+  {
+    "tag_name": "kelf",
+    "name": "latest KELF Binaries",
+    "draft": false,
+    "prerelease": true,
+    "published_at": "2023-07-27T18:52:08Z",
+    "html_url": "https://github.com/israpps/PlayStation2-Basic-BootLoader/releases/tag/kelf",
+    "assets": [
+      {
+        "id": 268051190,
+        "name": "PS2BBL_KELF.7z",
+        "size": 1116069,
+        "updated_at": "2025-06-28T02:27:28Z",
+        "digest": "sha256:ff8c7e86537f0c38e42bef5cc27e98586468812fb619b277cf39993a82f5eb3f",
+        "browser_download_url": "https://github.com/israpps/PlayStation2-Basic-BootLoader/releases/download/kelf/PS2BBL_KELF.7z"
+      }
+    ]
+  }
+]

@@ -74,11 +74,11 @@ internal sealed class ChdZlibCodec : IChdCodec
 
         if (output != destination.Length)
         {
-            throw new ChdException("This chd is damaged: part of its data ends early.");
+            throw new ChdException("This CHD is damaged: part of its data ends early.");
         }
     }
 
-    private static ChdException Damaged() => new("This chd is damaged: part of its data does not make sense.");
+    private static ChdException Damaged() => new("This CHD is damaged: part of its data does not make sense.");
 
     private uint ReadBits(int count)
     {
@@ -86,7 +86,7 @@ internal sealed class ChdZlibCodec : IChdCodec
         {
             if (_position >= _end)
             {
-                throw new ChdException("This chd is damaged: part of its data ends early.");
+                throw new ChdException("This CHD is damaged: part of its data ends early.");
             }
 
             _buffer |= (uint)_source[_position++] << _bits;
@@ -131,7 +131,7 @@ internal sealed class ChdZlibCodec : IChdCodec
         _bits = 0;
         if (_position + 4 > _end)
         {
-            throw new ChdException("This chd is damaged: part of its data ends early.");
+            throw new ChdException("This CHD is damaged: part of its data ends early.");
         }
 
         var length = _source[_position] | (_source[_position + 1] << 8);

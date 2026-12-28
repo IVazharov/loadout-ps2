@@ -8,6 +8,7 @@
 #include "bench.h"
 #include "control.h"
 #include "install.h"
+#include "look.h"
 #include "ui_internal.h"
 
 #define SETTLE_MS 250
@@ -35,6 +36,7 @@ enum strip
 {
     STRIP_PORTS,
     STRIP_NOTICE,
+    STRIP_WARN, // something can't be done
     STRIP_ERROR,
 };
 
@@ -114,6 +116,12 @@ static int dirty(void)
                                || memcmp(draft.gateway, original.gateway, 4) != 0);
 }
 
+// Whether there is something to save, and somewhere: a change, or a file with a mistake, which the settings shown replace.
+static int can_save(const struct model *m)
+{
+    return m->can_save && (dirty() || m->source == UI_SOURCE_IGNORED);
+}
+
 static int row_enabled(enum row row, const struct model *m)
 {
     switch (row)
@@ -121,7 +129,7 @@ static int row_enabled(enum row row, const struct model *m)
     case ROW_MODE:
         return 1;
     case ROW_SAVE:
-        return dirty() && m->can_save;
+        return can_save(m);
     default:
         return !draft.use_dhcp;
     }
@@ -164,7 +172,7 @@ static const char *validate(int *row)
 
     if (gateway == ip)
     {
-        return "Gateway can't be this console's address.";
+        return "Gateway can't be this PS2's address.";
     }
 
     *row = -1;
@@ -189,7 +197,7 @@ void netscreen_open(const struct model *m, unsigned t)
     // Where the settings came from, for a moment; a problem stays until it is saved over.
     if (!m->can_save)
     {
-        set_strip(STRIP_NOTICE, "Can't save where Loadout Bay was started.", 0);
+        set_strip(STRIP_WARN, "Can't save where Loadout Bay was started.", 0);
     }
     else if (m->source == UI_SOURCE_IGNORED)
     {
@@ -197,7 +205,7 @@ void netscreen_open(const struct model *m, unsigned t)
     }
     else
     {
-        set_strip(STRIP_NOTICE, m->source == UI_SOURCE_FILE ? "Using loadout-bay.cfg." : "No loadout-bay.cfg: using DHCP.",
+        set_strip(STRIP_NOTICE, m->source == UI_SOURCE_FILE ? "Using loadout-bay.cfg." : "No loadout-bay.cfg: automatic address.",
                   t + NOTICE_MS);
     }
 }
@@ -236,14 +244,14 @@ static void open_octets(int row)
 
 static void save(const struct model *m, unsigned t)
 {
-    if (!dirty() || !m->can_save)
+    if (!can_save(m))
     {
         return;
     }
 
     if (m->connected)
     {
-        set_strip(STRIP_NOTICE, "Loadout is connected. Close it on the PC first.", t + NOTICE_MS);
+        set_strip(STRIP_WARN, "Loadout is connected. Close it on the PC first.", t + NOTICE_MS);
         return;
     }
 
@@ -426,7 +434,7 @@ static void on_octets(unsigned pressed)
 
 int netscreen_input(unsigned pressed, const struct model *m, unsigned t)
 {
-    if ((int)(t - opened) < SETTLE_MS)
+    if (!look_since(t, opened, SETTLE_MS))
     {
         return 0;
     }
@@ -520,9 +528,9 @@ static void draw_list(const struct model *m, unsigned t)
     for (int i = 0; i < 2; i++)
     {
         int selected = draft.use_dhcp == (i == 0);
-        float x = 360 + i * 96;
-        gfx_panel(x, 102, 92, 28, 4, selected ? AMBER : SURFACE_CHIP, GFX_OPAQUE);
-        gfx_text(FONT_BODY, x + 46, 124, i == 0 ? "DHCP" : "STATIC", selected ? INK : TEXT_SECONDARY, GFX_CENTER);
+        float x = 304 + i * 124;
+        gfx_panel(x, 102, 120, 28, 4, selected ? AMBER : SURFACE_CHIP, GFX_OPAQUE);
+        gfx_text(FONT_BODY, x + 60, 124, i == 0 ? "Automatic" : "Fixed", selected ? INK : TEXT_SECONDARY, GFX_CENTER);
     }
 
     draw_address_row(ROW_IP, "IP address", draft.ip, m->ip, m);
@@ -570,7 +578,7 @@ static void draw_list(const struct model *m, unsigned t)
         gfx_panel(64, 280, 248, 40, 4, SURFACE_CHIP, GFX_OPAQUE);
     }
 
-    gfx_text(FONT_BODY, 188, 308, dirty() ? "Save and apply" : "No changes",
+    gfx_text(FONT_BODY, 188, 308, dirty() ? "Save and apply" : save_enabled ? "Save" : "No changes",
              save_focused ? INK : save_enabled ? TEXT_PRIMARY : TEXT_DISABLED, GFX_CENTER);
     gfx_text(FONT_LABEL, 328, 296, "SAVES TO", TEXT_LABEL, GFX_LEFT);
     char cut[WIDGET_TEXT_LENGTH * 2];
@@ -579,7 +587,7 @@ static void draw_list(const struct model *m, unsigned t)
              GFX_LEFT);
 
     // The strip: a problem, a notice, or the ports.
-    if (strip != STRIP_PORTS && strip_until != 0 && (int)(t - strip_until) >= 0)
+    if (strip != STRIP_PORTS && strip_until != 0 && look_reached(t, strip_until))
     {
         set_strip(STRIP_PORTS, "", 0);
     }
@@ -596,8 +604,12 @@ static void draw_list(const struct model *m, unsigned t)
     {
         int error = strip == STRIP_ERROR;
         gfx_panel(64, 328, 512, 32, 4, error ? STATE_ERROR_FILL : SURFACE_CHIP, GFX_OPAQUE);
-        widget_icon(error ? KIND_ERROR : KIND_WARN, 76, 330, 0);
-        gfx_text(FONT_BODY, 112, 352, widget_fit(FONT_BODY, strip_text, 456, cut, sizeof(cut)), TEXT_PRIMARY, GFX_LEFT);
+        if (strip != STRIP_NOTICE)
+        {
+            widget_icon(error ? KIND_ERROR : KIND_WARN, 76, 330, 0);
+        }
+
+        gfx_text(FONT_BODY, strip == STRIP_NOTICE ? 88 : 112, 352, widget_fit(FONT_BODY, strip_text, 456, cut, sizeof(cut)), TEXT_PRIMARY, GFX_LEFT);
     }
 }
 
@@ -676,7 +688,7 @@ static void draw_saving(const struct model *m, unsigned t)
     default:
         widget_icon(KIND_BUSY, 96, 136, t);
         gfx_text(FONT_HEADLINE, 136, 162, "Saving settings", TEXT_PRIMARY, GFX_LEFT);
-        gfx_text(FONT_BODY, 96, 204, draft.use_dhcp ? "Then asking the DHCP server." : "Then setting the address.",
+        gfx_text(FONT_BODY, 96, 204, draft.use_dhcp ? "Then asking the router." : "Then setting the address.",
                  TEXT_SECONDARY, GFX_LEFT);
         break;
     }

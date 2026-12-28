@@ -137,6 +137,96 @@ public class DiscCopyMapTests
     public void ABrokenMapIsRefused(string text) =>
         Assert.Throws<InvalidDataException>(() => DiscCopyMap.Parse(text));
 
+    // Whoever reads the map, such as the page's list, a virus scanner or the index of Windows' search, holds it for a moment only.
+    [Fact]
+    public async Task AMapBeingReadIsReplacedOnceThatIsDone()
+    {
+        var folder = Directory.CreateTempSubdirectory("loadout-map-").FullName;
+        try
+        {
+            var path = Path.Combine(folder, "game.map");
+            var map = DiscCopyMap.New(100, "x");
+            map.Save(path);
+            var read = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var done = Task.Delay(200).ContinueWith(_ => read.Dispose(), TaskScheduler.Default);
+            map.Mark(0, 50, DiscSectorState.ReadNormally);
+
+            map.Save(path);
+
+            await done;
+            Assert.Equal(50, DiscCopyMap.Load(path).ReadSectors);
+            Assert.False(File.Exists(path + ".new"));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    // Held for good, that is told, as the copy would else go on for hours with no map on the disk; the old one stays whole.
+    [Fact]
+    public void AMapHeldForGoodIsToldAndTheOldOneStays()
+    {
+        var folder = Directory.CreateTempSubdirectory("loadout-map-").FullName;
+        try
+        {
+            var path = Path.Combine(folder, "game.map");
+            var map = DiscCopyMap.New(100, "x");
+            map.Save(path);
+            var old = File.ReadAllText(path);
+            map.Mark(0, 50, DiscSectorState.ReadNormally);
+            using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                Assert.ThrowsAny<IOException>(() => map.Save(path));
+            }
+
+            Assert.Equal(old, File.ReadAllText(path));
+            Assert.Equal(0, DiscCopyMap.Load(path).ReadSectors);
+
+            map.Save(path);
+            Assert.Equal(50, DiscCopyMap.Load(path).ReadSectors);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task TheMapReadsWholeWhileItIsSavedAgainAndAgain()
+    {
+        var folder = Directory.CreateTempSubdirectory("loadout-map-").FullName;
+        try
+        {
+            var path = Path.Combine(folder, "game.map");
+            var map = DiscCopyMap.New(100, "x");
+            map.Save(path);
+            using var stop = new CancellationTokenSource();
+            var reads = Task.Run(() =>
+            {
+                var count = 0;
+                for (; !stop.IsCancellationRequested; count++)
+                {
+                    Assert.Equal(100, DiscCopyMap.Load(path).Sectors);
+                }
+
+                return count;
+            });
+            for (var i = 0; i < 100; i++)
+            {
+                map.Mark(i % 100, 1, DiscSectorState.ReadNormally);
+                map.Save(path);
+            }
+
+            stop.Cancel();
+            Assert.True(await reads > 0);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     [Fact]
     public void TheProofOfConceptsFailedMarkReadsAsFailed()
     {

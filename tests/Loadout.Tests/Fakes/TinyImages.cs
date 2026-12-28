@@ -42,7 +42,8 @@ internal static class TinyImages
 
     public static readonly byte[] Html = "<html><body>not a cover</body></html>"u8.ToArray();
 
-    private static byte[] EncodePng(int width, int height, byte[] raw)
+    /// <summary>A PNG of 8-bit rows, each starting with its filter: RGB (colour type 2) or RGBA (6).</summary>
+    public static byte[] EncodePng(int width, int height, byte[] raw, byte colourType = 2)
     {
         using var compressed = new MemoryStream();
         using (var zlib = new ZLibStream(compressed, CompressionLevel.Fastest, leaveOpen: true))
@@ -54,7 +55,7 @@ internal static class TinyImages
         BinaryPrimitives.WriteInt32BigEndian(header, width);
         BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), height);
         header[8] = 8;
-        header[9] = 2;
+        header[9] = colourType;
         using var output = new MemoryStream();
         output.Write(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
         WriteChunk(output, "IHDR", header);

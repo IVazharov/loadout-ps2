@@ -48,7 +48,7 @@ internal sealed class ChdHuffman
             var repeat = (int)bits.Read(width) + 3;
             if (node + repeat > _codes)
             {
-                throw new ChdException("This chd is damaged: part of its data does not make sense.");
+                throw new ChdException("This CHD is damaged: part of its data does not make sense.");
             }
 
             _lengths.AsSpan(node, repeat).Fill((byte)length);
@@ -123,7 +123,7 @@ internal sealed class ChdHuffman
         {
             if (length > _maxBits)
             {
-                throw new ChdException("This chd is damaged: part of its data does not make sense.");
+                throw new ChdException("This CHD is damaged: part of its data does not make sense.");
             }
 
             starts[length]++;
@@ -135,7 +135,7 @@ internal sealed class ChdHuffman
             var next = (current + starts[length]) >> 1;
             if (length != 1 && next * 2 != current + starts[length])
             {
-                throw new ChdException("This chd is damaged: part of its data does not make sense.");
+                throw new ChdException("This CHD is damaged: part of its data does not make sense.");
             }
 
             starts[length] = current;
@@ -157,7 +157,7 @@ internal sealed class ChdHuffman
             var size = 1u << shift;
             if (first + size > _lookup.Length)
             {
-                throw new ChdException("This chd is damaged: part of its data does not make sense.");
+                throw new ChdException("This CHD is damaged: part of its data does not make sense.");
             }
 
             _lookup.AsSpan((int)first, (int)size).Fill((ushort)((code << 5) | length));

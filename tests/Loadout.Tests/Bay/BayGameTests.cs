@@ -100,7 +100,7 @@ public sealed class BayGameTests
     [InlineData("PP.SLUS-20062.HDL.Grand_Theft", "SLUS-20062", "Grand Theft")]
     public void OtherToolsGameNamesGiveTheirDiscIdAndTitle(string name, string discId, string title)
     {
-        // As a tester's games from another tool were named (2026-11-19): without .HDL., Loadout couldn't change them.
+        // As games from another tool may be named: without .HDL., Loadout couldn't change them.
         Assert.Equal(discId, BayGame.DiscIdOfName(name));
         Assert.Equal(title, BayGame.TitleOfName(name));
     }

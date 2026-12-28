@@ -40,9 +40,23 @@ internal static class SqliteFile
     public static SqliteConnection Open(string connectionString)
     {
         var connection = new SqliteConnection(connectionString);
-        connection.Open();
-        Execute(connection, "PRAGMA busy_timeout = 2000;");
-        return connection;
+        try
+        {
+            connection.Open();
+            Execute(connection, "PRAGMA busy_timeout = 2000;");
+            if (DiskFlush.OffForTests)
+            {
+                Execute(connection, "PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY;");
+            }
+
+            return connection;
+        }
+        catch
+        {
+            // A file that isn't a database isn't kept open.
+            connection.Dispose();
+            throw;
+        }
     }
 
     public static void Execute(SqliteConnection connection, string sql)
@@ -76,24 +90,41 @@ internal static class SqliteFile
 
     /// <summary>
     /// Adds a column that an older file was created without. Returns true when the
-    /// column was added now, so the caller can fill it for existing rows.
+    /// column was added now, so the caller can fill it for existing rows. Two
+    /// Loadouts started at once after an update both find it missing, and only one
+    /// can add it: the other finds it there when its own try fails.
     /// </summary>
     public static bool AddColumnIfMissing(SqliteConnection connection, string table, string column, string definition)
     {
-        using (var info = connection.CreateCommand())
+        if (HasColumn(connection, table, column))
         {
-            info.CommandText = $"PRAGMA table_info({table});";
-            using var reader = info.ExecuteReader();
-            while (reader.Read())
+            return false;
+        }
+
+        try
+        {
+            Execute(connection, $"ALTER TABLE {table} ADD COLUMN {column} {definition};");
+            return true;
+        }
+        catch (SqliteException) when (HasColumn(connection, table, column))
+        {
+            return false;
+        }
+    }
+
+    private static bool HasColumn(SqliteConnection connection, string table, string column)
+    {
+        using var info = connection.CreateCommand();
+        info.CommandText = $"PRAGMA table_info({table});";
+        using var reader = info.ExecuteReader();
+        while (reader.Read())
+        {
+            if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
             {
-                if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
-                {
-                    return false;
-                }
+                return true;
             }
         }
 
-        Execute(connection, $"ALTER TABLE {table} ADD COLUMN {column} {definition};");
-        return true;
+        return false;
     }
 }

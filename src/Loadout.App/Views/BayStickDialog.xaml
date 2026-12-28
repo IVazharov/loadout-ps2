@@ -1,0 +1,121 @@
+<local:LoadoutWindow x:Class="Loadout.App.BayStickDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Loadout.App"
+        xmlns:bay="clr-namespace:Loadout.Bay;assembly=Loadout.Core"
+        xmlns:core="clr-namespace:Loadout.Core;assembly=Loadout.Core"
+        xmlns:c="clr-namespace:Loadout.App.Controls"
+        Title="{x:Static core:ProductInfo.Name}"
+        Width="560"
+        SizeToContent="Height"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        AutomationProperties.Name="{x:Static bay:BayStickTexts.Title}"
+        AutomationProperties.HelpText="{x:Static bay:BayStickTexts.Intro}"
+        Background="{DynamicResource AppSurfaceRaised}">
+    <local:LoadoutWindow.Resources>
+        <!-- The note's units whole, and no "stick." alone on its last line. -->
+        <c:WholeUnitsConverter x:Key="NoteUnits" LongestLoneWord="6" />
+        <!-- One drive, as DriveSetupDialog's choices: a radio mark (an amber dot when chosen), its name, and its file system and room. -->
+        <DataTemplate x:Key="DriveRow">
+            <DockPanel Margin="0,6">
+                <Grid Width="16" Height="16" Margin="0,3,12,0" VerticalAlignment="Top" DockPanel.Dock="Left">
+                    <Ellipse x:Name="Ring" Stroke="{DynamicResource AppMuted}" StrokeThickness="1.5" />
+                    <Ellipse x:Name="Dot" Width="8" Height="8" Fill="{DynamicResource AppAccentFill}" Visibility="Collapsed" />
+                </Grid>
+                <StackPanel>
+                    <TextBlock Style="{StaticResource Text.Body}" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Style="{StaticResource Text.Detail}" Opacity="0.75" Text="{Binding Detail, Converter={StaticResource WholeUnits}}" TextWrapping="Wrap" />
+                </StackPanel>
+            </DockPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                    <Setter TargetName="Ring" Property="Stroke" Value="{DynamicResource AppAccentFill}" />
+                    <Setter TargetName="Dot" Property="Visibility" Value="Visible" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+        <ControlTemplate x:Key="WholeList" TargetType="ListBox">
+            <ItemsPresenter />
+        </ControlTemplate>
+    </local:LoadoutWindow.Resources>
+    <!-- Which stick Loadout Bay goes to: the drives as they come and go, what is to be said of the one chosen, and Copy. Enter is Copy while
+         that is on, else Cancel. -->
+    <DockPanel KeyboardNavigation.TabNavigation="Cycle">
+        <Border DockPanel.Dock="Bottom" Height="64" Padding="24,0" Background="{DynamicResource AppBackground}">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <Button x:Name="CopyButton"
+                        Style="{StaticResource PrimaryButton}"
+                        IsDefault="{Binding CanCopy, Mode=OneWay}"
+                        IsEnabled="{Binding CanCopy, Mode=OneWay}"
+                        AutomationProperties.Name="{Binding CopyName, Mode=OneWay}"
+                        Command="{Binding CopyCommand}">
+                    <StackPanel Orientation="Horizontal">
+                        <Control Width="16"
+                                 Height="16"
+                                 Margin="0,0,8,0"
+                                 Style="{StaticResource Spinner}"
+                                 Visibility="{Binding IsCopying, Converter={StaticResource VisibleWhenTrue}}" />
+                        <AccessText VerticalAlignment="Center" Text="{Binding CopyLabel}" />
+                    </StackPanel>
+                </Button>
+                <Button Margin="8,0,0,0" IsCancel="True" IsDefault="{Binding CancelIsDefault, Mode=OneWay}" Content="Cancel" />
+            </StackPanel>
+        </Border>
+        <!-- Never taller than the screen: this scrolls and the buttons stay. -->
+        <ScrollViewer Focusable="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="24">
+                <TextBlock Style="{StaticResource Text.DialogTitle}" Text="{x:Static bay:BayStickTexts.Title}" TextWrapping="Wrap" />
+                <TextBlock Margin="0,8,0,0" Text="{x:Static bay:BayStickTexts.Intro}" TextWrapping="Wrap" Foreground="{DynamicResource AppMuted}" />
+                <TextBlock Margin="0,20,0,6" Style="{StaticResource FieldLabel}" Text="USB STICK" AutomationProperties.Name="USB stick" />
+                <ListBox x:Name="DriveList"
+                         SelectionMode="Single"
+                         ItemsSource="{Binding Rows}"
+                         SelectedItem="{Binding Selected}"
+                         IsEnabled="{Binding CanChoose, Mode=OneWay}"
+                         ItemContainerStyle="{StaticResource ChoiceItemStyle}"
+                         Template="{StaticResource WholeList}"
+                         ItemTemplate="{StaticResource DriveRow}"
+                         PreviewMouseLeftButtonUp="DriveList_OnPreviewMouseLeftButtonUp"
+                         AutomationProperties.Name="USB stick" />
+                <TextBlock Margin="0,8,0,0"
+                           Style="{StaticResource Text.Detail}"
+                           Foreground="{DynamicResource AppMuted}"
+                           Text="{Binding NotListed}"
+                           TextWrapping="Wrap"
+                           Visibility="{Binding HasNotListed, Converter={StaticResource VisibleWhenTrue}}" />
+                <!-- The note keeps the room of the longest one, so the buttons stay where they are as it changes. -->
+                <StackPanel Margin="0,12,0,0" MinHeight="90">
+                    <TextBlock Style="{StaticResource Text.Body}"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource AppText}"
+                               Text="{Binding NoteHeadline}"
+                               TextWrapping="Wrap"
+                               Visibility="{Binding HasNoteHeadline, Converter={StaticResource VisibleWhenTrue}}" />
+                    <TextBlock x:Name="NoteText"
+                               Text="{Binding Note, Converter={StaticResource NoteUnits}, NotifyOnTargetUpdated=True}"
+                               TextWrapping="Wrap"
+                               AutomationProperties.LiveSetting="Polite"
+                               TargetUpdated="Note_OnTargetUpdated">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Detail}">
+                                <Setter Property="Foreground" Value="{DynamicResource AppMuted}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding NoteWarns}" Value="True">
+                                        <Setter Property="Foreground" Value="{DynamicResource AppWarn}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <CheckBox Margin="0,10,0,0"
+                              Content="{x:Static bay:BayStickTexts.Anyway}"
+                              IsChecked="{Binding Anyway}"
+                              IsEnabled="{Binding CanChoose, Mode=OneWay}"
+                              Visibility="{Binding OffersAnyway, Converter={StaticResource VisibleWhenTrue}}" />
+                </StackPanel>
+                <TextBlock Margin="0,12,0,0" Style="{StaticResource Text.Detail}" Foreground="{DynamicResource AppMuted}" Text="{x:Static bay:BayStickTexts.WhoNeedsIt}" TextWrapping="Wrap" />
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</local:LoadoutWindow>

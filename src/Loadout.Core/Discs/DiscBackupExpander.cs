@@ -1,4 +1,5 @@
 using Loadout.Images;
+using Loadout.Persistence;
 
 namespace Loadout.Discs;
 
@@ -28,7 +29,7 @@ public static class DiscBackupExpander
         var chd = new FileInfo(files.Chd);
         if (!chd.Exists)
         {
-            throw new FileNotFoundException($"{files.Name} has no chd to convert.", files.Chd);
+            throw new FileNotFoundException($"{files.Name} has no CHD to convert.", files.Chd);
         }
 
         var expected = DiscBackupLibrary.ReadHashes(files.Hashes);
@@ -43,6 +44,10 @@ public static class DiscBackupExpander
                 var writing = new DiscBackupCompressor.Forward<long>(read => progress?.Report(WritingShare * read / total));
                 await using var target = new FileStream(files.ImagePart, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20, useAsync: true);
                 written = await DiscImageHashes.CopyAsync(source, target, writing, cancellationToken).ConfigureAwait(false);
+
+                // On the disk itself: the chd goes once the image is read back, which Windows may do from its cache.
+                await target.FlushAsync(cancellationToken).ConfigureAwait(false);
+                DiskFlush.ToDisk(target);
             }
 
             await using (var image = new FileStream(files.ImagePart, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, useAsync: true))
@@ -62,7 +67,7 @@ public static class DiscBackupExpander
         {
             TryDelete(files.ImagePart);
             throw new InvalidDataException(
-                $"The {(files.IsCd ? "bin" : "iso")} made from the chd of {files.Name} did not read back the same as the copy, so the copy is kept as a chd.");
+                $"The {(files.IsCd ? "BIN" : "ISO")} made from the CHD of {files.Name} did not read back the same as the copy, so the copy is kept as a CHD.");
         }
 
         if (files.IsCd)
@@ -70,7 +75,12 @@ public static class DiscBackupExpander
             files.WriteCue(DiscBackupLibrary.CdMode(files.ImagePart));
         }
 
-        File.Move(files.ImagePart, files.Image, overwrite: true);
+        PutInPlace.Move(files.ImagePart, files.Image);
+        if (expected is not null)
+        {
+            DiscBackupLibrary.HashesAreOf(files);
+        }
+
         File.WriteAllText(files.ImagePending, DiscBackupFiles.ImageMadeMark);
         progress?.Report(1);
         return new DiscBackupExpansion(chd.Length, written.Size);

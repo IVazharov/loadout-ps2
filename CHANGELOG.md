@@ -2,6 +2,47 @@
 
 Notable changes to Loadout and Loadout Bay. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Until 1.0.0, every release is a prerelease and behavior can change between minor versions. This changelog has a section for each release.
 
+## 0.12.0 - 2026-12-28
+
+Loadout now takes care of much more than discs and games. It looks after your saves and memory cards, and changes the PS2's apps, files, settings and start-up menu from the PC. Games can go onto a USB stick or SD card too, so a slim PS2, or one without a hard disk, is enough.
+
+New to Loadout? Download `Loadout-PS2-0.12.0-win-x64.zip`, and follow [Get started](https://github.com/IVazharov/loadout-ps2#get-started). Loadout 0.10.0 to 0.11.2 offer this version when they start, and the next Connect updates Loadout Bay too, which needs about 5 MB free in OPL's partition.
+
+This is the short list. [Every change in detail](https://github.com/IVazharov/loadout-ps2/blob/main/docs/changes-0.12.0.md) has the rest.
+
+### Added
+
+- **USB sticks and SD cards.** Pick one at the top of **Install**, and your games go onto it with their artwork and memory cards, as OPL and NHDDL read them. **Prepare for PS2…** erases a drive and formats it for the PS2, also as FAT32 at any size.
+- **Saves and memory cards**, on the new **PS2 Setup** page. Back up the saves on the PS2's memory cards, on OPL's game cards and on PCSX2's, by itself at each Connect if you like. Copy them from card to card, restore an earlier version, or add saves from other sites' files.
+- **OPL's settings and the start-up menu**, on **PS2 Setup** too. Change them from the PC in plain words. The old file is kept, so you can go back.
+- **The PS2's files.** Copy files to and from the hard disk, the memory cards and the USB stick in the PS2. What you delete is copied to your PC first, unless you choose otherwise for big or damaged files.
+- **More room for OPL.** When its partition is full, **Change size…** moves OPL to a bigger one, saves included. So far, this has been tested only in the PCSX2 emulator.
+- **The Apps page** puts OPL, wLaunchELF, NHDDL and other homebrew on the PS2, says when there's a newer version, and can go back to the one before.
+- **More than one PS2.** Give each a name and choose between them.
+- **Your own artwork.** **Change picture…** takes any PNG or JPG as a game's cover, background or screenshot.
+- **Find a game** in a long list, change OPL's modes for several games at once, and drag games onto **Install** from File Explorer.
+- **Put Loadout Bay on a USB stick…** gets a stick ready for the PS2's first start. Nothing on it is erased.
+
+### Changed
+
+- **Connect** finds the PS2 on your network by itself, and the button that looks for it is called **Find the PS2**.
+- **Backup** is called **Back up discs**. Settings, Logs and About are now Ctrl+7 to Ctrl+9.
+- Installed Games shows a game's modes, transfer and partition under **GAME DETAILS**. Right-click a column's heading to have them in the list again.
+- Replacing artwork that is already on the PS2 asks first, as it also replaced pictures you had put there yourself.
+- When an install replaces a memory card that has saves, the card is backed up to your PC first.
+- Loadout Bay saves its updates only over a file named `loadout-bay.elf`. If you gave yours another name, name it so again.
+
+### Fixed
+
+- **The PS2's hard disk.** A power cut during an install or a removal could break the hard disk's list of games, so that Loadout could no longer install or remove any. Loadout Bay now finishes such a change when it next starts. For a list that broke earlier, there is **Repair…** on PS2 Setup's **Files** tab.
+- On a disk that Sony's HDD Browser or the original PSBBN reads, a game past the first 128 GB made them freeze. Games now go only where those can read them.
+- **Loadout Bay** could hang when the PC went off during an install, its picture could freeze, and the controller could stop working after an hour.
+- **Disc copies.** A copy that doesn't match Redump could look like a good one once it was compressed to a CHD. If you backed up discs with 0.11.0 to 0.11.2, look at the **Result** column on **Back up discs**: where it says **Doesn't match**, use **Back up again**.
+- When the PC went off during a backup, the copy resumed later could miss a piece of the disc. That can't happen any more, and **Back up again** mends such a copy too.
+- A copy made without the internet stayed **Not checked yet**. Loadout now checks it by itself later.
+- **Games.** Files added on Install while Loadout still looked at others could disappear from the list, modes saved in GAME DETAILS never showed in the list, and a game could lose its OPL settings when the PS2 went off while they were saved.
+- Without the internet, **Download artwork** said that games have no artwork. It now says that it couldn't look.
+
 ## 0.11.2 - 2026-11-20
 
 A game that OPL's list of game titles doesn't have is named after Redump's name for the disc or its file's name, and Loadout asks for a name when nothing gives one. Installed Games keeps its memory cards after an install, every size is counted as Windows counts it, and updates no longer leave old files behind. LoadoutPS2.exe is about 2 MB smaller, and a few virus scanners no longer raise a false alarm on it.

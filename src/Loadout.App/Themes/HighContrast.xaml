@@ -24,6 +24,7 @@
     <!-- Selection, hover and press of buttons, the amber roles: highlight, with highlight text on it. -->
     <SolidColorBrush x:Key="AppSelection" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}" />
     <SolidColorBrush x:Key="AppSelectionInactive" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}" />
+    <SolidColorBrush x:Key="AppDisabledEdge" Color="{DynamicResource {x:Static SystemColors.GrayTextColorKey}}" />
     <SolidColorBrush x:Key="AppPressed" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}" />
     <SolidColorBrush x:Key="AppAccent" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}" />
     <SolidColorBrush x:Key="AppAccentFill" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}" />

@@ -366,6 +366,30 @@ public class DiscScannerTests
         Assert.Equal(QueueItemStatus.Ready, removed.Status);
     }
 
+    // Why it got no memory card is said while the game is there, and not of a game that is ready again.
+    [Fact]
+    public async Task WhyAGameGotNoMemoryCardGoesWithTheGame()
+    {
+        const string Full = "No memory card: OPL's partition is full.";
+        using var tree = new TempTree();
+        var path = WriteIso(tree, "installed.iso", "Installed", "BOOT2 = cdrom0:\\SLES_538.86;1\n");
+        var scanned = Assert.Single((await ScanAsync(tree, new InstalledGameIndex(), new ScanInput(path, ScanDepth.File))).Items);
+        var queued = scanned with { InstalledFromQueue = true, CardLeftOut = Full };
+        var index = new InstalledGameIndex();
+        Assert.Equal(AddGameResult.Added, index.TryAdd("SLES-53886", "installed.iso"));
+
+        var there = Assert.Single(DiscScanner.ApplyDuplicates([queued], index));
+        Assert.Equal((QueueItemStatus.Installed, Full), (there.Status, there.FriendlyDetail));
+
+        // With its artwork: a reason the two share is said once.
+        string Both(string card, string art) => Assert.Single(DiscScanner.ApplyDuplicates([queued with { CardLeftOut = card, ArtworkLeftOut = art }], index)).FriendlyDetail;
+        Assert.Equal(Full + " No artwork found", Both(Full, "No artwork found"));
+        Assert.Equal("Its memory card could not be made: Why it waits. Nor was its artwork sent.", Both("Its memory card could not be made: Why it waits.", "Its artwork wasn't sent: Why it waits."));
+
+        var removed = Assert.Single(DiscScanner.ApplyDuplicates([queued], new InstalledGameIndex()));
+        Assert.Equal((QueueItemStatus.Ready, scanned.FriendlyDetail), (removed.Status, removed.FriendlyDetail));
+    }
+
     [Fact]
     public async Task ADiscWithAnIncompleteInstallOnThePs2StaysReadyAndSaysInstallingReplacesIt()
     {
@@ -402,6 +426,25 @@ public class DiscScannerTests
 
         Assert.Equal(QueueItemStatus.Duplicate, row.Status);
         Assert.Equal(InstallationState.Installed, row.InstallationStatus);
+    }
+
+    // DETAIL says where a game is already, as the columns that said it are hidden at first; and it goes with the reason.
+    [Fact]
+    public async Task ADuplicateSaysWhereTheGameIsAlready()
+    {
+        using var tree = new TempTree();
+        var first = WriteIso(tree, "a.iso", "Game", "BOOT2 = cdrom0:\\SLES_538.86;1\n");
+        var second = WriteIso(tree, "b.iso", "Game", "BOOT2 = cdrom0:\\SLES_538.86;1\n");
+        var queued = (await ScanAsync(tree, new InstalledGameIndex(), new ScanInput(first, ScanDepth.File), new ScanInput(second, ScanDepth.File))).Items;
+        var installed = new InstalledGameIndex();
+        installed.TryAdd("SLES-53886", "a.iso");
+
+        string[] Details(IReadOnlyList<QueuePreviewItem> rows) => [.. rows.Select(row => row.StatusLabel + ": " + row.FriendlyDetail)];
+        Assert.Equal(["Duplicate: Already on the PS2", "Duplicate: Already on the PS2"], Details(DiscScanner.ApplyDuplicates(queued, installed)));
+        Assert.Equal(["Duplicate: Already on E:", "Duplicate: Already on E:"], Details(DiscScanner.ApplyDuplicates(queued, installed, target: "on E:")));
+        Assert.Equal(["Ready: ", "Duplicate: Already in the queue"], Details(DiscScanner.ApplyDuplicates(queued, new InstalledGameIndex())));
+        Assert.Equal(["a.iso", "b.iso"], queued.Select(row => row.FileName));
+        Assert.Equal([first, second], queued.Select(row => row.SourceFile));
     }
 
     [Fact]
@@ -480,6 +523,74 @@ public class DiscScannerTests
         Assert.Equal(3, deep.Items.Count);
         Assert.Contains(deep.Items, item => item.SourceFile == nested);
         Assert.DoesNotContain(deep.Items, item => item.SourceFile.EndsWith(".txt", StringComparison.Ordinal));
+    }
+
+    // A drop says no more than its paths: a folder comes with those in it, and what isn't there any more, or is no image, gets its row.
+    [Fact]
+    public async Task WhatIsDroppedIsAFileOrAFolderWithAllInIt()
+    {
+        using var tree = new TempTree();
+        var games = Directory.CreateDirectory(Path.Combine(tree.Root, "Games", "PS2")).FullName;
+        var inside = Path.Combine(games, "in.iso");
+        await File.WriteAllBytesAsync(inside, DiscImageBuilder.Build("In", "BOOT2 = cdrom0:\\SLES_100.02;1\n"));
+        await File.WriteAllTextAsync(Path.Combine(games, "readme.txt"), "x");
+        var beside = WriteIso(tree, "beside.iso", "Beside", "BOOT2 = cdrom0:\\SLES_100.01;1\n");
+        var empty = Directory.CreateDirectory(Path.Combine(tree.Root, "Empty")).FullName;
+        var gone = Path.Combine(tree.Root, "gone.iso");
+
+        var scan = await ScanAsync(tree, [.. new[] { Path.GetDirectoryName(games)!, beside, empty, gone }.Select(path => new ScanInput(path, ScanDepth.Dropped))]);
+
+        Assert.Equal([inside, beside], scan.Items.Where(item => item.Status == QueueItemStatus.Ready).Select(item => item.SourceFile).Order(StringComparer.Ordinal));
+        Assert.Equal(Refusal.Gone, scan.Items.Single(item => item.SourceFile == gone).Detail);
+        Assert.Equal([empty], scan.EmptyFolders);
+        Assert.Equal(3, scan.Items.Count);
+    }
+
+    // A folder of the Recycle Bin's name is left out at a drive's root alone: anywhere else it is a folder like another.
+    [Fact]
+    public async Task AFolderByTheRecycleBinsNameIsLookedThroughWhereItIsNone()
+    {
+        using var tree = new TempTree();
+        var folder = Directory.CreateDirectory(Path.Combine(tree.Root, "$RECYCLE.BIN")).FullName;
+        await File.WriteAllBytesAsync(Path.Combine(folder, "one.iso"), DiscImageBuilder.Build("One", "BOOT2 = cdrom0:\\SLES_100.01;1\n"));
+        Assert.Single((await ScanAsync(tree, new ScanInput(tree.Root, ScanDepth.Dropped))).Items);
+    }
+
+    // A folder that only leads to the one it is in: looked through once, not for ever. Making one needs no rights; a symbolic link's do.
+    [Fact]
+    public async Task AFolderThatLeadsBackIsLeftOut()
+    {
+        using var tree = new TempTree();
+        WriteIso(tree, "one.iso", "One", "BOOT2 = cdrom0:\\SLES_100.01;1\n");
+        var link = Path.Combine(tree.Root, "again");
+        using (var made = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{tree.Root}\"") { CreateNoWindow = true, RedirectStandardOutput = true })!)
+        {
+            await made.WaitForExitAsync();
+            Assert.Equal(0, made.ExitCode);
+        }
+
+        try
+        {
+            Assert.Single((await ScanAsync(tree, new ScanInput(tree.Root, ScanDepth.Dropped))).Items);
+        }
+        finally
+        {
+            Directory.Delete(link);
+        }
+    }
+
+    // Cancelled while the folders are still walked: it says so, though no image was met, and reads none.
+    [Fact]
+    public async Task ACancelStopsTheLookThroughFolders()
+    {
+        using var tree = new TempTree();
+        WriteIso(tree, "one.iso", "One", "BOOT2 = cdrom0:\\SLES_100.01;1\n");
+        using var stop = new CancellationTokenSource();
+        await stop.CancelAsync();
+        var scan = await DiscScanner.ScanAsync([new ScanInput(tree.Root, ScanDepth.Dropped)], null, new DiscScanOptions(), cancellationToken: stop.Token);
+        Assert.True(scan.Cancelled);
+        Assert.Empty(scan.Items);
+        Assert.Empty(scan.EmptyFolders);
     }
 
     [Fact]
@@ -599,7 +710,7 @@ public class DiscScannerTests
         var item = Assert.Single((await ScanChdAsync(tree, chd)).Items);
 
         Assert.Equal(QueueItemStatus.Failed, item.Status);
-        Assert.Contains("not a complete chd", item.Detail, StringComparison.Ordinal);
+        Assert.Contains("not a complete CHD", item.Detail, StringComparison.Ordinal);
         Assert.Equal("game", item.DetectedTitle);
     }
 

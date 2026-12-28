@@ -1,0 +1,60 @@
+{
+  "html_url": "https://github.com/ps2homebrew/Open-PS2-Loader/releases/tag/latest",
+  "tag_name": "latest",
+  "name": "latest",
+  "draft": false,
+  "prerelease": true,
+  "created_at": "2026-10-13T04:04:53Z",
+  "published_at": "2026-11-26T10:15:02Z",
+  "assets": [
+    {
+      "name": "OPNPS2LD-LANGS-v1.2.0-Beta-2271-b3a2199.7z",
+      "content_type": "application/octet-stream",
+      "size": 3404309,
+      "digest": "sha256:342a5c6ee86b4a9dd5949db82b04a62835a8de94a1f61ff45e8034fb39a424e2",
+      "browser_download_url": "https://github.com/ps2homebrew/Open-PS2-Loader/releases/download/latest/OPNPS2LD-LANGS-v1.2.0-Beta-2271-b3a2199.7z"
+    },
+    {
+      "name": "OPNPS2LD-LANGS.7z",
+      "content_type": "application/octet-stream",
+      "size": 3404309,
+      "digest": "sha256:342a5c6ee86b4a9dd5949db82b04a62835a8de94a1f61ff45e8034fb39a424e2",
+      "browser_download_url": "https://github.com/ps2homebrew/Open-PS2-Loader/releases/download/latest/OPNPS2LD-LANGS.7z"
+    },
+    {
+      "name": "OPNPS2LD-v1.2.0-Beta-2271-b3a2199.7z",
+      "content_type": "application/octet-stream",
+      "size": 1409148,
+      "digest": "sha256:2b1fd56204bdc1c8de8d20a38c1d415c62e7f502adaeef6988541ba0694429d7",
+      "browser_download_url": "https://github.com/ps2homebrew/Open-PS2-Loader/releases/download/latest/OPNPS2LD-v1.2.0-Beta-2271-b3a2199.7z"
+    },
+    {
+      "name": "OPNPS2LD-VARIANTS-v1.2.0-Beta-2271-b3a2199.7z",
+      "content_type": "application/octet-stream",
+      "size": 2574538,
+      "digest": "sha256:4e9a0fdcd31c0a2f4b46ffaa50c9e079999da530b10e8a0c237ce75c9d9e31f7",
+      "browser_download_url": "https://github.com/ps2homebrew/Open-PS2-Loader/releases/download/latest/OPNPS2LD-VARIANTS-v1.2.0-Beta-2271-b3a2199.7z"
+    },
+    {
+      "name": "OPNPS2LD-VARIANTS.7z",
+      "content_type": "application/octet-stream",
+      "size": 2574538,
+      "digest": "sha256:4e9a0fdcd31c0a2f4b46ffaa50c9e079999da530b10e8a0c237ce75c9d9e31f7",
+      "browser_download_url": "https://github.com/ps2homebrew/Open-PS2-Loader/releases/download/latest/OPNPS2LD-VARIANTS.7z"
+    },
+    {
+      "name": "OPNPS2LD.7z",
+      "content_type": "application/octet-stream",
+      "size": 1409148,
+      "digest": "sha256:2b1fd56204bdc1c8de8d20a38c1d415c62e7f502adaeef6988541ba0694429d7",
+      "browser_download_url": "https://github.com/ps2homebrew/Open-PS2-Loader/releases/download/latest/OPNPS2LD.7z"
+    },
+    {
+      "name": "OPNPS2LD.ELF",
+      "content_type": "application/octet-stream",
+      "size": 1364436,
+      "digest": "sha256:a6d97dd41dd30f93f4fd1929ae8fa7e0debc49150d83f084019b90d779cfd5e5",
+      "browser_download_url": "https://github.com/ps2homebrew/Open-PS2-Loader/releases/download/latest/OPNPS2LD.ELF"
+    }
+  ]
+}

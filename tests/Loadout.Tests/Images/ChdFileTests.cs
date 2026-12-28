@@ -24,6 +24,25 @@ public sealed class ChdFileTests : IDisposable
         return data;
     }
 
+    // A crafted file, G-M1: each hunk the same as the one before it. Followed by calls, it ended Loadout with its stack full.
+    [Fact]
+    public void HunksThatReferToOneAnotherInALongRowAreFollowed()
+    {
+        const int Hunks = 1_000_000;
+        var map = new byte[Hunks * 12];
+        for (var hunk = 1; hunk < Hunks; hunk++)
+        {
+            map[hunk * 12] = 5;
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(map.AsSpan((hunk * 12) + 6), (uint)(hunk - 1));
+        }
+
+        Assert.Equal(0u, ChdFile.StoredHunk(map, Hunks - 1));
+
+        // One that refers to itself or a later one would never end.
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(map.AsSpan((500 * 12) + 6), 500);
+        Assert.Throws<ChdException>(() => ChdFile.StoredHunk(map, Hunks - 1));
+    }
+
     [Theory]
     [MemberData(nameof(Expected))]
     public void ReadsWhatChdmanExtracts(string name, string sha256)
@@ -167,7 +186,7 @@ public sealed class ChdFileTests : IDisposable
             }
             catch (ChdException ex)
             {
-                Assert.Contains("chd", ex.Message, StringComparison.Ordinal);
+                Assert.Contains("CHD", ex.Message, StringComparison.Ordinal);
             }
         }
     }
@@ -194,7 +213,7 @@ public sealed class ChdFileTests : IDisposable
         File.WriteAllBytes(path, bytes);
 
         var ex = Assert.Throws<ChdException>(() => ChdFile.Open(path));
-        Assert.Contains("not a complete chd", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("not a complete CHD", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]

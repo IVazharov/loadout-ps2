@@ -1,15 +1,21 @@
 using System.Globalization;
+using Loadout.Bay;
 using Loadout.Library;
 using Microsoft.Data.Sqlite;
 
 namespace Loadout.Persistence;
 
-public sealed record SavedInstalledGames(IReadOnlyList<InstalledGameRow> Games, DateTimeOffset SavedAt);
+public sealed record SavedInstalledGames(IReadOnlyList<InstalledGameRow> Games, DateTimeOffset SavedAt)
+{
+    /// <summary>The PS2 the list was read from; null for one an older Loadout saved, which kept no PS2 with it.</summary>
+    public ListedPs2? Ps2 { get; init; }
+}
 
 /// <summary>
 /// The last installed-game list the PS2 returned, with every field the Installed Games page shows.
 /// The app shows this list at startup, before a Connect. The PS2 stays the authority: every list
-/// it returns replaces this one, and nothing is written to the console from it without a Connect first.
+/// it returns replaces this one. It names the PS2 it was read from, and a change made from it goes to that one alone
+/// (<see cref="ListedPs2"/>).
 /// </summary>
 public sealed class InstalledGameListStore
 {
@@ -40,9 +46,14 @@ public sealed class InstalledGameListStore
                 saved_at_utc TEXT NOT NULL
             );
             """);
+
+        // Added in 0.12.0: the PS2 the list was read from. A list an older Loadout saves has neither.
+        using var connection = Open();
+        SqliteFile.AddColumnIfMissing(connection, "saved_game_list", "host", "TEXT NULL");
+        SqliteFile.AddColumnIfMissing(connection, "saved_game_list", "console_key", "TEXT NULL");
     }
 
-    public void Replace(IReadOnlyList<InstalledGameRow> games, DateTimeOffset savedAt)
+    public void Replace(IReadOnlyList<InstalledGameRow> games, DateTimeOffset savedAt, ListedPs2? ps2 = null)
     {
         ArgumentNullException.ThrowIfNull(games);
         using var connection = Open();
@@ -84,7 +95,9 @@ public sealed class InstalledGameListStore
         }
 
         command.Parameters.Clear();
-        command.CommandText = "INSERT INTO saved_game_list (id, saved_at_utc) VALUES (1, $saved);";
+        command.CommandText = "INSERT INTO saved_game_list (id, saved_at_utc, host, console_key) VALUES (1, $saved, $host, $console);";
+        command.Parameters.AddWithValue("$host", (object?)ps2?.Host ?? DBNull.Value);
+        command.Parameters.AddWithValue("$console", (object?)ps2?.ConsoleKey ?? DBNull.Value);
         command.Parameters.AddWithValue("$saved", savedAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
         command.ExecuteNonQuery();
         transaction.Commit();
@@ -95,11 +108,17 @@ public sealed class InstalledGameListStore
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT saved_at_utc FROM saved_game_list WHERE id = 1;";
-        if (command.ExecuteScalar() is not string savedText
-            || !DateTimeOffset.TryParse(savedText, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var savedAt))
+        command.CommandText = "SELECT saved_at_utc, host, console_key FROM saved_game_list WHERE id = 1;";
+        DateTimeOffset savedAt;
+        ListedPs2? ps2;
+        using (var list = command.ExecuteReader())
         {
-            return null;
+            if (!list.Read() || !DateTimeOffset.TryParse(list.GetString(0), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out savedAt))
+            {
+                return null;
+            }
+
+            ps2 = list.IsDBNull(1) ? null : ListedPs2.WithoutOpl(list.GetString(1), list.IsDBNull(2) ? null : list.GetString(2));
         }
 
         command.CommandText =
@@ -126,7 +145,7 @@ public sealed class InstalledGameListStore
                 Incomplete: reader.GetInt64(7) == 0 && reader.GetString(2).Length > 0));
         }
 
-        return new SavedInstalledGames(games, savedAt);
+        return new SavedInstalledGames(games, savedAt) { Ps2 = ps2 };
     }
 
     private SqliteConnection Open() => SqliteFile.Open(_connectionString);

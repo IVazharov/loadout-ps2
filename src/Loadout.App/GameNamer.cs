@@ -35,7 +35,38 @@ public sealed class GameNamer(Func<Question, string?> ask)
                 + $"and {LabelWords(item.VolumeLabel)}. OPL shows the game under the name given here; Installed Games can change it later.",
             confirmLabel,
             cancelLabel);
-        return name is null ? null : item with { DetectedTitle = TitleText.FitQueueTitle(name, item.DiscId), NeedsName = false };
+        return name is null ? null : item with { DetectedTitle = TitleText.FitQueueTitle(name, item.DiscId), NeedsName = false, TitleIsGiven = true };
+    }
+
+    /// <summary>
+    /// Another title for a game in Install's queue, whose own the person puts right before it is installed, on the PS2 or on the drive with the
+    /// letter <paramref name="drive"/>: the item with it, or null for Cancel and for the title it has. On a drive it is the file's name too, so it is
+    /// what a file's name can hold of it, which the dialog says as it is typed. <paramref name="refusal"/> says why it can't have a title, null when it can.
+    /// </summary>
+    public QueuePreviewItem? Retitle(QueuePreviewItem item, string? drive, Func<string, string?> refusal)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        ArgumentNullException.ThrowIfNull(refusal);
+        var name = _ask(new Question(
+            Heading,
+            InstallTexts.ChangeTitleText(drive),
+            InstallTexts.ChangeTitleConfirm,
+            "Cancel",
+            Text: new QuestionText("Title", item.DetectedTitle, TitleText.FullTitleMaxCharacters)
+            {
+                Check = typed => IsAnother(typed) && refusal(Fit(typed)) is { } why
+                    ? new QuestionTextView(why, true, false, null)
+                    : new QuestionTextView(drive is null ? string.Empty : InstallTexts.TitleBecomes(drive, typed), false, IsAnother(typed), null),
+            }));
+        return IsAnother(name) && refusal(Fit(name!)) is null ? item with { DetectedTitle = Fit(name!), NeedsName = false, TitleIsGiven = true } : null;
+
+        bool IsAnother(string? typed) => typed?.Any(char.IsLetterOrDigit) == true && Fit(typed) != item.DetectedTitle;
+
+        string Fit(string typed)
+        {
+            var title = TitleText.FitFullTitle(typed.Trim());
+            return drive is null ? title : Drives.DriveGameNames.Safe(title, Drives.DriveGameNames.TitleMax);
+        }
     }
 
     private static string LabelWords(string? label) =>

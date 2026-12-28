@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using Loadout.Bay;
 using Loadout.Library;
 
 namespace Loadout.Persistence;
@@ -30,6 +31,42 @@ public sealed class InstalledGameListStoreTests : IDisposable
         Assert.NotNull(loaded);
         Assert.Equal([gnome, goal], loaded.Games);
         Assert.Equal(savedAt, loaded.SavedAt);
+    }
+
+    // With one PS2, Remove and Save work on the saved list after a restart, as it names its PS2.
+    [Theory]
+    [InlineData("c0ffee")]
+    [InlineData(null)]
+    public void TheSavedListKeepsThePs2ItWasReadFrom(string? key)
+    {
+        var ps2 = ListedPs2.WithoutOpl("192.168.0.20", key);
+        new InstalledGameListStore(Database).Replace([Row("SLUS-20745")], DateTimeOffset.UtcNow, ps2);
+
+        Assert.Equal(ps2, new InstalledGameListStore(Database).Load()!.Ps2);
+
+        new InstalledGameListStore(Database).Replace([Row("SLUS-20745")], DateTimeOffset.UtcNow, ListedPs2.WithoutOpl("192.168.0.21", key));
+        Assert.Equal("192.168.0.21", new InstalledGameListStore(Database).Load()!.Ps2!.Host);
+    }
+
+    [Fact]
+    public void AListAnOlderLoadoutSavedNamesNoPs2()
+    {
+        var store = new InstalledGameListStore(Database);
+        store.Replace([Row("SLUS-20745")], DateTimeOffset.UtcNow, ListedPs2.WithoutOpl("192.168.0.20", "c0ffee"));
+
+        // As a Loadout before this one writes the same tables.
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database, Pooling = false }.ConnectionString))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM saved_game_list; INSERT INTO saved_game_list (id, saved_at_utc) VALUES (1, '2026-10-15T13:42:00.0000000Z');";
+            command.ExecuteNonQuery();
+        }
+
+        var loaded = new InstalledGameListStore(Database).Load()!;
+
+        Assert.Null(loaded.Ps2);
+        Assert.Single(loaded.Games);
     }
 
     [Fact]

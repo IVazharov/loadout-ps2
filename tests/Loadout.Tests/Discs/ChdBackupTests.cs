@@ -172,6 +172,26 @@ public sealed class ChdBackupTests : IDisposable
     }
 
     [Fact]
+    public async Task AnImageMadeAgainIsOnTheDiskBeforeItTakesItsName()
+    {
+        var files = await FinishedDvd("Game [SLES-55002]");
+        await DiscBackupCompressor.CompressAsync(files, null, CancellationToken.None);
+        File.Delete(files.Image);
+        var whenFlushed = new List<(string File, bool Named)>();
+        Persistence.DiskFlush.Flushed.Value = path => whenFlushed.Add((Path.GetFileName(path), File.Exists(files.Image)));
+        try
+        {
+            await DiscBackupExpander.ExpandAsync(files, null, CancellationToken.None);
+        }
+        finally
+        {
+            Persistence.DiskFlush.Flushed.Value = null;
+        }
+
+        Assert.Equal([(Path.GetFileName(files.ImagePart), false)], whenFlushed);
+    }
+
+    [Fact]
     public async Task ACdChdBecomesItsBinAndCueAgain()
     {
         var files = await FinishedCd("NBA Street [SLES-50219]");
@@ -241,6 +261,46 @@ public sealed class ChdBackupTests : IDisposable
         Assert.Equal(iso, File.ReadAllBytes(files.Image));
     }
 
+    // A virus scanner looks at a file just written, and holds it for a moment: an hour of converting isn't lost to that.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AConvertedCopyBeingLookedAtIsPutInPlaceOnceThatIsDone(bool toChd)
+    {
+        var files = await FinishedDvd("Game [SLES-55002]");
+        var iso = File.ReadAllBytes(files.Image);
+        if (!toChd)
+        {
+            await DiscBackupCompressor.CompressAsync(files, null, CancellationToken.None);
+            File.Delete(files.Image);
+        }
+
+        var part = toChd ? files.ChdPart : files.ImagePart;
+        Task? done = null;
+        var look = new OnReport(share =>
+        {
+            // While it is read back, which is the last thing before it gets its name.
+            if (share > 0.9 && done is null)
+            {
+                done = Loadout.Persistence.PutInPlaceTests.Hold(part);
+            }
+        });
+
+        if (toChd)
+        {
+            await DiscBackupCompressor.CompressAsync(files, look, CancellationToken.None);
+        }
+        else
+        {
+            await DiscBackupExpander.ExpandAsync(files, look, CancellationToken.None);
+        }
+
+        Assert.NotNull(done);
+        await done;
+        Assert.Equal(iso, toChd ? ReadChd(files.Chd) : File.ReadAllBytes(files.Image));
+        Assert.False(File.Exists(part));
+    }
+
     [Fact]
     public async Task TheChdAndItsMarksGoWithTheCopy()
     {
@@ -301,6 +361,11 @@ public sealed class ChdBackupTests : IDisposable
         var map = DiscCopyMap.New(sectors, identity);
         map.Mark(0, sectors, DiscSectorState.ReadNormally);
         map.Save(files.Map);
+    }
+
+    private sealed class OnReport(Action<double> report) : IProgress<double>
+    {
+        public void Report(double value) => report(value);
     }
 
     private sealed class Collect(List<double> into) : IProgress<double>

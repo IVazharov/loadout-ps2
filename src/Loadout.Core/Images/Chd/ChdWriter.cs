@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
+using Loadout.Persistence;
 using Microsoft.Win32.SafeHandles;
 
 namespace Loadout.Images;
@@ -50,7 +51,7 @@ public static class ChdWriter
         => Write(Source.Cd(image, trackType), destination, null, threads, cancellationToken);
 
     /// <summary>chdman's overall SHA-1: the data's SHA-1, then each checksummed metadata entry's tag and SHA-1, sorted.</summary>
-    [SuppressMessage("Security", "CA5350:Do Not Use Weak Cryptographic Algorithms", Justification = "The chd format is defined with SHA-1: it names data, it protects nothing.")]
+    [SuppressMessage("Security", "CA5350:Do Not Use Weak Cryptographic Algorithms", Justification = "The CHD format is defined with SHA-1: it names data, it protects nothing.")]
     internal static byte[] OverallSha1(ReadOnlySpan<byte> rawSha1, IEnumerable<(string Tag, byte[] Data)> metadata)
     {
         var entries = metadata
@@ -106,7 +107,7 @@ public static class ChdWriter
         }
     }
 
-    [SuppressMessage("Security", "CA5350:Do Not Use Weak Cryptographic Algorithms", Justification = "The chd format is defined with SHA-1: it names data, it protects nothing.")]
+    [SuppressMessage("Security", "CA5350:Do Not Use Weak Cryptographic Algorithms", Justification = "The CHD format is defined with SHA-1: it names data, it protects nothing.")]
     private static long WriteFile(Source source, string destination, IProgress<long>? progress, int threads, CancellationToken cancellationToken)
     {
         var hunkBytes = source.HunkBytes;
@@ -219,7 +220,7 @@ public static class ChdWriter
         var length = output.Position;
         output.Position = 0;
         output.Write(header);
-        output.Flush(flushToDisk: true);
+        DiskFlush.ToDisk(output);
         return length;
     }
 
@@ -372,7 +373,7 @@ public static class ChdWriter
         var bodyLength = bits.Flush();
         if (bits.Overflow)
         {
-            throw new InvalidOperationException("The chd map did not fit its buffer.");
+            throw new InvalidOperationException("The CHD map did not fit its buffer.");
         }
 
         // The CRC is of the entries as ChdFile rebuilds them, which is how they are kept here: a hunk
@@ -561,7 +562,7 @@ public static class ChdWriter
                 {
                     IsBackground = true,
                     Priority = ThreadPriority.BelowNormal,
-                    Name = "Loadout chd writer " + index,
+                    Name = "Loadout CHD writer " + index,
                 };
                 _threads[index].Start();
             }

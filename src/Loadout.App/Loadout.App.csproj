@@ -45,6 +45,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Loadout.App.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Shown on the About page; the zip has the same files next to the executable. -->
     <EmbeddedResource Include="..\..\LICENSE" LogicalName="LICENSE" />
     <EmbeddedResource Include="..\..\THIRD-PARTY-NOTICES.txt" LogicalName="THIRD-PARTY-NOTICES.txt" />
@@ -53,7 +57,7 @@
   <!-- The Loadout Bay of this version, offered to a PS2 that runs another. Built in ps2/; without it nothing is offered.
        It is embedded gzipped, and MainWindow.BundledBay unpacks it: the exe is about 2 MB smaller, and signed with the
        ELF as it is, 0.11.0 and 0.11.1 were taken for malware by Bitdefender's engine (Gen:Variant.Yogi), which a
-       signed build with the ELF gzipped is not (VirusTotal, 2026-11-20). -->
+       signed build with the ELF gzipped is not. -->
   <PropertyGroup>
     <LoadoutBayElf>$(MSBuildThisFileDirectory)..\..\ps2\loadout-bay.elf</LoadoutBayElf>
   </PropertyGroup>

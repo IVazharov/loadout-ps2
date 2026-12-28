@@ -44,7 +44,12 @@ public enum ScanDepth
 {
     File,
     Directory,
+
+    /// <summary>A folder with the folders in it.</summary>
     DirectoryRecursive,
+
+    /// <summary>What a person dropped: a file, or a folder with the folders in it.</summary>
+    Dropped,
 }
 
 /// <summary>
@@ -71,6 +76,9 @@ public sealed record DiscScanResult(
 {
     /// <summary>Selected images left unread because <see cref="DiscScanOptions.Queued"/> names them.</summary>
     public IReadOnlyList<string> AlreadyQueued { get; init; } = [];
+
+    /// <summary>The folders looked through that hold no file Loadout installs.</summary>
+    public IReadOnlyList<string> EmptyFolders { get; init; } = [];
 }
 
 public sealed record QueuePreviewItem
@@ -87,13 +95,16 @@ public sealed record QueuePreviewItem
 
     public string DetectedTitle { get; init; } = string.Empty;
 
+    /// <summary>The FILE column: the file's name, whose whole path is its tooltip.</summary>
+    public string FileName => Path.GetFileName(SourceFile) is { Length: > 0 } name ? name : SourceFile;
+
     /// <summary>What a screen reader says for the row.</summary>
     public override string ToString() => DetectedTitle + ", " + StatusLabel;
 
     public string StatusLabel => Status switch
     {
         QueueItemStatus.NeedsConversion => "Needs conversion",
-        QueueItemStatus.NeedsMetadataReview => "Needs metadata review",
+        QueueItemStatus.NeedsMetadataReview or QueueItemStatus.Failed => "Can't install",
         _ => Status.ToString(),
     };
 
@@ -114,9 +125,16 @@ public sealed record QueuePreviewItem
         _ => "None",
     };
 
-    public string FriendlyDetail => string.IsNullOrWhiteSpace(Detail) ? string.Empty : UserFacingText.Describe(Detail);
+    /// <summary>The table's Detail: why a file can't be installed in plain words (<see cref="Refusal"/>), <see cref="Detail"/> being the exact reason for the Logs page.</summary>
+    public string FriendlyDetail => Already ?? (string.IsNullOrWhiteSpace(Detail) ? string.Empty : Refusal.Say(SourceFile, Detail));
+
+    /// <summary>Of a duplicate, where the game is already: "Already on the PS2", "Already in the queue"; null for a row that is none.</summary>
+    public string? Already { get; init; }
 
     public bool TitleIsFilenameFallback { get; init; }
+
+    /// <summary>True when a person gave the title, asked for one or by Change title…: then it is also the name of the game's file on a drive for NHDDL alone, and not Redump's.</summary>
+    public bool TitleIsGiven { get; init; }
 
     /// <summary>
     /// True when the title is only the disc ID: the title database doesn't know the disc, and neither its file's name
@@ -160,6 +178,15 @@ public sealed record QueuePreviewItem
     /// <summary>True once this queue's own install put the disc on the PS2, which makes it the copy there rather than a duplicate of it.</summary>
     public bool InstalledFromQueue { get; init; }
 
+    /// <summary>
+    /// Why this queue's install left the game without a new memory card, its Detail while it is there; null when it
+    /// didn't. Gone with the game: a row that is ready again says nothing of it.
+    /// </summary>
+    public string? CardLeftOut { get; init; }
+
+    /// <summary>The same of its artwork: that none was found, or why none could be had or sent; null for a game that has some, or was to have none.</summary>
+    public string? ArtworkLeftOut { get; init; }
+
     /// <summary>True while this queue's install is sending the disc to the PS2.</summary>
     public bool Installing { get; init; }
 
@@ -169,12 +196,14 @@ public sealed record QueuePreviewItem
 
     /// <param name="incompleteOnPs2">True when an incomplete install of the disc is on the PS2. The row stays ready,
     /// as installing replaces that copy, and says so.</param>
-    public QueuePreviewItem Resolve(bool inLibrary, bool inQueue, bool incompleteOnPs2 = false)
+    /// <param name="target">Where the games go, which a game already there says: "on the PS2", "on E:".</param>
+    public QueuePreviewItem Resolve(bool inLibrary, bool inQueue, bool incompleteOnPs2 = false, string target = InstallTexts.OnThePs2)
     {
         var status = Preliminary;
         var installation = inLibrary ? InstallationState.Installed : InstallationState.NotInstalled;
         var duplicate = DuplicateMatch.None;
         var detail = Detail;
+        string? already = null;
         if (Preliminary == QueueItemStatus.Ready && Installing)
         {
             status = QueueItemStatus.Installing;
@@ -182,11 +211,13 @@ public sealed record QueuePreviewItem
         else if (Preliminary == QueueItemStatus.Ready && inLibrary && InstalledFromQueue)
         {
             status = QueueItemStatus.Installed;
+            detail = CardLeftOut is null ? ArtworkLeftOut ?? Detail : ArtworkLeftOut is null ? CardLeftOut : CardLeftOut + " " + Artwork.ArtworkTexts.AfterCard(CardLeftOut, ArtworkLeftOut);
         }
         else if (Preliminary == QueueItemStatus.Ready && (inLibrary || inQueue))
         {
             status = QueueItemStatus.Duplicate;
             duplicate = inLibrary ? DuplicateMatch.InLibrary : DuplicateMatch.InQueue;
+            already = InstallTexts.Already(inLibrary ? target : null);
         }
         else if (Preliminary == QueueItemStatus.Ready && incompleteOnPs2)
         {
@@ -200,6 +231,7 @@ public sealed record QueuePreviewItem
             InstallationStatus = installation,
             DuplicateStatus = duplicate,
             Detail = detail,
+            Already = already,
         };
     }
 

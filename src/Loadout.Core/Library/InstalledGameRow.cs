@@ -1,4 +1,5 @@
 using System.Globalization;
+using Loadout.Bay;
 using Loadout.Images;
 
 namespace Loadout.Library;
@@ -21,6 +22,16 @@ public sealed record InstalledGameRow(
     bool Incomplete = false,
     MemoryCardStatus? MemoryCard = null)
 {
+    /// <summary>The startup text of the game's header, by which OPL names the game's files (<see cref="Bay.OplGameSettings.FileOf"/>); null where it isn't known, as in a saved list.</summary>
+    public string? Startup { get; init; }
+
+    /// <summary>
+    /// What OPL's settings file of the game says of its modes and transfer, as the last Connect read it; null where that isn't known: a saved
+    /// list, a file that couldn't be read, an unfinished install, a game there twice with two files. The header's own
+    /// (<see cref="CompatibilityModeFlags"/>, <see cref="TransferType"/>) is another tool's: OPL doesn't read it, so no column shows it.
+    /// </summary>
+    public OplModes? Opl { get; init; }
+
     /// <summary>What a screen reader says for the row.</summary>
     public override string ToString() => Incomplete ? Title + ", incomplete install" : Title;
 
@@ -33,11 +44,11 @@ public sealed record InstalledGameRow(
     /// <summary>True when the game could get a memory card: whole, and its card is none, missing, or not read yet.</summary>
     public bool CanGetMemoryCard => !Incomplete && MemoryCard?.Kind != MemoryCardKind.Present;
 
-    /// <summary>The OPL compatibility modes, as the Game details panel numbers them.</summary>
-    public string ModesLabel => Modes(CompatibilityModeFlags);
+    /// <summary>The Modes column: the compatibility modes OPL has for the game, as the Game details panel numbers them; empty while they aren't known.</summary>
+    public string ModesLabel => Opl is { } set ? Modes(set.Modes) : "";
 
-    /// <summary>HDLoader's transfer mode, such as <c>UDMA 4</c>.</summary>
-    public string TransferLabel => Transfer(TransferType, TransferMode);
+    /// <summary>The Transfer column: how OPL reads the hard disk for the game, such as <c>UDMA 4</c>; empty while it isn't known.</summary>
+    public string TransferLabel => Opl is { } set ? OplGameSettings.DmaLabels[set.Dma] : "";
 
     /// <summary>The installed size in GB (2^30 bytes, as the Bay counts), or a dash for an incomplete install.</summary>
     public string SizeLabel => Size(Sectors);
@@ -48,25 +59,26 @@ public sealed record InstalledGameRow(
             ? "–"
             : string.Join(", ", Enumerable.Range(0, 8).Where(bit => (flags & (1 << bit)) != 0).Select(bit => (bit + 1).ToString(CultureInfo.InvariantCulture)));
 
-    /// <summary>
-    /// HDLoader's transfer type 0x20 is MDMA and 0x40 is UDMA, each with its mode number.
-    /// Any other type keeps its raw form, so nothing is hidden.
-    /// </summary>
-    public static string Transfer(byte type, byte mode) => type switch
-    {
-        0x20 => "MDMA " + mode.ToString(CultureInfo.InvariantCulture),
-        0x40 => "UDMA " + mode.ToString(CultureInfo.InvariantCulture),
-        _ => "0x" + type.ToString("X2", CultureInfo.InvariantCulture) + " / " + mode.ToString(CultureInfo.InvariantCulture),
-    };
-
     public static string Size(uint sectors) =>
-        sectors == 0 ? "–" : (sectors * 2048.0 / (1L << 30)).ToString("0.00", CultureInfo.CurrentCulture) + " GB";
+        sectors == 0 ? "–" : (sectors * 2048.0 / (1L << 30)).ToString("0.00", CultureInfo.InvariantCulture) + " GB";
 
+    /// <summary>CD, CDDA or DVD, or a dash where the header doesn't say one, as for an unfinished install, which has none yet.</summary>
     public string DiscTypeLabel => DiscType switch
     {
+        _ when Incomplete || DiscType == 0 => "–",
         HdlDiscTypes.Ps2Cd => "CD",
         HdlDiscTypes.Ps2CdDa => "CDDA",
         HdlDiscTypes.Ps2Dvd => "DVD",
         _ => "0x" + DiscType.ToString("X2", CultureInfo.InvariantCulture),
     };
+}
+
+/// <summary>The compatibility modes (one bit each, mode 1 in bit 0) and the transfer mode (<see cref="OplGameSettings.DmaLabels"/>'s index) OPL's settings give a game.</summary>
+public sealed record OplModes(byte Modes, int Dma)
+{
+    public static OplModes Of(OplGameSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        return new OplModes(settings.CompatibilityModes, settings.Dma);
+    }
 }

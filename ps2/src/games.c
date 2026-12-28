@@ -4,10 +4,110 @@
 #include "games.h"
 
 #include <errno.h>
-#include <hdd-ioctl.h>
-#include <io_common.h>
 #include <stdio.h>
 #include <string.h>
+
+#define NAME_MAX_LENGTH (PARTS_NAME_BYTES - 1)
+
+int games_page(struct parts_list *list, games_header header, void *context, u32 first, u32 max, u8 *out, u32 *total,
+               u32 *count)
+{
+    *total = 0;
+    *count = 0;
+    struct parts_entry entry;
+    int status;
+    while ((status = parts_next(list, &entry)) > 0)
+    {
+        if (!parts_is_game(&entry) || entry.name[0] == '\0')
+        {
+            continue;
+        }
+
+        if (*total >= first && *count < max)
+        {
+            u8 *slot = out + *count * GAMES_ENTRY_BYTES;
+            memset(slot, 0, GAMES_ENTRY_BYTES);
+            memcpy(slot, entry.name, strnlen(entry.name, NAME_MAX_LENGTH));
+            if (!guard_partition_exact(entry.name) || header(context, entry.name, slot + GAMES_NAME_BYTES) < 0)
+            {
+                // The game is still listed, so the PC can show it as unreadable.
+                memset(slot + GAMES_NAME_BYTES, 0, GAMES_HEADER_BYTES);
+                slot[GAMES_ENTRY_FLAGS] = GAMES_FLAG_UNREADABLE;
+            }
+
+            (*count)++;
+        }
+
+        (*total)++;
+    }
+
+    // An error in the middle of the list is never its end.
+    return status;
+}
+
+int games_find_name(struct parts_list *list, const char *name)
+{
+    if (!guard_partition_exact(name))
+    {
+        return -EINVAL;
+    }
+
+    struct parts_entry entry;
+    int status;
+    while ((status = parts_next(list, &entry)) > 0)
+    {
+        if (parts_is_game(&entry) && strcmp(entry.name, name) == 0)
+        {
+            return 0;
+        }
+    }
+
+    return status < 0 ? status : -ENOENT;
+}
+
+// Whether entry is a game partition of the disc ID: HDLGameInstaller names every one PP.<disc ID>.HDL.<title>.
+static int is_of_disc(const struct parts_entry *entry, const char *disc_id)
+{
+    char prefix[48];
+    int length = snprintf(prefix, sizeof(prefix), "PP.%s.", disc_id);
+    return parts_is_game(entry) && strncmp(entry->name, prefix, (size_t)length) == 0;
+}
+
+int games_check_list(struct parts_list *list, const char *name, const char *disc_id)
+{
+    struct parts_entry entry;
+    int status;
+    while ((status = parts_next(list, &entry)) > 0)
+    {
+        if (!entry.sub && (strcmp(entry.name, name) == 0 || is_of_disc(&entry, disc_id)))
+        {
+            return -EEXIST;
+        }
+    }
+
+    return status;
+}
+
+int games_of_disc(struct parts_list *list, const char *disc_id, char names[][PARTS_NAME_BYTES], int max)
+{
+    int count = 0;
+    struct parts_entry entry;
+    int status = 0;
+    while (count < max && (status = parts_next(list, &entry)) > 0)
+    {
+        // One whose name another partition would open for stays, and the check after this finds its disc ID.
+        if (is_of_disc(&entry, disc_id) && guard_partition_exact(entry.name))
+        {
+            memcpy(names[count++], entry.name, sizeof(entry.name));
+        }
+    }
+
+    return status < 0 ? status : count;
+}
+
+#ifdef _EE
+
+#include <io_common.h>
 #include <unistd.h>
 
 #include <fileXio_rpc.h>
@@ -15,15 +115,8 @@
 // The HDLoader header sits 1 MB + 4 KB into the main partition. Reads on an
 // open partition already start 4 KB in, after the APA header.
 #define HEADER_OFFSET 0x100000
-#define NAME_MAX_LENGTH 32
 
 static u8 header[GAMES_HEADER_BYTES] __attribute__((aligned(64)));
-
-// Game data spreads over a main partition and sub-partitions; only the main one is a game.
-static int is_game(const iox_dirent_t *entry)
-{
-    return entry->stat.mode == APA_TYPE_HDL && (entry->stat.attr & APA_FLAG_SUB) == 0;
-}
 
 static int read_entry(const char *name, u8 *out)
 {
@@ -61,121 +154,78 @@ static int read_entry(const char *name, u8 *out)
     return 0;
 }
 
+// A game's header (games_header), by read_entry.
+static int list_header(void *context, const char *name, u8 *out)
+{
+    (void)context;
+    static u8 entry[GAMES_ENTRY_BYTES];
+    int status = read_entry(name, entry);
+    if (status == 0)
+    {
+        memcpy(out, entry + GAMES_NAME_BYTES, GAMES_HEADER_BYTES);
+    }
+
+    return status;
+}
+
 int games_list(u32 first, u32 max, u8 *out, u32 *total, u32 *count)
 {
     *total = 0;
     *count = 0;
-    int dir = fileXioDopen("hdd0:");
-    if (dir < 0)
+    struct parts_list list;
+    int status = parts_open(&list);
+    if (status == 0)
     {
-        return dir;
+        status = games_page(&list, list_header, NULL, first, max, out, total, count);
+        parts_close(&list);
     }
 
-    iox_dirent_t entry;
-    while (fileXioDread(dir, &entry) > 0)
+    return status;
+}
+
+int games_there(const char *name)
+{
+    struct parts_list list;
+    int status = parts_open(&list);
+    if (status == 0)
     {
-        if (!is_game(&entry))
-        {
-            continue;
-        }
-
-        if (*total >= first && *count < max)
-        {
-            u8 *slot = out + *count * GAMES_ENTRY_BYTES;
-            if (read_entry(entry.name, slot) < 0)
-            {
-                // The game is still listed, so the PC can show it as unreadable.
-                memset(slot + GAMES_NAME_BYTES, 0, GAMES_HEADER_BYTES);
-                slot[GAMES_ENTRY_FLAGS] = GAMES_FLAG_UNREADABLE;
-            }
-
-            (*count)++;
-        }
-
-        (*total)++;
+        status = games_find_name(&list, name);
+        parts_close(&list);
     }
 
-    fileXioDclose(dir);
-    return 0;
+    return status;
 }
 
 int games_read(const char *name, u8 *out)
 {
-    // A comma would start the partition password in an hdd0: path.
-    size_t length = strnlen(name, NAME_MAX_LENGTH + 1);
-    if (length == 0 || length > NAME_MAX_LENGTH || strchr(name, ',') != NULL)
-    {
-        return -EINVAL;
-    }
-
-    int dir = fileXioDopen("hdd0:");
-    if (dir < 0)
-    {
-        return dir;
-    }
-
-    int found = 0;
-    iox_dirent_t entry;
-    while (!found && fileXioDread(dir, &entry) > 0)
-    {
-        found = is_game(&entry) && strcmp(entry.name, name) == 0;
-    }
-
-    fileXioDclose(dir);
-    return found ? read_entry(name, out) : -ENOENT;
+    int status = games_there(name);
+    return status < 0 ? status : read_entry(name, out);
 }
 
 int games_check_new(const char *name, const char *disc_id)
 {
-    // HDLGameInstaller names every game partition PP.<disc ID>.HDL.<title>.
-    char prefix[48];
-    int prefix_length = snprintf(prefix, sizeof(prefix), "PP.%s.", disc_id);
-    int dir = fileXioDopen("hdd0:");
-    if (dir < 0)
+    struct parts_list list;
+    int status = parts_open(&list);
+    if (status == 0)
     {
-        return dir;
+        status = games_check_list(&list, name, disc_id);
+        parts_close(&list);
     }
 
-    int status = 0;
-    iox_dirent_t entry;
-    while (status == 0 && fileXioDread(dir, &entry) > 0)
-    {
-        if ((entry.stat.attr & APA_FLAG_SUB) != 0)
-        {
-            continue;
-        }
-
-        if (strcmp(entry.name, name) == 0 || (is_game(&entry) && strncmp(entry.name, prefix, prefix_length) == 0))
-        {
-            status = -EEXIST;
-        }
-    }
-
-    fileXioDclose(dir);
     return status;
 }
 
-int games_find(const char *disc_id, char names[][GAMES_PARTITION_NAME_MAX + 1], int max)
+int games_find(const char *disc_id, char names[][PARTS_NAME_BYTES], int max)
 {
-    char prefix[48];
-    int prefix_length = snprintf(prefix, sizeof(prefix), "PP.%s.", disc_id);
-    int dir = fileXioDopen("hdd0:");
-    if (dir < 0)
+    struct parts_list list;
+    int status = parts_open(&list);
+    if (status == 0)
     {
-        return dir;
+        status = games_of_disc(&list, disc_id, names, max);
+        parts_close(&list);
     }
 
-    int count = 0;
-    iox_dirent_t entry;
-    while (count < max && fileXioDread(dir, &entry) > 0)
-    {
-        if (is_game(&entry) && strncmp(entry.name, prefix, prefix_length) == 0)
-        {
-            snprintf(names[count], GAMES_PARTITION_NAME_MAX + 1, "%.32s", entry.name);
-            count++;
-        }
-    }
-
-    fileXioDclose(dir);
-    return count;
+    return status;
 }
+
+#endif

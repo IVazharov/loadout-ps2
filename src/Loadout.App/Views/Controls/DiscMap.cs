@@ -68,6 +68,9 @@ public sealed record DiscMapView(IReadOnlyList<DiscMapRange> Ranges, long Sector
     /// <summary>How far an install on the PS2 that follows the copy has got, as a sector; -1 when none follows it.</summary>
     public long InstallSector { get; init; } = -1;
 
+    /// <summary>The install marker's label: PS2, or the drive's letter.</summary>
+    public string InstallLabel { get; init; } = "PS2";
+
     /// <summary>While Loadout Bay checks that install: how far the check has got, as a sector; -1 otherwise.</summary>
     public long CheckSector { get; init; } = -1;
 
@@ -150,7 +153,7 @@ public abstract class DiscMapElement : FrameworkElement
 
     protected FormattedText Text(string text, double size) => new(
         text,
-        CultureInfo.CurrentCulture,
+        CultureInfo.InvariantCulture,
         FlowDirection.LeftToRight,
         new Typeface((TryFindResource("FontUi") as FontFamily) ?? new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
         size,
@@ -290,8 +293,8 @@ public sealed class DiscMapBar : DiscMapElement
                 drawingContext.DrawLine(markPen, new Point(x, BarTop + BarHeight), new Point(x, BarTop + BarHeight + 4));
                 var label = Text(
                     step < gigabyte / 2
-                        ? (at / megabyte).ToString(CultureInfo.CurrentCulture) + " MB"
-                        : (at / (double)gigabyte).ToString("0.#", CultureInfo.CurrentCulture) + " GB",
+                        ? (at / megabyte).ToString(CultureInfo.InvariantCulture) + " MB"
+                        : (at / (double)gigabyte).ToString("0.#", CultureInfo.InvariantCulture) + " GB",
                     11);
                 var left = Math.Clamp(x - (label.Width / 2), 0, width - label.Width);
                 drawingContext.DrawText(label, new Point(left, BarTop + BarHeight + InstallBand + LabelRow));
@@ -321,7 +324,7 @@ public sealed class DiscMapBar : DiscMapElement
             // place: a small triangle under the bar, pointing up at it, with PS2 or CHECK centred under it.
             if (view.InstallSector >= 0 && view.InstallSector <= view.Sectors)
             {
-                _installMarker = DrawUnderBar(drawingContext, view.InstallSector, view.Sectors, width, InstallBrush, "PS2");
+                _installMarker = DrawUnderBar(drawingContext, view.InstallSector, view.Sectors, width, InstallBrush, view.InstallLabel);
             }
 
             if (view.CheckSector >= 0 && view.CheckSector <= view.Sectors)
@@ -353,7 +356,7 @@ public sealed class DiscMapBar : DiscMapElement
     // The markers' labels: the page's small capitals, smaller than the size marks, in the marker's colour.
     private FormattedText MarkerLabel(string text, Brush brush) => new(
         text,
-        CultureInfo.CurrentCulture,
+        CultureInfo.InvariantCulture,
         FlowDirection.LeftToRight,
         new Typeface(
             (TryFindResource("FontCaps") as FontFamily) ?? new FontFamily("Segoe UI"),

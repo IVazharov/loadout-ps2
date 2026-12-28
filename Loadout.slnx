@@ -7,6 +7,7 @@
     <Project Path="tools/Loadout.SpeedTest/Loadout.SpeedTest.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Loadout.App.Tests/Loadout.App.Tests.csproj" />
     <Project Path="tests/Loadout.Tests/Loadout.Tests.csproj" />
   </Folder>
 </Solution>

@@ -14,7 +14,11 @@ public enum NoteLineKind
     Text,
 }
 
-public sealed record NoteLine(NoteLineKind Kind, string Text);
+public sealed record NoteLine(NoteLineKind Kind, string Text)
+{
+    /// <summary>The line's words, which a screen reader names the item by.</summary>
+    public override string ToString() => Text;
+}
 
 /// <summary>
 /// A release's notes (its changelog section, in Markdown) as plain lines for the update dialog: headings,

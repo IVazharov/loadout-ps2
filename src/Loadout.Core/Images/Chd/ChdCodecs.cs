@@ -35,12 +35,12 @@ internal sealed class ChdDecoders : IDisposable
     {
         try
         {
-            var decoder = _codecs[codec] ?? throw new ChdException("This chd is damaged: part of its data does not make sense.");
+            var decoder = _codecs[codec] ?? throw new ChdException("This CHD is damaged: part of its data does not make sense.");
             decoder.Decode(source, offset, length, destination);
         }
         catch (Exception ex) when (ex is IndexOutOfRangeException or ArgumentException or ZstdException or InvalidDataException)
         {
-            throw new ChdException("This chd is damaged: part of its data does not make sense.");
+            throw new ChdException("This CHD is damaged: part of its data does not make sense.");
         }
     }
 
@@ -63,7 +63,7 @@ internal sealed class ChdDecoders : IDisposable
         "cdzs" => new ChdCdCodec(new ChdZstdCodec(), new ChdZstdCodec(), hunkBytes),
         "cdlz" => new ChdCdCodec(new ChdLzmaCodec(), new ChdZlibCodec(), hunkBytes),
         "cdfl" => new ChdCdFlacCodec(hunkBytes),
-        _ => throw new ChdException("This chd uses the " + tag + " compression, which is not used for PS2 games."),
+        _ => throw new ChdException("This CHD uses the " + tag + " compression, which is not used for PS2 games."),
     };
 }
 
@@ -75,7 +75,7 @@ internal sealed class ChdZstdCodec : IChdCodec, IDisposable
     {
         if (!_decompressor.TryUnwrap(source.AsSpan(offset, length), destination, out var written) || written != destination.Length)
         {
-            throw new ChdException("This chd is damaged: part of its data ends early.");
+            throw new ChdException("This CHD is damaged: part of its data ends early.");
         }
     }
 
@@ -109,7 +109,7 @@ internal sealed class ChdFlacCodec : IChdCodec
     {
         if (length < 1 || source[offset] is not ((byte)'L' or (byte)'B'))
         {
-            throw new ChdException("This chd is damaged: part of its data does not make sense.");
+            throw new ChdException("This CHD is damaged: part of its data does not make sense.");
         }
 
         _flac.Decode(source, offset + 1, length - 1, destination, bigEndian: source[offset] == (byte)'B');

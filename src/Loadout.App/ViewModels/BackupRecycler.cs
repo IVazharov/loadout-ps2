@@ -12,6 +12,9 @@ namespace Loadout.App;
 /// </summary>
 internal static class BackupRecycler
 {
+    /// <summary>What takes a file in place of the Recycle Bin, in tests: the user's own gets nothing of theirs.</summary>
+    internal static Action<string>? TakesForTests { get; set; }
+
     /// <summary>Whether Windows keeps files deleted on this folder's drive in a Recycle Bin.</summary>
     public static bool HasRecycleBin(string folder)
     {
@@ -48,6 +51,12 @@ internal static class BackupRecycler
         ArgumentNullException.ThrowIfNull(paths);
         foreach (var path in paths.Where(File.Exists))
         {
+            if (TakesForTests is { } takes)
+            {
+                takes(path);
+                continue;
+            }
+
             FileSystem.DeleteFile(path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
         }
     }

@@ -30,6 +30,7 @@
 #include "hdd.h"
 #include "hdd_fio.h"
 #include "hdd_blkio.h"
+#include "loadout-hdd.h"
 
 hdd_file_slot_t *hddFileSlots;
 int fioSema;
@@ -95,6 +96,33 @@ static void fioGetStatFiller(apa_cache_t *clink1, iox_stat_t *stat);
 static int ioctl2AddSub(hdd_file_slot_t *fileSlot, char *argp);
 static int ioctl2DeleteLastSub(hdd_file_slot_t *fileSlot);
 static int devctlSwapTemp(s32 device, char *argp);
+
+// Loadout: starts a command that may change the partition list. Where an earlier change's journal can't be ended yet, the
+// list can still be read, and apaCacheFlushAllDirty refuses every change of the command.
+static int fioChanging; // the command under way is one that is to change the list
+
+static void fioStart(s32 device, int changing)
+{
+    WaitSema(fioSema);
+    fioChanging = changing;
+    apaCacheSettle(device, changing);
+}
+
+// Loadout: ends a command that may have changed the partition list, whose answer would be rv: -EIO, or
+// LOADOUT_HDD_CHANGE_HELD, where a part of the change was refused (apaCacheFlushAllDirty), for the driver's calls don't look
+// at each flush.
+static int fioEnd(int rv)
+{
+    int error = apaCacheEnd();
+
+    // One that got no further than an error of the list while an earlier change is held, or didn't find what that one may
+    // bring, doesn't promise either that nothing more comes.
+    if (error == 0 && fioChanging && (rv == -EIO || rv == -ENOENT) && apaJournalPending())
+        error = LOADOUT_HDD_CHANGE_HELD;
+    fioChanging = 0;
+    SignalSema(fioSema);
+    return error != 0 ? error : rv;
+}
 
 static int fioPartitionSizeLookUp(char *str)
 {
@@ -398,7 +426,12 @@ int hddFormat(iomanX_iop_file_t *f, const char *dev, const char *blockdev, void 
 
         header->checksum = apaCheckSum(header, 1);
         clink->flags |= APA_CACHE_FLAG_DIRTY;
-        apaCacheFlushDirty(clink);
+        // Loadout: no list begins without it.
+        if (apaCacheFlushDirty(clink) != 0) {
+            clink->flags = 0;
+            apaCacheFree(clink);
+            return -EIO;
+        }
         blkIoFlushCache(f->unit);
         apaCacheFree(clink);
         hddDevices[f->unit].status = 0;
@@ -471,11 +504,21 @@ static int apaOpen(s32 device, hdd_file_slot_t *fileSlot, apa_params_t *params, 
 
     if (rv != 0)
         return rv;
+    // Loadout: FIO_O_EXCL, which ps2sdk's driver leaves out: a create that must make the partition never opens one.
+    if (clink != NULL && (mode & (FIO_O_CREAT | FIO_O_EXCL)) == (FIO_O_CREAT | FIO_O_EXCL)) {
+        apaCacheFree(clink);
+        return -EEXIST;
+    }
     rv = -ENOENT;
 
     if (clink == NULL && (mode & FIO_O_CREAT)) {
         if ((rv = hddCheckPartitionMax(device, params->size)) >= 0) {
-            if ((clink = hddAddPartitionHere(device, params, emptyBlocks, sector, &rv)) != NULL) {
+            clink = hddAddPartitionHere(device, params, emptyBlocks, sector, &rv);
+            if (clink != NULL && apaCacheRefused()) { // Loadout: it isn't on the disk.
+                apaCacheFree(clink);
+                return -EIO;
+            }
+            if (clink != NULL) {
                 sector = clink->header->start;
                 clink2 = apaCacheAlloc();
                 memset(clink2->header, 0, sizeof(apa_header_t));
@@ -487,6 +530,11 @@ static int apaOpen(s32 device, hdd_file_slot_t *fileSlot, apa_params_t *params, 
     }
     if (clink == NULL)
         return rv;
+    // Loadout: nothing is written in a partition that a change the disk still waits with takes away.
+    if ((mode & FIO_O_WRONLY) && apaJournalTakes(device, clink->header)) {
+        apaCacheFree(clink);
+        return LOADOUT_HDD_CHANGE_HELD;
+    }
     fileSlot->parts[0].start = clink->header->start;
     fileSlot->parts[0].length = clink->header->length;
     memcpy(&fileSlot->parts[1], &clink->header->subs, APA_MAXSUB * sizeof(apa_sub_t));
@@ -502,9 +550,51 @@ static int apaOpen(s32 device, hdd_file_slot_t *fileSlot, apa_params_t *params, 
     return rv;
 }
 
+// Loadout: reads the partition list to its end. 0, or its error.
+static int apaCheckList(s32 device)
+{
+    apa_cache_t *clink;
+    int rv;
+
+    clink = apaCacheGetHeader(device, APA_SECTOR_MBR, APA_IO_MODE_READ, &rv);
+    while (clink)
+        clink = apaGetNextHeader(clink, &rv);
+    return rv;
+}
+
+// Loadout: frees every sub-partition the list shows as the partition's whose header is at sector owner. It goes on after
+// each from the last header before it that isn't free, as apaDelete joins free ones and drops those at the list's end.
+static int apaRemoveSubs(s32 device, u32 owner)
+{
+    apa_cache_t *clink;
+    u32 from = APA_SECTOR_MBR;
+    u32 freed = 0;
+    int rv;
+
+    clink = apaCacheGetHeader(device, from, APA_IO_MODE_READ, &rv);
+    while (clink) {
+        if (clink->header->type != APA_TYPE_FREE) {
+            if ((clink->header->flags & APA_FLAG_SUB) && clink->header->main == owner) {
+                // The list only goes up, so one not past the last one freed is that one again, on a disk that takes no writes.
+                if (clink->sector <= freed) {
+                    apaCacheFree(clink);
+                    return -EIO;
+                }
+                freed = clink->sector;
+                if ((rv = apaDelete(clink)) != 0)
+                    return rv;
+                clink = apaCacheGetHeader(device, from, APA_IO_MODE_READ, &rv);
+                continue;
+            }
+            from = clink->sector;
+        }
+        clink = apaGetNextHeader(clink, &rv);
+    }
+    return rv;
+}
+
 static int apaRemove(s32 device, const char *id, const char *fpwd)
 {
-    u32 nsub;
     apa_cache_t *clink;
     int rv, i;
 
@@ -525,22 +615,18 @@ static int apaRemove(s32 device, const char *id, const char *fpwd)
         apaCacheFree(clink);
         return -EACCES;
     }
+    // Loadout: nothing is changed in a list that can't be read to its end.
+    if ((rv = apaCheckList(device)) != 0) {
+        apaCacheFree(clink);
+        return rv;
+    }
     // remove all subs first...
-    nsub = clink->header->nsub;
     clink->header->nsub = 0;
     clink->flags |= APA_CACHE_FLAG_DIRTY;
     apaCacheFlushAllDirty(device);
-    for (i = nsub - 1; i != -1; i--) {
-        apa_cache_t *clink2;
-
-        if ((clink2 = apaCacheGetHeader(device, clink->header->subs[i].start, APA_IO_MODE_READ, &rv))) {
-            if ((rv = apaDelete(clink2))) {
-                apaCacheFree(clink);
-                return rv;
-            }
-        }
-    }
-    if (rv == 0)
+    // Loadout: those the list shows, not those the header's table names: a damaged table names another partition, and a
+    // remove cut short leaves an empty one while its sub-partitions are still there.
+    if ((rv = apaRemoveSubs(device, clink->sector)) == 0)
         return apaDelete(clink);
 
     apaCacheFree(clink);
@@ -609,11 +695,8 @@ int hddRemove(iomanX_iop_file_t *f, const char *name)
     if (strcmp(f->device->name, "bhdd") == 0)
         return -EACCES;
 #endif
-    WaitSema(fioSema);
-    rv = apaRemove(f->unit, params.id, params.fpwd);
-    SignalSema(fioSema);
-
-    return rv;
+    fioStart(f->unit, 1);
+    return fioEnd(apaRemove(f->unit, params.id, params.fpwd));
 }
 
 int hddOpen(iomanX_iop_file_t *f, const char *name, int flags, int mode)
@@ -637,10 +720,11 @@ int hddOpen(iomanX_iop_file_t *f, const char *name, int flags, int mode)
         if ((rv = fioGetInput(name, &params)) < 0)
             return rv;
 
-    WaitSema(fioSema);
+    fioStart(f->unit, (flags & FIO_O_CREAT) != 0);
     if ((rv = getFileSlot(&params, &fileSlot, f)) == 0) {
         if (!(f->mode & FIO_O_DIROPEN)) {
-            if ((rv = apaOpen(f->unit, fileSlot, &params, flags)) == 0) {
+            // Loadout: a refused change is the answer, so the slot stays free.
+            if ((rv = apaOpen(f->unit, fileSlot, &params, flags)) == 0 && !apaCacheRefused()) {
                 fileSlot->f = f;
                 f->privdata = fileSlot;
             }
@@ -656,8 +740,7 @@ int hddOpen(iomanX_iop_file_t *f, const char *name, int flags, int mode)
             f->privdata = fileSlot;
         }
     }
-    SignalSema(fioSema);
-    return rv;
+    return fioEnd(rv);
 }
 
 int hddClose(iomanX_iop_file_t *f)
@@ -759,14 +842,13 @@ int hddGetStat(iomanX_iop_file_t *f, const char *name, iox_stat_t *stat)
     if ((rv = fioGetInput(name, &params)) < 0)
         return rv;
 
-    WaitSema(fioSema);
+    fioStart(f->unit, 0);
     if ((clink = apaFindPartition(f->unit, params.id, &rv))) {
         if ((rv = apaPassCmp(clink->header->fpwd, params.fpwd)) == 0 || (rv = apaPassCmp(clink->header->rpwd, params.rpwd)) == 0)
             fioGetStatFiller(clink, stat);
         apaCacheFree(clink);
     }
-    SignalSema(fioSema);
-    return rv;
+    return fioEnd(rv);
 }
 
 int hddDopen(iomanX_iop_file_t *f, const char *name)
@@ -787,8 +869,14 @@ int hddDread(iomanX_iop_file_t *f, iox_dirent_t *dirent)
         return 0; // end :)
 
     WaitSema(fioSema);
-    if ((clink = apaCacheGetHeader(f->unit, fileSlot->parts[0].start, APA_IO_MODE_READ, &rv)) &&
-        clink->header->length) {
+    clink = apaCacheGetHeader(f->unit, fileSlot->parts[0].start, APA_IO_MODE_READ, &rv);
+    // Loadout: an error, where ps2sdk's driver ended the listing (a length of 0) or went round.
+    if (clink != NULL && apaHeaderBad(clink)) {
+        apaCacheFree(clink);
+        clink = NULL;
+        rv = -EIO;
+    }
+    if (clink != NULL) {
         if (clink->header->flags & APA_FLAG_SUB) {
             // if sub get id from main header...
             apa_cache_t *cmain = apaCacheGetHeader(f->unit, clink->header->main, APA_IO_MODE_READ, &rv);
@@ -825,13 +913,8 @@ int hddDread(iomanX_iop_file_t *f, iox_dirent_t *dirent)
     Syntax: rename <Old ID> <New ID>*/
 int hddReName(iomanX_iop_file_t *f, const char *oldname, const char *newname)
 {
-    int rv;
-
-    WaitSema(fioSema);
-    rv = apaRename(f->unit, oldname, newname);
-    SignalSema(fioSema);
-
-    return rv;
+    fioStart(f->unit, 1);
+    return fioEnd(apaRename(f->unit, oldname, newname));
 }
 
 static int ioctl2AddSub(hdd_file_slot_t *fileSlot, char *argp)
@@ -886,12 +969,14 @@ static int ioctl2AddSub(hdd_file_slot_t *fileSlot, char *argp)
     clink->header->subs[clink->header->nsub].start = sector;
     clink->header->subs[clink->header->nsub].length = length;
     clink->header->nsub++;
-    fileSlot->nsub++;
-    fileSlot->parts[fileSlot->nsub].start = sector;
-    fileSlot->parts[fileSlot->nsub].length = length;
     clink->flags |= APA_CACHE_FLAG_DIRTY;
     apaCacheFlushAllDirty(device);
     apaCacheFree(clink);
+    if (apaCacheRefused()) // Loadout: the partition doesn't have it.
+        return -EIO;
+    fileSlot->nsub++;
+    fileSlot->parts[fileSlot->nsub].start = sector;
+    fileSlot->parts[fileSlot->nsub].length = length;
     return rv;
 }
 
@@ -910,6 +995,12 @@ static int ioctl2DeleteLastSub(hdd_file_slot_t *fileSlot)
 
     if (!(mainPart = apaCacheGetHeader(device, fileSlot->parts[0].start, APA_IO_MODE_READ, &rv)))
         return rv;
+
+    // Loadout: the header on the disk may not have the pieces the open partition had (a change it didn't take).
+    if (mainPart->header->nsub == 0 || mainPart->header->nsub > APA_MAXSUB) {
+        apaCacheFree(mainPart);
+        return -EIO;
+    }
 
     if ((subPart = apaCacheGetHeader(device,
                                      mainPart->header->subs[mainPart->header->nsub - 1].start, APA_IO_MODE_READ, &rv))) {
@@ -947,7 +1038,10 @@ int hddIoctl2(iomanX_iop_file_t *f, int req, void *argp, unsigned int arglen,
         }
     }
 #endif
-    WaitSema(fioSema);
+    if (req == HIOCADDSUB || req == HIOCDELSUB)
+        fioStart(f->unit, 1); // Loadout
+    else
+        WaitSema(fioSema);
     switch (req) {
         // cmd set 1
         case HIOCADDSUB:
@@ -1000,8 +1094,7 @@ int hddIoctl2(iomanX_iop_file_t *f, int req, void *argp, unsigned int arglen,
             rv = -EINVAL;
             break;
     }
-    SignalSema(fioSema);
-    return rv;
+    return fioEnd(rv);
 }
 
 static int devctlSwapTemp(s32 device, char *argp)
@@ -1044,6 +1137,7 @@ static int devctlSwapTemp(s32 device, char *argp)
     return rv;
 }
 
+#ifndef APA_LOADOUT_NO_RAW_WRITES
 static int devctlSetOsdMBR(s32 device, hddSetOsdMBR_t *mbrInfo)
 {
     int rv;
@@ -1065,6 +1159,7 @@ static int devctlSetOsdMBR(s32 device, hddSetOsdMBR_t *mbrInfo)
     apaCacheFree(clink);
     return rv;
 }
+#endif
 
 int hddDevctl(iomanX_iop_file_t *f, const char *devname, int cmd, void *arg,
               unsigned int arglen, void *bufp, unsigned int buflen)
@@ -1073,14 +1168,17 @@ int hddDevctl(iomanX_iop_file_t *f, const char *devname, int cmd, void *arg,
 
 	(void)devname;
 	(void)arglen;
-	(void)buflen;
 
 #ifdef APA_SUPPORT_BHDD
     if (strcmp(f->device->name, "bhdd") == 0)
         return -ENODEV;
 #endif
 
-    WaitSema(fioSema);
+    // Loadout: those that go through the list, and so may change it. The repair does the same itself.
+    if (cmd == HDIOC_SWAPTMP || cmd == HDIOC_FREESECTOR || cmd == HDIOC_GETERRORPARTNAME)
+        fioStart(f->unit, cmd == HDIOC_SWAPTMP);
+    else
+        WaitSema(fioSema);
     switch (cmd) {
         // Command set 1 ('H')
         case HDIOC_DEV9OFF:
@@ -1139,7 +1237,12 @@ int hddDevctl(iomanX_iop_file_t *f, const char *devname, int cmd, void *arg,
             break;
 
         case HDIOC_SETOSDMBR:
+#ifdef APA_LOADOUT_NO_RAW_WRITES
+            // Loadout: Loadout Bay never changes where the disk's boot program is.
+            rv = -EPERM;
+#else
             rv = devctlSetOsdMBR(f->unit, (hddSetOsdMBR_t *)arg);
+#endif
             break;
 
         case HDIOC_GETSECTORERROR:
@@ -1156,13 +1259,34 @@ int hddDevctl(iomanX_iop_file_t *f, const char *devname, int cmd, void *arg,
             break;
 
         case HDIOC_WRITESECTOR:
+#ifdef APA_LOADOUT_NO_RAW_WRITES
+            // Loadout: Loadout Bay never writes raw sectors; partitions and files go through the driver.
+            rv = -EPERM;
+#else
             rv = blkIoDmaTransfer(f->unit, ((hddAtaTransfer_t *)arg)->data,
                                       ((hddAtaTransfer_t *)arg)->lba, ((hddAtaTransfer_t *)arg)->size,
                                       BLKIO_DIR_WRITE);
+#endif
             break;
 
         case HDIOC_SCEIDENTIFY:
             rv = blkIoGetSceId(f->unit, (u16 *)bufp);
+            break;
+
+        // Loadout: the partition list looked at, and ended where it lost its end (loadout_list.c).
+        case LOADOUT_HDD_LIST_CHECK:
+        case LOADOUT_HDD_LIST_REPAIR:
+            if (bufp == NULL || buflen < sizeof(struct loadout_hdd_list))
+                rv = -EINVAL;
+            else if (cmd == LOADOUT_HDD_LIST_CHECK)
+                rv = loadoutListCheck(f->unit, (struct loadout_hdd_list *)bufp);
+            else
+                rv = loadoutListRepair(f->unit, (struct loadout_hdd_list *)bufp);
+            break;
+
+        // Loadout: whether a change is held (LOADOUT_HDD_CHANGE_HELD), as the driver knows it: the disk isn't asked.
+        case LOADOUT_HDD_WAITS:
+            rv = apaJournalPending();
             break;
 
         // HDIOC_INSTSEC is not implemented in DVRP firmware
@@ -1178,9 +1302,7 @@ int hddDevctl(iomanX_iop_file_t *f, const char *devname, int cmd, void *arg,
             rv = -EINVAL;
             break;
     }
-    SignalSema(fioSema);
-
-    return rv;
+    return fioEnd(rv);
 }
 
 #ifdef APA_USE_IOMANX

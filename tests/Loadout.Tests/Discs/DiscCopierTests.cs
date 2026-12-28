@@ -247,7 +247,182 @@ public class DiscCopierTests
         Assert.Throws<ArgumentException>(() => new DiscCopier(drive, image, DiscCopyMap.New(999, "test"), _ => { }));
     }
 
+    private static readonly DiscCopierSettings SavesOften = new() { SaveEvery = TimeSpan.FromTicks(1) };
+
+    // Another program has the map open for a while. The one on the disk claims less than the image has, so nothing is lost by it: the copy of hours goes on, and
+    // a later save takes its place.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASaveInTheMiddleThatMeetsAnOpenMapIsLeftToALaterOne(bool denied)
+    {
+        var clock = new FakeDiscClock();
+        using var drive = new FakeDiscDrive(4000, clock);
+        using var image = new MemoryStream();
+        var (asked, saved) = (0, new List<long>());
+
+        var outcome = await new DiscCopier(drive, image, DiscCopyMap.New(4000, "test"), Save, SavesOften, clock).RunAsync(CancellationToken.None);
+
+        Assert.Equal((DiscCopyOutcome.Complete, true), (outcome, asked > 6));
+        Assert.Equal((asked - 3, 4000L), (saved.Count, saved[^1]));
+
+        void Save(DiscCopyMap map)
+        {
+            if (++asked is > 1 and < 5)
+            {
+                throw denied ? new UnauthorizedAccessException("denied") : new IOException("in use") { HResult = unchecked((int)0x80070020) };
+            }
+
+            saved.Add(map.ReadSectors);
+        }
+    }
+
+    // The last one must succeed, at the end and at a Stop: with no later one the PC would have a map from before.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheLastSaveMustSucceed(bool stopped)
+    {
+        var clock = new FakeDiscClock();
+        using var drive = new FakeDiscDrive(4000, clock);
+        using var image = new MemoryStream();
+        using var stop = new CancellationTokenSource();
+        var asked = 0;
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => new DiscCopier(drive, image, DiscCopyMap.New(4000, "test"), Save, SavesOften, clock).RunAsync(stop.Token));
+
+        Assert.True(asked > 3);
+
+        void Save(DiscCopyMap map)
+        {
+            if (++asked == 3 && stopped)
+            {
+                stop.Cancel();
+            }
+
+            throw new UnauthorizedAccessException("denied");
+        }
+    }
+
+    // What no later save would mend ends the copy at once, as a full disk does.
+    [Fact]
+    public async Task ASaveThatFailsOtherwiseEndsTheCopy()
+    {
+        var clock = new FakeDiscClock();
+        using var drive = new FakeDiscDrive(4000, clock);
+        using var image = new MemoryStream();
+        var asked = 0;
+
+        await Assert.ThrowsAsync<IOException>(() => new DiscCopier(drive, image, DiscCopyMap.New(4000, "test"), Save, SavesOften, clock).RunAsync(CancellationToken.None));
+
+        Assert.Equal(1, asked);
+
+        void Save(DiscCopyMap map)
+        {
+            asked++;
+            throw new IOException("full") { HResult = unchecked((int)0x80070070) };
+        }
+    }
+
     /// <summary>A copy of a fake disc, with what it noted, reported and saved.</summary>
+    [Fact]
+    public async Task ADiscPutInWhileTheDriveRestsIsNotReadIntoTheCopy()
+    {
+        var clock = new FakeDiscClock();
+        var drive = new SwappedDrive(new FakeDiscDrive(4000, clock)) { SwapAt = 1000 };
+        using var image = new MemoryStream();
+        var map = DiscCopyMap.New(4000, "test");
+
+        var error = await Assert.ThrowsAsync<IOException>(() => new DiscCopier(drive, image, map, _ => { }, clock: clock).RunAsync(CancellationToken.None));
+
+        Assert.Contains("Another disc is in X:", error.Message, StringComparison.Ordinal);
+        Assert.True(map.ReadSectors <= 1000);
+        Assert.All(map.Ranges.Where(range => range.State.IsRead()), range => Assert.True(range.End <= 1000));
+    }
+
+    [Fact]
+    public async Task ADriveThatOnlyRefusesTheProbeGoesOnWithTheSameDisc()
+    {
+        var clock = new FakeDiscClock();
+        var inner = new FakeDiscDrive(4000, clock);
+        var drive = new SwappedDrive(inner) { SwapAt = 1000, SameDisc = true };
+        using var image = new MemoryStream();
+        var map = DiscCopyMap.New(4000, "test");
+
+        Assert.Equal(DiscCopyOutcome.Complete, await new DiscCopier(drive, image, map, _ => { }, clock: clock).RunAsync(CancellationToken.None));
+
+        Assert.Equal(inner.Expected(0, 4000), image.ToArray());
+    }
+
+    [Fact]
+    public async Task OneWeakReadIsNotAnotherDisc()
+    {
+        var clock = new FakeDiscClock();
+        var inner = new FakeDiscDrive(4000, clock);
+        var drive = new SwappedDrive(inner) { SwapAt = 1000, SameDisc = true, SpoiltReads = 1 };
+        using var image = new MemoryStream();
+        var map = DiscCopyMap.New(4000, "test");
+
+        Assert.Equal(DiscCopyOutcome.Complete, await new DiscCopier(drive, image, map, _ => { }, clock: clock).RunAsync(CancellationToken.None));
+
+        Assert.Equal(inner.Expected(0, 4000), image.ToArray());
+    }
+
+    // From the read of SwapAt on, the probe's way of reading fails for good, as a volume does whose disc was changed; the copy's own
+    // way fails once and then reads the disc that is in now.
+    private sealed class SwappedDrive(FakeDiscDrive drive) : IDiscReader
+    {
+        private bool _swapped;
+
+        public long SwapAt { get; init; }
+
+        public bool SameDisc { get; init; }
+
+        // How many reads after the swap come back wrong all the same.
+        public int SpoiltReads { get; set; }
+
+        public string Name => drive.Name;
+
+        public long Sectors => drive.Sectors;
+
+        public DiscMedia Media => drive.Media;
+
+        public int Layers => 1;
+
+        public long Layer0Sectors => 0;
+
+        public int CopySectorSize => drive.CopySectorSize;
+
+        public bool TryRead(long sector, Span<byte> destination, out string? failure)
+        {
+            failure = "The media changed.";
+            return !_swapped && drive.TryRead(sector, destination, out failure);
+        }
+
+        public bool TryReadForCopy(long sector, Span<byte> destination, out string? failure)
+        {
+            if (!_swapped && sector + (destination.Length / CopySectorSize) > SwapAt)
+            {
+                _swapped = true;
+                failure = "The media changed.";
+                return false;
+            }
+
+            var read = drive.TryReadForCopy(sector, destination, out failure);
+            if (read && _swapped && (!SameDisc || SpoiltReads-- > 0))
+            {
+                foreach (ref var value in destination)
+                {
+                    value ^= 0xFF;
+                }
+            }
+
+            return read;
+        }
+
+        public void Dispose() => drive.Dispose();
+    }
+
     private sealed class CopyRun : IDisposable
     {
         private readonly FakeDiscClock _clock;

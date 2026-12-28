@@ -152,7 +152,7 @@ internal sealed class ChdLzmaCodec : IChdCodec
         }
     }
 
-    private static ChdException Damaged() => new("This chd is damaged: part of its data does not make sense.");
+    private static ChdException Damaged() => new("This CHD is damaged: part of its data does not make sense.");
 
     private byte DecodeLiteral(Span<byte> destination, int output, int state, uint rep0)
     {

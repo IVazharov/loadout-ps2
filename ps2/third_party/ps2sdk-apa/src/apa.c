@@ -186,7 +186,7 @@ apa_cache_t *apaFindPartition(s32 device, const char *id, int *err)
         return NULL;
         // return (apa_cache_t *)-ENOENT; // <-- BUG code tests for NULL only
     }
-    *err = 0;
+    // Loadout: *err stays. ps2sdk's driver set it to 0 here, so a remove in a list that can't be read answered 0.
     return NULL;
 }
 
@@ -272,7 +272,8 @@ apa_cache_t *apaDeleteFixPrev(apa_cache_t *clink, int *err)
             apaCacheFree(clink2);
             break;
         }
-        if (header->type != 0) {
+        // Loadout: nor over a hole between them, which no list names; the same in apaDeleteFixNext.
+        if (header->type != 0 || header->start + header->length != clink->header->start) {
             apaCacheFree(clink2);
             break;
         }
@@ -290,7 +291,9 @@ apa_cache_t *apaDeleteFixPrev(apa_cache_t *clink, int *err)
             return NULL;
         }
         clink->header->length = length;
-        clink->header->next = clink->header->start + length;
+        // Loadout: ps2sdk's driver set next to start + length here, also where the list ended (0, as apaDeleteFixNext leaves
+        // it once it joined a free last entry) or went on after a hole, so the list ran on into what lay there.
+        clink->header->next = saved_next;
         clink2->header->prev = clink->header->start;
         clink2->flags |= APA_CACHE_FLAG_DIRTY;
         clink->flags |= APA_CACHE_FLAG_DIRTY;
@@ -326,7 +329,7 @@ apa_cache_t *apaDeleteFixNext(apa_cache_t *clink, int *err)
             apaCacheFree(clink1);
             break;
         }
-        if (header->type != 0) {
+        if (header->type != 0 || clink->header->start + length != lnext) { // Loadout: the hole
             apaCacheFree(clink1);
             break;
         }
@@ -377,8 +380,11 @@ int apaDelete(apa_cache_t *clink)
         }
         do {
             apaCacheFree(clink);
-            if ((clink = apaCacheGetHeader(clink->device, clink->header->prev, APA_IO_MODE_READ, &rv)) == NULL)
-                return 0;
+            if ((clink = apaCacheGetHeader(clink->device, clink->header->prev, APA_IO_MODE_READ, &rv)) == NULL) {
+                // Loadout: the error, where ps2sdk's driver answered 0 and kept __mbr's header in use.
+                apaCacheFree(clink_mbr);
+                return rv;
+            }
             clink->header->next = 0;
             clink->flags |= APA_CACHE_FLAG_DIRTY;
             clink_mbr->header->prev = clink->header->start;
@@ -391,10 +397,11 @@ int apaDelete(apa_cache_t *clink)
         u32 length = clink->header->length;
 
         for (i = 0; i < 2; i++) {
+            // Loadout: the error of both, where ps2sdk's driver answered 0.
             if ((clink = apaDeleteFixPrev(clink, &rv)) == NULL)
-                return 0;
+                return rv;
             if ((clink = apaDeleteFixNext(clink, &rv)) == NULL)
-                return 0;
+                return rv;
         }
         if (clink->header->start == start && clink->header->length == length) {
             apaMakeEmpty(clink);
@@ -501,6 +508,14 @@ u32 apaGetPartitionMax(u32 totalLBA)
     return (1 << i);
 }
 
+// Loadout: whether a header can't be part of a list: a length of 0, or a next that is neither 0 (the end) nor past its own
+// sector. A listing ended at the first, while a search went on past it, so a partition after it was opened by a create but
+// never listed; and the second is a list that goes round, which every search walked (and "repaired") without end.
+int apaHeaderBad(const apa_cache_t *clink)
+{
+    return clink->header->length == 0 || (clink->header->next != 0 && clink->header->next <= clink->sector);
+}
+
 apa_cache_t *apaGetNextHeader(apa_cache_t *clink, int *err)
 {
     u32 start = clink->header->start;
@@ -512,11 +527,19 @@ apa_cache_t *apaGetNextHeader(apa_cache_t *clink, int *err)
     if (!(clink = apaCacheGetHeader(clink->device, clink->header->next, APA_IO_MODE_READ, err)))
         return NULL;
 
-    if (start != clink->header->prev) {
+    // Loadout: before anything is written to the list.
+    if (apaHeaderBad(clink)) {
+        apaCacheFree(clink);
+        *err = -EIO;
+        return NULL;
+    }
+
+    // Loadout: where nothing can be changed the header stays as the disk has it.
+    if (start != clink->header->prev && !apaCacheClosed()) {
         APA_PRINTF(APA_DRV_NAME ": Warning: Invalid partition information. start != prev\n");
         clink->header->prev = start;
         clink->flags |= APA_CACHE_FLAG_DIRTY;
-        apaCacheFlushAllDirty(clink->device);
+        apaCacheMendDirty(clink->device); // Loadout
     }
     return clink;
 }

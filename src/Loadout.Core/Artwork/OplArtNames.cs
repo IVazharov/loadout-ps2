@@ -84,6 +84,16 @@ public static class OplArtNames
     public static IReadOnlyList<string> LookupFileNames(DiscId discId, OplArtKind kind, ArtworkFormat format)
         => UploadFileNames(discId, kind, format);
 
+    /// <summary>True for a name Loadout sends artwork under, whichever game's: <c>SLES_544.39_COV.png</c>.</summary>
+    internal static bool IsName(string file)
+    {
+        var suffix = SuffixOf(file);
+        var stem = file.Length > suffix.Length + 5 ? file[..^(suffix.Length + 5)] : string.Empty;
+        return DiscId.TryParse(stem, out var id)
+            && OplArtCatalog.Kinds.Any(kind => Enum.GetValues<ArtworkFormat>().Where(format => kind != OplArtKind.Icon || format == ArtworkFormat.Png)
+                .Any(format => UploadFileNames(id, kind, format).Contains(file, StringComparer.Ordinal)));
+    }
+
     public static string QueueKey(OplArtKind kind, string remoteFileName, bool primary)
     {
         if (primary)

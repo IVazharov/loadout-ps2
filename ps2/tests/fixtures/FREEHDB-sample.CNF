@@ -1,0 +1,10 @@
+CNF_version = 1
+name_OSDSYS_ITEM_1 = Open PS2 Loader
+path1_OSDSYS_ITEM_1 = hdd0:+OPL:pfs:/APPS/OPL/OPNPS2LD.ELF
+arg_OSDSYS_ITEM_1 = -x
+name_OSDSYS_ITEM_2 = Browser
+path1_OSDSYS_ITEM_2 = mc?:/BOOT/BOOT.ELF
+path2_OSDSYS_ITEM_2 = mass:/APPS/BROWSER.ELF
+name_OSDSYS_ITEM_3 = PS2 Disc
+path1_OSDSYS_ITEM_3 = cdrom
+LK_Auto_E1 = hdd0:+OPL:pfs:/APPS/OPL/OPNPS2LD.ELF

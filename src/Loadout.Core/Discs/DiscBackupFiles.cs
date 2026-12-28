@@ -1,5 +1,6 @@
 using System.Text;
 using Loadout.Core;
+using Loadout.Persistence;
 
 namespace Loadout.Discs;
 
@@ -57,6 +58,13 @@ public sealed record DiscBackupFiles(string Folder, string Name, bool IsCd = fal
     /// <summary>An image converted back from the chd is the copy, and the chd only waits to be removed.</summary>
     public bool ChdWaitsToGo() => File.Exists(Chd) && File.Exists(Image) && ImageMade();
 
+    /// <summary>
+    /// Whether the image is there with room for all of the disc's sectors, as a copy gives it from its start: else what its map
+    /// calls read isn't in it, as when it was moved away or deleted, and the copy can't go on from the map.
+    /// </summary>
+    public bool HasWholeImage(long sectors) =>
+        new FileInfo(Image) is { Exists: true } image && image.Length >= sectors * (IsCd ? 2352L : DiscSectors.Size);
+
     private bool ImageMade()
     {
         try
@@ -85,7 +93,7 @@ public sealed record DiscBackupFiles(string Folder, string Name, bool IsCd = fal
     public string CueText(int mode) => $"FILE \"{Name}{CdImageExtension}\" BINARY\r\n  TRACK 01 MODE{mode}/2352\r\n    INDEX 01 00:00:00\r\n";
 
     /// <summary>Writes the cue sheet of a CD copy whose data sectors are in this mode (1 or 2; PS2 CDs are mode 2).</summary>
-    public void WriteCue(int mode) => File.WriteAllText(Cue, CueText(mode));
+    public void WriteCue(int mode) => DiskFlush.WriteAllText(Cue, CueText(mode));
 
     /// <summary>The name of a copy that matches Redump: Redump's own, such as "Need for Speed - ProStreet (Europe, Australia)".</summary>
     public static string NameFor(RedumpGame game) => SafeName(game.Name);
@@ -115,7 +123,8 @@ public sealed record DiscBackupFiles(string Folder, string Name, bool IsCd = fal
 
     /// <summary>
     /// Gives every file that exists a new name, such as Redump's once a copy matches. The name is made unique first.
-    /// Returns the files under their new name.
+    /// Returns the files under their new name. When one can't be renamed, those that were get their old names back and it throws, so
+    /// a copy is never left in two names.
     /// </summary>
     public DiscBackupFiles RenameTo(string name)
     {
@@ -125,18 +134,40 @@ public sealed record DiscBackupFiles(string Folder, string Name, bool IsCd = fal
         }
 
         var target = Unused(Folder, name, IsCd);
-        foreach (var (from, to) in All.Zip(target.All))
+        var mode = IsCd && File.Exists(Cue) ? File.ReadAllText(Cue).Contains("MODE1/", StringComparison.Ordinal) ? 1 : 2 : 0;
+        var moved = new List<(string From, string To)>();
+        try
         {
-            if (File.Exists(from))
+            foreach (var (from, to) in All.Zip(target.All))
             {
-                File.Move(from, to);
+                if (File.Exists(from))
+                {
+                    File.Move(from, to);
+                    moved.Add((from, to));
+                }
+            }
+
+            // The cue names its .bin: write it again for the new name.
+            if (mode != 0)
+            {
+                target.WriteCue(mode);
             }
         }
-
-        // The cue names its .bin: write it again for the new name.
-        if (IsCd && File.Exists(target.Cue))
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            target.WriteCue(File.ReadAllText(target.Cue).Contains("MODE1/", StringComparison.Ordinal) ? 1 : 2);
+            foreach (var (from, to) in Enumerable.Reverse(moved))
+            {
+                try
+                {
+                    File.Move(to, from);
+                }
+                catch (Exception back) when (back is IOException or UnauthorizedAccessException)
+                {
+                    // The other files still get theirs back.
+                }
+            }
+
+            throw;
         }
 
         return target;

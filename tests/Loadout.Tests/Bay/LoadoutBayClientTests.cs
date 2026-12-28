@@ -76,8 +76,13 @@ public sealed class LoadoutBayClientTests
 
         var error = await Assert.ThrowsAsync<LoadoutBayException>(() => LoadoutBayClient.ConnectAsync("127.0.0.1", port));
 
-        Assert.StartsWith("Loadout Bay could not be reached at 127.0.0.1, port " + port, error.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("..", error.Message, StringComparison.Ordinal);
+        // Plain words for the page; the port and Windows' own are the Logs page's.
+        Assert.True(error.Unreachable);
+        Assert.Equal("Nothing answered at 127.0.0.1. Is the PS2 on, with Loadout Bay's screen on the TV?", error.Message);
+        Assert.StartsWith("127.0.0.1, port " + port + ": ", error.Technical, StringComparison.Ordinal);
+        Assert.Equal(error.Message + " (" + error.Technical + ")", error.LogText);
+        Assert.Equal(error.Technical, error.LogNote);
+        Assert.False(error.Technical!.EndsWith('.'));
     }
 
     [Fact]

@@ -104,7 +104,7 @@ internal static class CueSheetParser
                 FlushFile();
                 if (!TryParseFile(line, out var name, out var type))
                 {
-                    throw new InvalidDataException("CUE FILE line could not be parsed: " + line);
+                    throw new InvalidDataException(Refusal.CueFileLine + line);
                 }
 
                 currentPath = Resolve(directory, name);
@@ -119,7 +119,7 @@ internal static class CueSheetParser
                 var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length < 3 || !int.TryParse(parts[1], out number))
                 {
-                    throw new InvalidDataException("CUE TRACK line could not be parsed: " + line);
+                    throw new InvalidDataException(Refusal.CueTrackLine + line);
                 }
 
                 mode = parts[2];

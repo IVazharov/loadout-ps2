@@ -1,7 +1,11 @@
 #include "bench.h"
 #include "disk.h"
+#include "opljob.h"
+#include "upgrade.h"
 #include "wire.h"
+#include "work.h"
 
+#include <errno.h>
 #include <kernel.h>
 #include <ps2ip.h>
 #include <stdio.h>
@@ -47,13 +51,13 @@ static void report_progress(bench_report report, const char *transport, u64 byte
 
 // Receives up to length bytes. In disk mode it waits for the whole block, because
 // the disk is written a block at a time. Returns the byte count, or -1 if the
-// connection ended first.
+// connection ended first, or was quiet for WIRE_QUIET_SECONDS.
 static int receive_block(int fd, u8 *data, int length, int whole)
 {
     int done = 0;
     while (done < length)
     {
-        int count = lwip_recv(fd, data + done, length - done, 0);
+        int count = wire_receive_some(fd, data + done, length - done, WIRE_QUIET_SECONDS * 1000);
         if (count <= 0)
         {
             return done > 0 ? done : -1;
@@ -78,10 +82,37 @@ static void serve_tcp(int listener, bench_report report, struct bench_result *la
     }
 
     u8 header[16];
-    if (wire_receive_exactly(client, header, sizeof(header)) < 0 || wire_read_u32(header) != TCP_MAGIC)
+    int working = opljob_running();
+    int begun = working ? wire_receive_within(client, header, sizeof(header), OPLJOB_REQUEST_SECONDS)
+                        : wire_receive_exactly(client, header, sizeof(header));
+    if (begun < 0 || wire_read_u32(header) != TCP_MAGIC)
     {
         lwip_close(client);
+        if (working)
+        {
+            return;
+        }
+
         report(STATUS_BENCH_FAILED, "The PC did not start a test run.", last);
+        return;
+    }
+
+    // A test run is a PC that reached this copy, as a HELLO is: it turns the way back to its watchdog, or off (upgrade.h).
+    // None begins while the way back starts the saved Loadout Bay, as its reset would cut a run to the hard disk.
+    if (upgrade_way_back_greet() < 0)
+    {
+        lwip_close(client);
+        return;
+    }
+
+    // OPL's partition is being changed: a run would hold up its next step until it ends.
+    if (working)
+    {
+        u8 refused[BENCH_TCP_REPLY_BYTES];
+        memset(refused, 0, sizeof(refused));
+        wire_write_u32(refused + 16, (u32)-EBUSY);
+        wire_send_all(client, refused, sizeof(refused));
+        lwip_close(client);
         return;
     }
 
@@ -102,7 +133,8 @@ static void serve_tcp(int listener, bench_report report, struct bench_result *la
         report(STATUS_BENCH, to_disk ? "TCP to HDD \xC2\xB7 receiving\xE2\x80\xA6" : "TCP \xC2\xB7 receiving\xE2\x80\xA6", last);
     }
 
-    while (status == 0 && received < total)
+    // Leaving the PS2 ends a test, as nobody waits for what it finds.
+    while (status == 0 && received < total && !work_leaving())
     {
         u64 left = total - received;
         int want = left < sizeof(buffer) ? (int)left : (int)sizeof(buffer);
@@ -137,6 +169,12 @@ static void serve_tcp(int listener, bench_report report, struct bench_result *la
         {
             reported = finished;
             report_progress(report, transport, received, finished - started, last);
+        }
+
+        // A whole block was waited for: one cut short is the last, and its silence isn't waited out again.
+        if (to_disk && count < want)
+        {
+            break;
         }
     }
 
@@ -173,7 +211,7 @@ static void serve_tcp(int listener, bench_report report, struct bench_result *la
     wire_write_u64(reply, last->bytes);
     wire_write_u64(reply + 8, last->microseconds);
     wire_write_u32(reply + 16, (u32)status);
-    lwip_send(client, reply, sizeof(reply), 0);
+    wire_send_all(client, reply, sizeof(reply));
     lwip_close(client);
     if (status != 0)
     {
@@ -224,7 +262,7 @@ static void finish_udp_run(struct udp_run *run, bench_report report, struct benc
 static void serve_udp(int fd, bench_report report, struct bench_result *last, struct udp_run *run)
 {
     u64 reported = 0;
-    for (;;)
+    while (!work_leaving())
     {
         fd_set readable;
         FD_ZERO(&readable);
@@ -314,7 +352,12 @@ void bench_serve_ready(fd_set *readable, bench_report report)
         serve_tcp(tcp, report, &last);
     }
 
-    if (FD_ISSET(udp, readable))
+    if (FD_ISSET(udp, readable) && opljob_running())
+    {
+        // The packet is taken and dropped, or it would wake the wait again and again.
+        lwip_recvfrom(udp, buffer, sizeof(buffer), 0, NULL, NULL);
+    }
+    else if (FD_ISSET(udp, readable))
     {
         serve_udp(udp, report, &last, &run);
     }

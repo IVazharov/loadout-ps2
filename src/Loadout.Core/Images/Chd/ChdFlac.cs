@@ -32,7 +32,7 @@ internal sealed class ChdFlac
         return _bits.BytesConsumed;
     }
 
-    private static ChdException Damaged() => new("This chd is damaged: part of its data does not make sense.");
+    private static ChdException Damaged() => new("This CHD is damaged: part of its data does not make sense.");
 
     private int DecodeFrame(Span<byte> destination, bool bigEndian)
     {

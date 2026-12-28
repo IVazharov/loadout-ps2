@@ -15,7 +15,10 @@ public enum FitMode
 
 /// <summary>
 /// One table column as the fit sees it. <see cref="Natural"/> is the widest of the header and the
-/// cells, padding included; <see cref="Fitted"/> is the width the last fit gave it, before any fill.
+/// cells, padding included; <see cref="Fitted"/> is the width the last fit gave it, before any fill. A fill column that
+/// <see cref="GivesWay"/> narrows, down to its minimum, when the columns are wider than the viewport, so the others show
+/// whole first. Another column that gives way narrows after it, the widest first (the queue's files
+/// and titles, so its Detail has room at 960 pixels without a sideways scroll).
 /// </summary>
 public sealed record ColumnSpec(
     double Natural,
@@ -25,7 +28,8 @@ public sealed record ColumnSpec(
     double Current,
     bool UserSized = false,
     bool Fixed = false,
-    bool Fill = false);
+    bool Fill = false,
+    bool GivesWay = false);
 
 /// <summary>The fit's answer: each column's fitted width, and the width to show, which adds the fill.</summary>
 public sealed record ColumnFitResult(double[] Fitted, double[] Widths);
@@ -80,13 +84,45 @@ public static class ColumnFit
         if (fill >= 0 && viewport > 0)
         {
             var total = fitted.Sum();
+            var rest = Down(viewport - (total - fitted[fill]) - RowSlack, pixel);
             if (total < viewport)
             {
-                widths[fill] = Down(viewport - (total - fitted[fill]) - RowSlack, pixel);
+                widths[fill] = rest;
             }
+            else if (columns[fill].GivesWay)
+            {
+                widths[fill] = Math.Max(rest, Up(columns[fill].MinWidth, pixel));
+            }
+
+            Level(columns, widths, viewport - RowSlack, pixel);
         }
 
         return new ColumnFitResult(fitted, widths);
+    }
+
+    // One limit for all the columns that give way, the lowest that lets the row fit: the widest are cut first, and none goes below its minimum.
+    private static void Level(IReadOnlyList<ColumnSpec> columns, double[] widths, double room, double pixel)
+    {
+        var giving = Enumerable.Range(0, columns.Count).Where(i => columns[i] is { GivesWay: true, Fill: false, UserSized: false, Fixed: false }).ToList();
+        if (giving.Count == 0 || widths.Sum() <= room)
+        {
+            return;
+        }
+
+        var fitted = giving.ConvertAll(i => widths[i]);
+        var others = widths.Sum() - fitted.Sum();
+        double Under(int at, double limit) => Math.Max(Up(columns[giving[at]].MinWidth, pixel), Math.Min(fitted[at], Down(limit, pixel)));
+        var (low, high) = (0.0, fitted.Max());
+        while (high - low > 0.01)
+        {
+            var limit = (low + high) / 2;
+            (low, high) = others + Enumerable.Range(0, giving.Count).Sum(at => Under(at, limit)) <= room ? (limit, high) : (low, limit);
+        }
+
+        for (var at = 0; at < giving.Count; at++)
+        {
+            widths[giving[at]] = Under(at, low);
+        }
     }
 
     // The small allowance keeps a width already on the grid from moving a pixel by float error.

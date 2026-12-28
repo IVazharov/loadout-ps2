@@ -453,7 +453,13 @@ public static class DiscCommands
         }
 
         DiscCopyMap map;
-        if (File.Exists(mapPath))
+        var imageWhole = new FileInfo(imagePath) is { Exists: true } copied && copied.Length >= drive.Sectors * drive.CopySectorSize;
+        if (File.Exists(mapPath) && !imageWhole)
+        {
+            Note($"{imagePath} is gone or cut short, so the copy starts from the beginning.");
+        }
+
+        if (File.Exists(mapPath) && imageWhole)
         {
             map = DiscCopyMap.Load(mapPath);
             if (!DiscIdentity.TryParse(map.Identity, out var was) || !was.IsSameDisc(identity))

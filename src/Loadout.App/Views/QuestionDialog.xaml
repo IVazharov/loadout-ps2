@@ -2,6 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:Loadout.App"
+        xmlns:c="clr-namespace:Loadout.App.Controls"
         xmlns:core="clr-namespace:Loadout.Core;assembly=Loadout.Core"
         Title="{x:Static core:ProductInfo.Name}"
         Width="520"
@@ -9,13 +10,34 @@
         ResizeMode="NoResize"
         ShowInTaskbar="False"
         Background="{DynamicResource AppSurfaceRaised}">
+    <local:LoadoutWindow.Resources>
+        <!-- An item as plain text, for a picker whose item is a line about the option (QuestionPicker.PlainItems). -->
+        <DataTemplate x:Key="PlainItem">
+            <TextBlock Style="{StaticResource Text.Cell}" Text="{Binding Text}" TextWrapping="Wrap" />
+        </DataTemplate>
+    </local:LoadoutWindow.Resources>
     <!-- Tab cycles through the item list and the buttons. -->
     <DockPanel KeyboardNavigation.TabNavigation="Cycle">
         <Border DockPanel.Dock="Bottom" Height="64" Padding="24,0" Background="{DynamicResource AppBackground}">
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                <Button x:Name="ConfirmButton" Click="Confirm_OnClick" />
-                <Button x:Name="CancelButton" Margin="8,0,0,0" IsCancel="True" />
-            </StackPanel>
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <!-- A third button (Question.Alternate), as the for-good delete's "Back up the whole card first", or the one that opens
+                         what helps (Question.OpenButton), as Give memory cards…'s "Open Memory cards" without room: a plain button,
+                         left of Confirm, never the default. -->
+                    <Button x:Name="AlternateButton" Margin="0,0,8,0" Visibility="Collapsed" Click="Alternate_OnClick">
+                        <AccessText x:Name="AlternateLabel" />
+                    </Button>
+                    <Button x:Name="ConfirmButton" Click="Confirm_OnClick" />
+                    <Button x:Name="CancelButton" Margin="8,0,0,0" IsCancel="True" />
+                </StackPanel>
+                <!-- An option's link (QuestionView.Link), such as "Show this copy in its folder": it opens, the dialog stays. -->
+                <Button x:Name="LinkButton"
+                        Margin="0,0,16,0"
+                        VerticalAlignment="Center"
+                        Style="{StaticResource AccentLink}"
+                        Visibility="Collapsed"
+                        Click="Link_OnClick" />
+            </DockPanel>
         </Border>
         <Grid Margin="24">
             <Grid.ColumnDefinitions>
@@ -29,28 +51,77 @@
                   Margin="0,-2,16,0"
                   VerticalAlignment="Top"
                   Visibility="Collapsed" />
-            <StackPanel Grid.Column="1">
+            <!-- The labels of the line of text and the picker share one width, so their boxes line up. Where the window leaves the dialog too
+                 little height, its lists give way, so nothing under them is cut. -->
+            <c:ShrinkingRows Grid.Column="1" Grid.IsSharedSizeScope="True">
+                <!-- Which PS2 the question is about (Question.Over), from two on. -->
+                <TextBlock x:Name="OverText"
+                           Height="18"
+                           Style="{StaticResource Text.Label}"
+                           Foreground="{DynamicResource AppLabel}"
+                           TextTrimming="CharacterEllipsis"
+                           Visibility="Collapsed" />
                 <TextBlock x:Name="TitleText" Style="{StaticResource Text.DialogTitle}" TextWrapping="Wrap" />
                 <TextBlock x:Name="BodyText" Margin="0,8,0,0" TextWrapping="Wrap" Foreground="{DynamicResource AppMuted}" />
+                <!-- A line only some options show (QuestionPicker.RiskLine), its space kept for the others so the buttons stay put. -->
+                <TextBlock x:Name="RiskText" Margin="0,8,0,0" TextWrapping="Wrap" Foreground="{DynamicResource AppMuted}" Visibility="Collapsed" />
                 <!-- A question with Text: a line to type, such as a game's name. -->
                 <Grid x:Name="TextRow" Margin="0,16,0,0" Visibility="Collapsed">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="QuestionLabel" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <TextBlock x:Name="AnswerLabel" VerticalAlignment="Center" />
                     <TextBox x:Name="AnswerBox" Grid.Column="1" Margin="12,0,0,0" TextChanged="AnswerBox_OnTextChanged" />
                 </Grid>
-                <!-- A question with a Picker: its label and options, which change the items and the note below. -->
-                <StackPanel x:Name="PickerRow" Margin="0,16,0,0" Orientation="Horizontal" Visibility="Collapsed">
-                    <TextBlock x:Name="PickerLabel" VerticalAlignment="Center" />
-                    <ComboBox x:Name="PickerBox"
+                <!-- A choice above the Picker whose option changes what the Picker's show (Question.FirstPicker), as Copy to…'s
+                     "Backup" for one save of Backups on this PC: as wide as the dialog, its label lined up with the Picker's. -->
+                <Grid x:Name="FirstRow" Margin="0,16,0,0" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="QuestionLabel" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="FirstLabel" VerticalAlignment="Center" />
+                    <ComboBox x:Name="FirstBox"
+                              Grid.Column="1"
                               Margin="12,0,0,0"
                               MinWidth="80"
+                              HorizontalAlignment="Stretch"
                               VerticalAlignment="Center"
-                              SelectionChanged="PickerBox_OnSelectionChanged" />
-                </StackPanel>
+                              SelectionChanged="FirstBox_OnSelectionChanged" />
+                </Grid>
+                <!-- A question with a Picker: its label and options, which change the items and the note below. Sized to its
+                     options; with a line of text too (Add item…), as wide as the box. -->
+                <Grid x:Name="PickerRow" Margin="0,16,0,0" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="QuestionLabel" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="PickerLabel" VerticalAlignment="Center" />
+                    <ComboBox x:Name="PickerBox"
+                              Grid.Column="1"
+                              Margin="12,0,0,0"
+                              MinWidth="80"
+                              HorizontalAlignment="Left"
+                              VerticalAlignment="Center"
+                              SelectionChanged="PickerBox_OnSelectionChanged"
+                              SizeChanged="PickerBox_OnSizeChanged" />
+                    <!-- In the closed picker while nothing is chosen (QuestionPicker.Placeholder); a click goes through it. -->
+                    <TextBlock x:Name="PickerPlaceholder"
+                               Grid.Column="1"
+                               Margin="24,0,32,0"
+                               VerticalAlignment="Center"
+                               IsHitTestVisible="False"
+                               Foreground="{DynamicResource AppMuted}"
+                               TextTrimming="CharacterEllipsis"
+                               Visibility="Collapsed" />
+                </Grid>
+                <!-- A note about the option picked, right under the picker (QuestionView.ChoiceNote), such as Add item…'s. -->
+                <TextBlock x:Name="ChoiceNoteText" Margin="0,8,0,0" TextWrapping="Wrap" Foreground="{DynamicResource AppMuted}" Visibility="Collapsed" />
+                <!-- What the items are (QuestionPicker.ItemsHeading), such as "Restoring this version changes:". -->
+                <TextBlock x:Name="ItemsHeading" Margin="0,16,0,0" Style="{StaticResource Text.Body}" TextWrapping="Wrap" Visibility="Collapsed" />
                 <Border x:Name="ItemBox"
+                        c:ShrinkingRows.Shrinks="True"
                         Margin="0,16,0,0"
                         Background="{DynamicResource AppSurface}"
                         BorderBrush="{DynamicResource AppBorder}"
@@ -65,17 +136,64 @@
                                   HorizontalScrollBarVisibility="Disabled"
                                   AutomationProperties.Name="Items">
                         <ItemsControl x:Name="ItemList" Focusable="False" Padding="0,4">
+                            <!-- An item as a screen reader names it: its words, not the record's. -->
+                            <ItemsControl.ItemContainerStyle>
+                                <Style TargetType="ContentPresenter">
+                                    <Setter Property="AutomationProperties.Name" Value="{Binding Text}" />
+                                    <Setter Property="AutomationProperties.HelpText" Value="{Binding Tip, TargetNullValue=''}" />
+                                </Style>
+                            </ItemsControl.ItemContainerStyle>
                             <ItemsControl.ItemTemplate>
+                                <!-- A line; a heading over a file's lines ("In conf_opl.cfg:") in the headings' weight; and a line
+                                     with more behind it ("And 3 settings this page doesn't show."), whose Show them adds its muted lines. -->
                                 <DataTemplate>
-                                    <TextBlock Margin="12,4" Style="{StaticResource Text.Cell}" Text="{Binding}" TextWrapping="Wrap" />
+                                    <StackPanel Margin="12,4">
+                                        <TextBlock Text="{Binding Text}" ToolTip="{Binding Tip}" TextWrapping="Wrap">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Cell}">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsHeading}" Value="True">
+                                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                        <Button Margin="0,2,0,0"
+                                                Style="{StaticResource AccentLink}"
+                                                Content="{Binding ToggleText}"
+                                                AutomationProperties.Name="{Binding ToggleText}"
+                                                Visibility="{Binding HasDetails, Converter={StaticResource VisibleWhenTrue}}"
+                                                Click="Details_OnClick" />
+                                        <ItemsControl Margin="16,2,0,0" Focusable="False" ItemsSource="{Binding Details}" Visibility="{Binding Shown, Converter={StaticResource VisibleWhenTrue}}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Style="{StaticResource Text.Cell}" Foreground="{DynamicResource AppMuted}" Text="{Binding}" TextWrapping="Wrap" />
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
                     </ScrollViewer>
                 </Border>
-                <TextBlock x:Name="NoteText" Margin="0,12,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
-                <!-- A question with ChooseItem: one of the items, the first selected. -->
+                <!-- A question's box (Question.Check), such as Copy to…'s "Delete them here once copied": off each time the
+                     dialog opens, its access key in its label; ticking it asks for the option's view again. When it can't be
+                     ticked, why is a muted line under it, in line with its label. -->
+                <CheckBox x:Name="TickBox"
+                          Margin="0,16,0,0"
+                          HorizontalAlignment="Left"
+                          Visibility="Collapsed"
+                          Checked="TickBox_OnChanged"
+                          Unchecked="TickBox_OnChanged">
+                    <AccessText x:Name="TickLabel" TextWrapping="Wrap" />
+                </CheckBox>
+                <TextBlock x:Name="TickReason" Margin="26,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource AppMuted}" Visibility="Collapsed" />
+                <TextBlock x:Name="NoteText" Margin="0,12,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive" Visibility="Collapsed" />
+                <!-- A question with ChooseItem, one of the items, or with Choices, one of those: the first selected. -->
                 <ListBox x:Name="ChoiceList"
+                         c:ShrinkingRows.Shrinks="True"
                          Margin="0,16,0,0"
                          MaxHeight="192"
                          SelectionMode="Single"
@@ -89,7 +207,7 @@
                         </DataTemplate>
                     </ListBox.ItemTemplate>
                 </ListBox>
-            </StackPanel>
+            </c:ShrinkingRows>
         </Grid>
     </DockPanel>
 </local:LoadoutWindow>

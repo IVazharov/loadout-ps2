@@ -112,7 +112,7 @@ public sealed class GitHubReleaseFeed
         }
         catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new UpdateCheckException("GitHub didn't answer in time. Check that this PC is online.", ex);
+            throw NotInTime(ex);
         }
 
         using (response)
@@ -145,6 +145,10 @@ public sealed class GitHubReleaseFeed
             catch (IOException ex)
             {
                 throw new UpdateCheckException("The connection to GitHub broke off. Try again.", ex);
+            }
+            catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw NotInTime(ex);
             }
         }
     }
@@ -187,6 +191,8 @@ public sealed class GitHubReleaseFeed
 
         return releases;
     }
+
+    private static UpdateCheckException NotInTime(Exception ex) => new("GitHub didn't answer in time. Check that this PC is online.", ex);
 
     private static string? Text(JsonElement item, string name) =>
         item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;

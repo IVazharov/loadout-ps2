@@ -25,7 +25,7 @@ internal static class ChdTracks
             var match = TrackPattern.Match(text);
             if (!match.Success)
             {
-                throw new ChdException("This chd is damaged: its track list does not make sense.");
+                throw new ChdException("This CHD is damaged: its track list does not make sense.");
             }
 
             var type = match.Groups[2].Value;
@@ -37,7 +37,7 @@ internal static class ChdTracks
             var postgap = match.Groups[8].Success ? Number(match.Groups[8]) : 0;
             if (dataBytes == 0 || frames < 0 || Number(match.Groups[1]) != tracks.Count + 1)
             {
-                throw new ChdException("This chd is damaged: its track list does not make sense.");
+                throw new ChdException("This CHD is damaged: its track list does not make sense.");
             }
 
             var padded = (frames + TrackPadding - 1) / TrackPadding * TrackPadding;
@@ -46,7 +46,7 @@ internal static class ChdTracks
 
         if (tracks.Count == 0)
         {
-            throw new ChdException("This chd keeps its track list in an old form that Loadout does not read. chdman can update it with its copy command.");
+            throw new ChdException("This CHD keeps its track list in an old form that Loadout does not read. chdman can update it with its copy command.");
         }
 
         return tracks;
@@ -95,7 +95,7 @@ internal static class ChdTracks
     private static int Number(Group group) =>
         int.TryParse(group.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var value)
             ? value
-            : throw new ChdException("This chd is damaged: its track list does not make sense.");
+            : throw new ChdException("This CHD is damaged: its track list does not make sense.");
 
     private static int DataBytes(string type) => type switch
     {

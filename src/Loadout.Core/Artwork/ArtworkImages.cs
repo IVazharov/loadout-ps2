@@ -25,14 +25,17 @@ public static class ArtworkImages
 {
     public const int MaxBytes = 2 * 1024 * 1024;
 
-    public static ArtworkInspection Inspect(ReadOnlySpan<byte> content)
+    /// <summary>The largest file that counts as a picture somebody put on the PS2 or a drive themselves, more than OPL shows: theirs all the same.</summary>
+    public const int MaxTheirBytes = 16 * 1024 * 1024;
+
+    public static ArtworkInspection Inspect(ReadOnlySpan<byte> content, int most = MaxBytes)
     {
         if (content.IsEmpty)
         {
             return new ArtworkInspection(ArtworkInspectionStatus.Empty, default, 0, 0);
         }
 
-        if (content.Length > MaxBytes || LooksLikeHtml(content))
+        if (content.Length > most || LooksLikeHtml(content))
         {
             return new ArtworkInspection(ArtworkInspectionStatus.NotAnImage, default, 0, 0);
         }
@@ -446,7 +449,7 @@ public static class ArtworkImages
     private static ArtworkInspection NotImage()
         => new(ArtworkInspectionStatus.NotAnImage, default, 0, 0);
 
-    private static uint Crc32(ReadOnlySpan<byte> data)
+    internal static uint Crc32(ReadOnlySpan<byte> data)
     {
         var crc = 0xFFFFFFFFu;
         foreach (var value in data)

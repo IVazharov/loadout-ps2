@@ -23,6 +23,20 @@ public static class BayVersions
             && theirs < ours;
     }
 
+    /// <summary>True when <paramref name="bay"/> is newer: a newer protocol, or the same protocol and a higher version.</summary>
+    public static bool IsNewer(BayHello bay, string loadoutVersion, uint loadoutProtocol = BayWire.ProtocolVersion)
+    {
+        ArgumentNullException.ThrowIfNull(bay);
+        if (bay.ProtocolVersion != loadoutProtocol)
+        {
+            return bay.ProtocolVersion > loadoutProtocol;
+        }
+
+        return AppVersion.TryParse(bay.Version, out var theirs)
+            && AppVersion.TryParse(loadoutVersion, out var ours)
+            && theirs > ours;
+    }
+
     /// <inheritdoc cref="IsOlder(BayHello, string, uint)"/>
     public static bool IsOlder(BayHello bay) => IsOlder(bay, ProductInfo.Version);
 }

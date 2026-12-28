@@ -10,7 +10,7 @@ public sealed class CopyFormats : ObservableObject
 {
     public const string Chd = "CHD";
     public const string Iso = "ISO";
-    public const string BinCue = "bin/cue";
+    public const string BinCue = "BIN/CUE";
 
     private readonly Action<BackupFormats> _keep;
     private bool _dvdAsChd;

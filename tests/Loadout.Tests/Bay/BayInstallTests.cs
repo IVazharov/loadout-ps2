@@ -69,6 +69,36 @@ public sealed class BayInstallTests
     }
 
     [Fact]
+    public async Task AGameWithoutRoomOnTheDiskIsRefusedAsNotFitting()
+    {
+        // ENOSPC: the parts don't fit, or would need more than 64 sub-partitions on a fragmented disk.
+        using var bay = new FakeLoadoutBay(disk: Disk) { InstallBeginStatus = -28 };
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+
+        var error = await Assert.ThrowsAsync<LoadoutBayException>(
+            () => client.InstallAsync(MoonWars, new MemoryStream(Sectors(10)), dataPort: bay.DataPort));
+
+        Assert.Equal(BayWire.StatusNoSpace, error.Status);
+        Assert.Equal("The game does not fit in the free space on the PS2's hard disk.", error.Message);
+        Assert.DoesNotContain(BayWire.CommandInstallEnd, bay.Commands);
+    }
+
+    [Fact]
+    public async Task AGameThatWouldEndPastTheApaAreaIsRefusedWithoutRoom()
+    {
+        // EFBIG: on a PSBBN Definitive (APA-Jail) disk, the game's partitions would end past the PS2's part.
+        using var bay = new FakeLoadoutBay(disk: Disk) { InstallBeginStatus = -27 };
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+
+        var error = await Assert.ThrowsAsync<LoadoutBayException>(
+            () => client.InstallAsync(MoonWars, new MemoryStream(Sectors(10)), dataPort: bay.DataPort));
+
+        Assert.Equal(BayWire.StatusTooLarge, error.Status);
+        Assert.Equal("There isn't room in the PS2's part of this disk for this game.", error.Message);
+        Assert.DoesNotContain(BayWire.CommandInstallEnd, bay.Commands);
+    }
+
+    [Fact]
     public async Task AnImageShorterThanItsSectorsIsEndedButNotInstalled()
     {
         using var bay = new FakeLoadoutBay(disk: Disk);
@@ -242,6 +272,45 @@ public sealed class BayInstallTests
         Assert.Equal(0xE3069283u, Crc32C.Of("123456789"u8));
         var data = Sectors(3);
         Assert.Equal(Crc32C.Of(data), Crc32C.Finish(Crc32C.Update(Crc32C.Update(Crc32C.Start, data.AsSpan(0, 1000)), data.AsSpan(1000))));
+    }
+
+    [Fact]
+    public async Task AProgressRequestThatGoesUnansweredEndsTheInstall()
+    {
+        // The data connection stands still, as when Loadout Bay hangs while the PS2's network still runs, and only the progress
+        // request finds out.
+        using var bay = new FakeLoadoutBay(disk: Disk) { HangUpOn = (BayWire.CommandInstallStatus, 1) };
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+
+        var error = await Assert.ThrowsAsync<LoadoutBayException>(
+            () => client.InstallAsync(MoonWars, new StandingStream(), dataPort: bay.DataPort).WaitAsync(TimeSpan.FromSeconds(20)));
+
+        Assert.Equal(("The connection to Loadout Bay was lost.", 0), (error.Message, error.Status));
+    }
+
+    [Fact]
+    public async Task ACopyThatBreaksUnderItsInstallCancelsIt()
+    {
+        using var bay = new FakeLoadoutBay(disk: Disk);
+        using var client = await LoadoutBayClient.ConnectAsync("127.0.0.1", bay.Port);
+        using var feed = new Discs.DiscCopyFeed(10, 5);
+        feed.Break();
+
+        var error = await Assert.ThrowsAsync<BayInstallCancelledException>(
+            () => client.InstallAsync(MoonWars, new Discs.DiscCopyFeedStream(feed, "none.iso", 2048), dataPort: bay.DataPort));
+
+        Assert.True(error.PartialCopyRemoved);
+        Assert.Equal(1, bay.RemovedInstalls);
+    }
+
+    // Gives nothing until it is cancelled.
+    private sealed class StandingStream : MemoryStream
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
     }
 
     private static byte[] Sectors(int count)

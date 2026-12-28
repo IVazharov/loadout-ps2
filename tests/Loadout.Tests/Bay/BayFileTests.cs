@@ -79,7 +79,7 @@ public sealed class BayFileTests
         var error = await Assert.ThrowsAsync<LoadoutBayException>(() => client.ListFilesAsync(BayFolder.Art));
 
         Assert.Equal(BayWire.StatusNotFound, error.Status);
-        Assert.Contains("no OPL partition", error.Message, StringComparison.Ordinal);
+        Assert.Contains("didn't find OPL's partition", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -142,7 +142,7 @@ public sealed class BayFileTests
         var error = await Assert.ThrowsAsync<LoadoutBayException>(() => client.GetOplFreeBytesAsync());
 
         Assert.Equal(BayWire.StatusNotFound, error.Status);
-        Assert.Contains("no OPL partition", error.Message, StringComparison.Ordinal);
+        Assert.Contains("didn't find OPL's partition", error.Message, StringComparison.Ordinal);
     }
 
     // Progress<T> posts to the thread pool; this one reports in order, on the caller's thread.

@@ -170,6 +170,9 @@ internal sealed class ChdFile : IDisposable
         }
     }
 
+    /// <summary>Reads the map, which Loadout and chdman write last: throws where the file was cut short before its end.</summary>
+    public void ReadMap() => LoadMap();
+
     public void Dispose()
     {
         _handle.Dispose();
@@ -185,18 +188,18 @@ internal sealed class ChdFile : IDisposable
         var read = ReadUpTo(handle, 0, header);
         if (read < 16 || !header[..8].SequenceEqual("MComprHD"u8))
         {
-            throw new ChdException("This is not a complete chd file. It may still be copying.");
+            throw new ChdException("This is not a complete CHD file. It may still be copying.");
         }
 
         var version = BinaryPrimitives.ReadUInt32BigEndian(header[12..]);
         if (version != 5)
         {
-            throw new ChdException("This chd is in an older format (version " + version + ") that Loadout does not read. chdman can update it with its copy command.");
+            throw new ChdException("This CHD is in an older format (version " + version + ") that Loadout does not read. chdman can update it with its copy command.");
         }
 
         if (read < HeaderBytes)
         {
-            throw new ChdException("This is not a complete chd file. It may still be copying.");
+            throw new ChdException("This is not a complete CHD file. It may still be copying.");
         }
 
         var compressors = new string[4];
@@ -206,7 +209,7 @@ internal sealed class ChdFile : IDisposable
             compressors[index] = BinaryPrimitives.ReadUInt32BigEndian(tag) == 0 ? string.Empty : Encoding.Latin1.GetString(tag);
             if (compressors[index].Length > 0 && !ChdDecoders.Knows(compressors[index]))
             {
-                throw new ChdException("This chd uses the " + compressors[index] + " compression, which is not used for PS2 games.");
+                throw new ChdException("This CHD uses the " + compressors[index] + " compression, which is not used for PS2 games.");
             }
         }
 
@@ -217,23 +220,23 @@ internal sealed class ChdFile : IDisposable
         if (hunkBytes == 0 || hunkBytes > MaxHunkBytes || unitBytes == 0 || unitBytes > hunkBytes
             || logical == 0 || logical > long.MaxValue || map == 0 || map > long.MaxValue)
         {
-            throw new ChdException("This chd is damaged: its header does not make sense.");
+            throw new ChdException("This CHD is damaged: its header does not make sense.");
         }
 
         var hunkCount = (logical + hunkBytes - 1) / hunkBytes;
         if (hunkCount > int.MaxValue / MapEntryBytes)
         {
-            throw new ChdException("This chd is damaged: its header does not make sense.");
+            throw new ChdException("This CHD is damaged: its header does not make sense.");
         }
 
         if (header.Slice(104, 20).IndexOfAnyExcept((byte)0) >= 0)
         {
-            throw new ChdException("This chd only holds the differences from another chd, its parent, so it cannot be read by itself.");
+            throw new ChdException("This CHD only holds the differences from another CHD, its parent, so it cannot be read by itself.");
         }
 
         if (compressors.Any(tag => tag is "cdzl" or "cdlz" or "cdzs" or "cdfl") && hunkBytes % ChdCdCodec.FrameBytes != 0)
         {
-            throw new ChdException("This chd is damaged: its header does not make sense.");
+            throw new ChdException("This CHD is damaged: its header does not make sense.");
         }
 
         return new ChdFile(handle, compressors, (long)logical, (long)map, (int)hunkBytes, (uint)hunkCount);
@@ -244,7 +247,7 @@ internal sealed class ChdFile : IDisposable
         Span<byte> field = stackalloc byte[8];
         ReadExact(handle, 48, field);
         var offset = BinaryPrimitives.ReadUInt64BigEndian(field);
-        return offset > long.MaxValue ? throw new ChdException("This chd is damaged: its header does not make sense.") : (long)offset;
+        return offset > long.MaxValue ? throw new ChdException("This CHD is damaged: its header does not make sense.") : (long)offset;
     }
 
     private static int ReadUpTo(SafeFileHandle handle, long offset, Span<byte> destination)
@@ -268,7 +271,7 @@ internal sealed class ChdFile : IDisposable
     {
         if (ReadUpTo(handle, offset, destination) != destination.Length)
         {
-            throw new ChdException("This chd file ends early. It may still be copying.");
+            throw new ChdException("This CHD file ends early. It may still be copying.");
         }
     }
 
@@ -310,7 +313,7 @@ internal sealed class ChdFile : IDisposable
         {
             if (entries.Count == MaxMetadataEntries)
             {
-                throw new ChdException("This chd is damaged: its metadata does not end.");
+                throw new ChdException("This CHD is damaged: its metadata does not end.");
             }
 
             ReadExact(_handle, offset, head);
@@ -321,7 +324,7 @@ internal sealed class ChdFile : IDisposable
             entries.Add(new ChdMetadata(Encoding.Latin1.GetString(head[..4]), data));
             if (next > long.MaxValue)
             {
-                throw new ChdException("This chd is damaged: its metadata does not end.");
+                throw new ChdException("This CHD is damaged: its metadata does not end.");
             }
 
             offset = (long)next;
@@ -352,7 +355,7 @@ internal sealed class ChdFile : IDisposable
         var mapBytes = BinaryPrimitives.ReadUInt32BigEndian(head);
         if (mapBytes > int.MaxValue)
         {
-            throw new ChdException("This chd is damaged: its map does not make sense.");
+            throw new ChdException("This CHD is damaged: its map does not make sense.");
         }
 
         var compressed = new byte[mapBytes];
@@ -449,7 +452,7 @@ internal sealed class ChdFile : IDisposable
                     entry[0] = CompressionParent;
                     break;
                 default:
-                    throw new ChdException("This chd is damaged: its map does not make sense.");
+                    throw new ChdException("This CHD is damaged: its map does not make sense.");
             }
 
             entry[1] = (byte)(length >> 16);
@@ -462,7 +465,7 @@ internal sealed class ChdFile : IDisposable
 
         if (Crc16(map) != expectedCrc)
         {
-            throw new ChdException("This chd is damaged: its map does not match its checksum.");
+            throw new ChdException("This CHD is damaged: its map does not match its checksum.");
         }
 
         return map;
@@ -514,6 +517,29 @@ internal sealed class ChdFile : IDisposable
 
     private bool InWindow(long offset, int length) => offset >= _windowStart && offset + length <= _windowStart + _windowLength;
 
+    /// <summary>
+    /// The hunk that holds a hunk's data: itself, or the earlier one it is the same as, which may refer to an earlier one again. It is
+    /// followed step by step, as a crafted file could have more of them in a row than the stack holds.
+    /// </summary>
+    internal static uint StoredHunk(byte[] map, uint hunk)
+    {
+        while (map[(int)hunk * MapEntryBytes] == CompressionSelf)
+        {
+            var same = OffsetOf(map.AsSpan((int)hunk * MapEntryBytes, MapEntryBytes));
+            if (same >= hunk)
+            {
+                throw new ChdException("This CHD is damaged: its map does not make sense.");
+            }
+
+            hunk = (uint)same;
+        }
+
+        return hunk;
+    }
+
+    private static long OffsetOf(ReadOnlySpan<byte> entry) =>
+        ((long)BinaryPrimitives.ReadUInt16BigEndian(entry[4..]) << 32) | BinaryPrimitives.ReadUInt32BigEndian(entry[6..]);
+
     private void ReadHunk(uint hunk, Span<byte> destination, ChdDecoders decoders)
     {
         var map = _map!;
@@ -532,9 +558,9 @@ internal sealed class ChdFile : IDisposable
             return;
         }
 
-        var entry = map.AsSpan((int)hunk * MapEntryBytes, MapEntryBytes);
+        var entry = map.AsSpan((int)StoredHunk(map, hunk) * MapEntryBytes, MapEntryBytes);
         var length = (entry[1] << 16) | (entry[2] << 8) | entry[3];
-        var offset = ((long)BinaryPrimitives.ReadUInt16BigEndian(entry[4..]) << 32) | BinaryPrimitives.ReadUInt32BigEndian(entry[6..]);
+        var offset = OffsetOf(entry);
         var crc = BinaryPrimitives.ReadUInt16BigEndian(entry[10..]);
         switch (entry[0])
         {
@@ -561,21 +587,13 @@ internal sealed class ChdFile : IDisposable
 
                 ReadExact(_handle, offset, destination);
                 break;
-            case CompressionSelf:
-                if (offset >= hunk)
-                {
-                    throw new ChdException("This chd is damaged: its map does not make sense.");
-                }
-
-                ReadHunk((uint)offset, destination, decoders);
-                return;
             default:
-                throw new ChdException("This chd only holds the differences from another chd, its parent, so it cannot be read by itself.");
+                throw new ChdException("This CHD only holds the differences from another CHD, its parent, so it cannot be read by itself.");
         }
 
         if (Crc16(destination) != crc)
         {
-            throw new ChdException("This chd is damaged: part of its data does not match its checksum.");
+            throw new ChdException("This CHD is damaged: part of its data does not match its checksum.");
         }
     }
 }

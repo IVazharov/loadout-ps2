@@ -86,26 +86,26 @@ internal static class Iso9660Image
         var length = stream.Length;
         if (!TryResolveLayout(stream, length, forcedLayout, out var layout, out var layoutError))
         {
-            return ImageFacts.Failed(path, layoutError ?? "Unsupported image layout.");
+            return ImageFacts.Failed(path, layoutError ?? Refusal.Layout);
         }
 
         var stride = Stride(layout);
         if (length < 17L * stride || length % stride != 0)
         {
-            return ImageFacts.Failed(path, "Image is truncated or not an integral number of sectors.");
+            return ImageFacts.Failed(path, Refusal.Truncated);
         }
 
         var fileSectors = (uint)(length / stride);
         var sector = new byte[2048];
         if (!TryReadUserSector(stream, layout, 16, sector) || !IsPrimaryDescriptor(sector))
         {
-            return ImageFacts.Failed(path, "ISO9660 primary volume descriptor was not found.");
+            return ImageFacts.Failed(path, Refusal.Descriptor);
         }
 
         var blockSize = BinaryPrimitives.ReadUInt16LittleEndian(sector.AsSpan(128));
         if (blockSize is not 0 and not 2048)
         {
-            return ImageFacts.Failed(path, "ISO9660 logical block size is not 2048.");
+            return ImageFacts.Failed(path, Refusal.BlockSize);
         }
 
         var layer0 = BinaryPrimitives.ReadUInt32LittleEndian(sector.AsSpan(80));
@@ -117,7 +117,7 @@ internal static class Iso9660Image
             return new ImageFacts
             {
                 Corrupt = true,
-                Failure = "ISO9660 volume size does not fit the image.",
+                Failure = Refusal.VolumeSize,
                 VolumeLabel = string.IsNullOrWhiteSpace(label) ? null : label,
                 ImageBytes = length,
             };
@@ -145,7 +145,7 @@ internal static class Iso9660Image
                 layer1 = layer1Volume > 16 ? layer1Volume - 16 : 0;
                 if (layer1 == 0 || fileSectors < layer0 + layer1)
                 {
-                    return ImageFacts.Failed(path, "DVD9 layer 1 descriptor does not fit the image.");
+                    return ImageFacts.Failed(path, Refusal.Layer1);
                 }
 
                 // A DVD9 game entry keeps the two volume-space counts. Do not flatten DVD9 into layer 0.
@@ -165,7 +165,7 @@ internal static class Iso9660Image
         var root = new byte[2048];
         if (!TryReadUserSector(stream, layout, 16, root) || !IsPrimaryDescriptor(root))
         {
-            return ImageFacts.Failed(path, "ISO9660 primary volume descriptor was not found.");
+            return ImageFacts.Failed(path, Refusal.Descriptor);
         }
 
         if (!TryReadDirectory(stream, layout, root, out var entries))
@@ -174,7 +174,7 @@ internal static class Iso9660Image
             {
                 Readable = true,
                 Corrupt = true,
-                Failure = "ISO9660 root directory could not be read.",
+                Failure = Refusal.RootFolder,
                 Media = media,
                 Layer0Sectors = layer0,
                 Layer1Sectors = layer1,
@@ -267,19 +267,19 @@ internal static class Iso9660Image
         {
             if (forced == SectorLayout.Headerless2048 && hasSync)
             {
-                error = "CUE mode does not match the image bytes.";
+                error = Refusal.CueMode;
                 return false;
             }
 
             if (forced != SectorLayout.Headerless2048 && !hasSync)
             {
-                error = "CUE mode does not match the image bytes.";
+                error = Refusal.CueMode;
                 return false;
             }
 
             if (forced != SectorLayout.Headerless2048 && !ModeMatches(stream, forced))
             {
-                error = "CUE mode does not match the image bytes.";
+                error = Refusal.CueMode;
                 return false;
             }
 
@@ -297,7 +297,7 @@ internal static class Iso9660Image
         stream.Position = 0;
         if (stream.Read(header) != 16)
         {
-            error = "Image header could not be read.";
+            error = Refusal.Header;
             return false;
         }
 
@@ -309,7 +309,7 @@ internal static class Iso9660Image
         };
         if (header[15] is not 1 and not 2)
         {
-            error = "CD sync is present but the mode byte is not MODE1 or MODE2.";
+            error = Refusal.SyncWithoutMode;
             return false;
         }
 

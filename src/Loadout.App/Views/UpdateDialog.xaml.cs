@@ -43,13 +43,12 @@ public partial class UpdateDialog : LoadoutWindow
         Close();
     }
 
-    // Closing the window while it downloads cancels the download; nothing has changed by then.
+    // Closing the window stops the update, also while the signature is checked; only while the files are swapped the window stays.
     protected override void OnClosing(CancelEventArgs e)
     {
         if (_model.IsWorking)
         {
-            e.Cancel = _model.IsSwapping;
-            _model.Cancel();
+            e.Cancel = !_model.Cancel();
         }
 
         base.OnClosing(e);

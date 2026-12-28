@@ -53,5 +53,5 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: On Loadout's Logs page, press Copy all and paste it here. If Loadout made an error log, Open error log folder shows it; attach that file too. For a backup, Save report… on Back up discs saves the disc's report; attach that as well.
+      description: On Loadout's Logs page, press Save as a file… and attach the file, or press Copy all and paste it here. Your Windows user name isn't in it; game titles, file names and the PS2's address on your network are. Only if Loadout closed by itself, attach errors.log too, which Open error log folder on that page shows. It holds the names of folders on your PC, and they can have your Windows user name in them. For a backup, Save report… on Back up discs saves the disc's report; attach that as well.
       render: text

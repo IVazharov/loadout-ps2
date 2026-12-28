@@ -25,6 +25,24 @@ public sealed class UiStateStore
         return command.ExecuteScalar() as string;
     }
 
+    /// <summary>Every key that begins with <paramref name="prefix"/>, with its value.</summary>
+    public IReadOnlyDictionary<string, string> All(string prefix)
+    {
+        ArgumentNullException.ThrowIfNull(prefix);
+        using var connection = SqliteFile.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT key, value FROM ui_state WHERE substr(key, 1, length($prefix)) = $prefix;";
+        command.Parameters.AddWithValue("$prefix", prefix);
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            found[reader.GetString(0)] = reader.GetString(1);
+        }
+
+        return found;
+    }
+
     public void Set(string key, string value) =>
         SqliteFile.Upsert(
             _connectionString,

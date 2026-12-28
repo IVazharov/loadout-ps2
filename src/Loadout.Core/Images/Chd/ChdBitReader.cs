@@ -81,7 +81,7 @@ internal sealed class ChdBitReader
             {
                 if (_position >= _end)
                 {
-                    throw new ChdException("This chd is damaged: part of its data ends early.");
+                    throw new ChdException("This CHD is damaged: part of its data ends early.");
                 }
 
                 Fill();

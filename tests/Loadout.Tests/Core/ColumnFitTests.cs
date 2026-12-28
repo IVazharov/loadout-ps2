@@ -63,6 +63,54 @@ public class ColumnFitTests
     }
 
     [Fact]
+    public void AFillThatGivesWayNarrowsToItsMinimumBeforeTheOtherColumnsAreCut()
+    {
+        // The save list's titles give way first, so Saved shows whole in a narrow window.
+        var columns = new[] { Column(300), Column(200, min: 120) with { Fill = true, GivesWay = true }, Column(300) };
+
+        var narrow = ColumnFit.Compute(columns, 750, FitMode.Exact);
+        Assert.Equal([300, 148, 300], narrow.Widths);
+        Assert.Equal(200, narrow.Fitted[1]);
+
+        // Never below its minimum: past that the list scrolls.
+        Assert.Equal([300, 120, 300], ColumnFit.Compute(columns, 600, FitMode.Exact).Widths);
+
+        // Wide, it takes the rest as any fill; with a pixel size, still on the grid.
+        Assert.Equal([300, 398, 300], ColumnFit.Compute(columns, 1000, FitMode.Exact).Widths);
+        Assert.Equal([300, 147.5, 300], ColumnFit.Compute(columns, 749.9, FitMode.Exact, 0.5).Widths);
+    }
+
+    // The queue: Detail first, then the longest of the files' names and titles, so what is short stays whole and nothing scrolls sideways.
+    [Fact]
+    public void ColumnsThatGiveWayNarrowAfterTheFillTheWidestFirst()
+    {
+        var columns = new[]
+        {
+            Column(360, min: 140) with { GivesWay = true },
+            Column(80),
+            Column(200, min: 120) with { GivesWay = true },
+            Column(400, min: 160) with { Fill = true, GivesWay = true },
+        };
+
+        // Down to 640 the fill alone gives, then the wider of the two, then both, never below their minimums.
+        double[] At(double viewport, double pixel = 0) => [.. ColumnFit.Compute(columns, viewport + ColumnFit.RowSlack, FitMode.Exact, pixel).Widths.Select(width => Math.Round(width, 1))];
+        Assert.Equal([360, 80, 200, 260], At(900));
+        Assert.Equal([360, 80, 200, 160], At(800));
+        Assert.Equal([260, 80, 200, 160], At(700));
+        Assert.Equal([180, 80, 180, 160], At(600));
+        Assert.Equal([140, 80, 120, 160], At(500));
+        Assert.Equal([140, 80, 120, 160], At(300));
+        Assert.Equal(599, ColumnFit.Compute(columns, 601, FitMode.Exact, 0.5).Widths.Sum(), 0.6);
+
+        // One the person sized keeps its width.
+        var sized = columns.Select((column, i) => i == 0 ? column with { UserSized = true, Current = 300 } : column).ToArray();
+        Assert.Equal([300, 80, 120, 160], ColumnFit.Compute(sized, 602, FitMode.Exact).Widths.Select(width => Math.Round(width, 1)));
+
+        // The fit itself is kept, so a wider window gives all of it back.
+        Assert.Equal([360, 80, 200, 400], ColumnFit.Compute(columns, 602, FitMode.Exact).Fitted);
+    }
+
+    [Fact]
     public void FillOnlyMovesNothingButTheFillColumn()
     {
         var columns = new[] { Column(500, fitted: 100, current: 100), Column(500, fitted: 200, current: 500) with { Fill = true } };

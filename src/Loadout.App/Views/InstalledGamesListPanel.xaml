@@ -2,7 +2,8 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:Loadout.App"
-             xmlns:c="clr-namespace:Loadout.App.Controls">
+             xmlns:c="clr-namespace:Loadout.App.Controls"
+             xmlns:cards="clr-namespace:Loadout.Cards;assembly=Loadout.Core">
     <UserControl.Resources>
         <local:ArtworkPreviewConverter x:Key="ArtworkPreviewConverter" />
     </UserControl.Resources>
@@ -10,11 +11,13 @@
               AutomationProperties.Name="Installed games"
               c:TableColumns.Key="installed"
               c:TableColumns.Fill="title"
+              c:TableColumns.FillGivesWay="True"
               ItemsSource="{Binding Games}"
               SelectedItem="{Binding SelectedGame}"
               SelectionMode="Extended"
               SelectionChanged="GamesList_SelectionChanged"
-              Loaded="GamesList_Loaded">
+              Loaded="GamesList_Loaded"
+              Unloaded="GamesList_Unloaded">
         <ListView.InputBindings>
             <KeyBinding Key="Delete" Command="{Binding RemoveCommand}" />
         </ListView.InputBindings>
@@ -23,6 +26,11 @@
         </ListView.CommandBindings>
         <ListView.ContextMenu>
             <ContextMenu>
+                <MenuItem Header="{x:Static cards:CardTexts.ShowItsSaves}"
+                          ToolTip="{x:Static cards:CardTexts.ShowItsSavesTip}"
+                          IsEnabled="{Binding CanShowSaves}"
+                          Command="{Binding ShowSavesCommand}" />
+                <Separator />
                 <MenuItem Header="_Give memory cards…"
                           IsEnabled="{Binding CanGiveCards}"
                           Command="{Binding GiveCardsCommand}" />
@@ -36,6 +44,7 @@
                           InputGestureText="Ctrl+A"
                           Command="{x:Static c:TableColumns.SelectAllRows}"
                           CommandParameter="{Binding RelativeSource={RelativeSource Self}}" />
+                <MenuItem Header="{x:Static cards:CardTexts.ColumnsItem}" c:TableColumns.HoldsColumns="True" />
             </ContextMenu>
         </ListView.ContextMenu>
         <ListView.View>
@@ -61,7 +70,7 @@
                 <GridViewColumn Header="Title"
                                 local:GameColumnSort.SortPath="Title"
                                 c:TableColumns.Id="title"
-                                c:TableColumns.MinWidth="160"
+                                c:TableColumns.MinWidth="120"
                                 c:TableColumns.MaxAutoWidth="520"
                                 c:TableColumns.MeasurePath="Title"
                                 c:TableColumns.ExtraWhen="Incomplete"
@@ -75,7 +84,7 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Style="{StaticResource Text.Cell}" TextTrimming="CharacterEllipsis" Text="{Binding Title, Mode=OneWay}" />
+                                <TextBlock Style="{StaticResource Text.Cell}" TextTrimming="CharacterEllipsis" Text="{Binding Title, Mode=OneWay}" ToolTip="{Binding Title, Mode=OneWay}" />
                                 <TextBlock x:Name="Incomplete"
                                            Grid.Column="1"
                                            Margin="4,0,0,0"
@@ -92,14 +101,19 @@
                         </DataTemplate>
                     </GridViewColumn.CellTemplate>
                 </GridViewColumn>
+                <!-- Modes, Transfer and Partition are in the details panel for the game selected; for all games they are a right-click on a heading away. -->
                 <GridViewColumn Header="Modes"
                                 DisplayMemberBinding="{Binding ModesLabel}"
                                 c:TableColumns.Id="modes"
+                                c:TableColumns.Optional="True"
+                                c:TableColumns.HiddenAtFirst="True"
                                 c:TableColumns.MinWidth="56"
                                 c:TableColumns.MaxAutoWidth="120" />
                 <GridViewColumn Header="Transfer"
                                 DisplayMemberBinding="{Binding TransferLabel}"
                                 c:TableColumns.Id="transfer"
+                                c:TableColumns.Optional="True"
+                                c:TableColumns.HiddenAtFirst="True"
                                 c:TableColumns.MinWidth="72"
                                 c:TableColumns.MaxAutoWidth="110" />
                 <GridViewColumn Header="Type"
@@ -133,10 +147,12 @@
                         </DataTemplate>
                     </GridViewColumn.CellTemplate>
                 </GridViewColumn>
-                <!-- Last: the most technical column, and a wide one, so the rest fit at the window's usual width. -->
+                <!-- Last: the most technical column, and a wide one. -->
                 <GridViewColumn Header="Partition"
                                 DisplayMemberBinding="{Binding PartitionName}"
                                 c:TableColumns.Id="partition"
+                                c:TableColumns.Optional="True"
+                                c:TableColumns.HiddenAtFirst="True"
                                 c:TableColumns.MinWidth="100"
                                 c:TableColumns.MaxAutoWidth="320" />
             </GridView>

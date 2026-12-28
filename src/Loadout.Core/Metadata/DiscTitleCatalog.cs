@@ -13,22 +13,32 @@ public sealed record DiscTitleLookup(string CanonicalDiscId, string? Title, bool
 public interface IDiscTitleCatalog
 {
     Task<DiscTitleLookup> LookupAsync(DiscId discId, CancellationToken cancellationToken);
+
+    /// <summary>A person began something that needs titles: the website is asked again, whatever it did a moment ago.</summary>
+    void AskAgain()
+    {
+    }
 }
 
 /// <summary>
 /// Reads one CFG at a time. A cached title is returned without a network call.
-/// The CFG text is parsed and discarded. Only the title is stored.
+/// The CFG text is parsed and discarded. Only the title is stored. After the website didn't answer in time, only
+/// cached titles are given for a while (<see cref="WebsiteRest"/>), or until a person asks (<see cref="AskAgain"/>).
 /// </summary>
 public sealed class OplCfgTitleCatalog : IDiscTitleCatalog
 {
     private readonly HttpClient _http;
     private readonly DiscTitleCache _cache;
+    private readonly WebsiteRest _rest;
 
-    public OplCfgTitleCatalog(HttpClient http, DiscTitleCache cache)
+    public OplCfgTitleCatalog(HttpClient http, DiscTitleCache cache, TimeProvider? time = null)
     {
         _http = http ?? throw new ArgumentNullException(nameof(http));
         _cache = cache ?? throw new ArgumentNullException(nameof(cache));
+        _rest = new WebsiteRest(time ?? TimeProvider.System);
     }
+
+    public void AskAgain() => _rest.End();
 
     public async Task<DiscTitleLookup> LookupAsync(DiscId discId, CancellationToken cancellationToken)
     {
@@ -48,6 +58,11 @@ public sealed class OplCfgTitleCatalog : IDiscTitleCatalog
             return new DiscTitleLookup(discId.Canonical, cached.Title, cached.Found, true);
         }
 
+        if (_rest.IsOn)
+        {
+            return new DiscTitleLookup(discId.Canonical, null, false, false, Failed: true);
+        }
+
         HttpResponseMessage response;
         try
         {
@@ -58,6 +73,11 @@ public sealed class OplCfgTitleCatalog : IDiscTitleCatalog
             if (cancellationToken.IsCancellationRequested)
             {
                 throw;
+            }
+
+            if (ex is TaskCanceledException)
+            {
+                _rest.Begin();
             }
 
             return new DiscTitleLookup(discId.Canonical, null, false, false, Failed: true);

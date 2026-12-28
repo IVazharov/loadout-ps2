@@ -1,0 +1,130 @@
+<UserControl x:Class="Loadout.App.SeveralGamesPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="clr-namespace:Loadout.App.Controls"
+             xmlns:library="clr-namespace:Loadout.Library;assembly=Loadout.Core"
+             Focusable="False">
+    <!-- Each field where it stands for one game, so nothing moves as a second is selected. -->
+    <DockPanel KeyboardNavigation.TabNavigation="Local">
+        <DockPanel DockPanel.Dock="Bottom" Height="36">
+            <Button DockPanel.Dock="Right"
+                    TabIndex="4"
+                    Margin="8,0,0,0"
+                    Style="{StaticResource PrimaryButton}"
+                    Content="_Save changes"
+                    ToolTip="{x:Static library:GamesTexts.SaveTip}"
+                    ToolTipService.ShowOnDisabled="True"
+                    IsEnabled="{Binding CanSave}"
+                    Command="{Binding SaveCommand}" />
+            <Button DockPanel.Dock="Right"
+                    TabIndex="3"
+                    Content="_Undo changes"
+                    ToolTip="Puts back what each game has."
+                    IsEnabled="{Binding IsDirty}"
+                    Command="{Binding UndoCommand}" />
+            <TextBlock Margin="0,0,12,0"
+                       VerticalAlignment="Center"
+                       MaxHeight="36"
+                       Style="{StaticResource Text.Detail}"
+                       Foreground="{DynamicResource AppMuted}"
+                       TextWrapping="Wrap"
+                       TextTrimming="CharacterEllipsis"
+                       Text="{Binding Help}" />
+        </DockPanel>
+        <Grid Margin="0,6,0,6">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="56" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="24" />
+                <ColumnDefinition Width="72" />
+                <ColumnDefinition Width="128" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" MinHeight="32" />
+                <RowDefinition Height="8" />
+                <RowDefinition Height="Auto" MinHeight="32" />
+            </Grid.RowDefinitions>
+            <!-- Off, and their labels with them: an empty box alone looks like one to type in. -->
+            <TextBlock Style="{StaticResource FieldLabel}" Foreground="{DynamicResource AppDisabled}" Text="Title" ToolTip="{Binding TitleTip}" />
+            <TextBox Grid.Column="1"
+                     VerticalAlignment="Center"
+                     IsEnabled="False"
+                     AutomationProperties.Name="Title"
+                     ToolTip="{Binding TitleTip}"
+                     ToolTipService.ShowOnDisabled="True">
+                <TextBox.Style>
+                    <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+                        <Style.Triggers>
+                            <!-- A drive's games have no disc type: their title has the whole row. -->
+                            <DataTrigger Binding="{Binding HasTransfer}" Value="False">
+                                <Setter Property="Grid.ColumnSpan" Value="4" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBox.Style>
+            </TextBox>
+            <TextBlock Grid.Column="3"
+                       Style="{StaticResource FieldLabel}"
+                       Foreground="{DynamicResource AppDisabled}"
+                       Text="Disc type"
+                       ToolTip="{Binding TitleTip}"
+                       Visibility="{Binding HasTransfer, Converter={StaticResource VisibleWhenTrue}}" />
+            <ComboBox Grid.Column="4"
+                      IsEnabled="False"
+                      AutomationProperties.Name="Disc type"
+                      ToolTip="{Binding TitleTip}"
+                      ToolTipService.ShowOnDisabled="True"
+                      Visibility="{Binding HasTransfer, Converter={StaticResource VisibleWhenTrue}}" />
+            <TextBlock Grid.Row="2" Style="{StaticResource FieldLabel}" Text="Modes" ToolTip="{x:Static library:GamesTexts.ModesTip}" />
+            <c:BoxRow Grid.Row="2"
+                      Grid.Column="1"
+                      VerticalAlignment="Center"
+                      Focusable="False"
+                      KeyboardNavigation.TabIndex="1"
+                      KeyboardNavigation.TabNavigation="Local"
+                      ToolTip="{x:Static library:GamesTexts.ModesTip}"
+                      AutomationProperties.Name="Modes"
+                      ItemsSource="{Binding CompatibilityModes}">
+                <c:BoxRow.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <WrapPanel />
+                    </ItemsPanelTemplate>
+                </c:BoxRow.ItemsPanel>
+                <c:BoxRow.ItemTemplate>
+                    <DataTemplate>
+                        <c:TickAllBox Margin="0,0,12,0"
+                                      Content="{Binding Label}"
+                                      ToolTip="{Binding Tip}"
+                                      AutomationProperties.Name="{Binding Name}"
+                                      IsChecked="{Binding IsSet}" />
+                    </DataTemplate>
+                </c:BoxRow.ItemTemplate>
+            </c:BoxRow>
+            <TextBlock Grid.Row="2"
+                       Grid.Column="3"
+                       Style="{StaticResource FieldLabel}"
+                       Text="Transfer"
+                       ToolTip="{Binding TransferTip}"
+                       Visibility="{Binding HasTransfer, Converter={StaticResource VisibleWhenTrue}}" />
+            <ComboBox Grid.Row="2"
+                      Grid.Column="4"
+                      TabIndex="2"
+                      AutomationProperties.Name="Transfer"
+                      AutomationProperties.ItemStatus="{Binding DmaPlaceholder}"
+                      ToolTip="{Binding TransferTip}"
+                      ItemsSource="{Binding DmaChoices}"
+                      SelectedIndex="{Binding Dma}"
+                      Visibility="{Binding HasTransfer, Converter={StaticResource VisibleWhenTrue}}" />
+            <!-- In the closed box while the games differ, as a question's picker shows its own; a click goes through it. -->
+            <TextBlock Grid.Row="2"
+                       Grid.Column="4"
+                       Margin="9,0,32,0"
+                       VerticalAlignment="Center"
+                       IsHitTestVisible="False"
+                       Foreground="{DynamicResource AppMuted}"
+                       TextTrimming="CharacterEllipsis"
+                       Text="{Binding DmaPlaceholder}"
+                       Visibility="{Binding HasTransfer, Converter={StaticResource VisibleWhenTrue}}" />
+        </Grid>
+    </DockPanel>
+</UserControl>

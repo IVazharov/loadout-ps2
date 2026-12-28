@@ -141,6 +141,8 @@ jobs:
           $readme = (Resolve-Path app/README.md).Path
           $text = [regex]::Replace([IO.File]::ReadAllText($readme), '(?s)<!-- showcase:start -->.*?<!-- showcase:end -->\r?\n\r?\n', '')
           if ($text -match '!\[|<img|\.png|showcase:') { throw "The zip's readme still has images in it." }
+          # Its links to the pages in the repository lead there, as the zip doesn't hold them.
+          $text = [regex]::Replace($text, '\]\((?!https?:|#)', '](https://github.com/IVazharov/loadout-ps2/blob/main/')
           [IO.File]::WriteAllText($readme, $text)
           $zip = "Loadout-PS2-${{ steps.version.outputs.version }}-win-x64.zip"
           Compress-Archive -Path app/* -DestinationPath $zip
